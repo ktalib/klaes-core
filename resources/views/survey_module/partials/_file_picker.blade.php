@@ -52,7 +52,7 @@
             });
             state[id] = [];
         }
-        function apply(id, no) {
+        function apply(id, no, keep) {
             var root = document.getElementById(id + 'Picker');
             var fill = JSON.parse(root.dataset.fill || '{}');
             clearFilled(id);
@@ -65,6 +65,7 @@
                         var target = fill[k];
                         var el = document.getElementById(typeof target === 'string' ? target : target.id);
                         if (!el || !d[k]) return;
+                        if (keep && String(el.value || '').trim() !== '') return;   // a saved value stays
 
                         if (el.tagName === 'SELECT' && target && typeof target === 'object' && target.reportLocation && window.surveyReportSetLocationChoice) {
                             var other = target.other ? document.getElementById(target.other) : null;

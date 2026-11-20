@@ -205,7 +205,24 @@ class CadastralCase extends Model
 
     public function fileTypeLabel(): string
     {
+        // An OP file reads with its route (user, 2026-11-20): OP Resettlement / OP Direct Allocation.
+        if ($this->file_type === 'op' && in_array($this->sub_type, ['resettlement', 'direct_allocation'], true)) {
+            return $this->sub_type === 'resettlement' ? 'OP Resettlement' : 'OP Direct Allocation';
+        }
+
         return (new WorkflowDefinition())->fileTypes()[$this->file_type]['label'] ?? (string) $this->file_type;
+    }
+
+    /**
+     * The workflow chip beside the file type in the lists. An OP file on the Direct Allocation
+     * workflow drops its DIRECT chip: "OP Resettlement" / "OP Direct Allocation" says it (user, 2026-11-20).
+     */
+    public function listWorkflowChip(WorkflowDefinition $def): string
+    {
+        $opRouteInLabel = $this->file_type === 'op' && $this->workflow === 'direct'
+            && in_array($this->sub_type, ['resettlement', 'direct_allocation'], true);
+
+        return $opRouteInLabel ? '' : $def->wfChip($this->workflow);
     }
 
     public function fileSourceLabel(): string

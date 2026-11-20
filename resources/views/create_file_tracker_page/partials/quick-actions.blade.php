@@ -340,7 +340,7 @@
             const json = await res.json();
             if (json.success) {
                 frBtn.outerHTML = `<span class="inline-flex items-center gap-2 rounded-lg bg-green-100 px-4 py-2 text-sm font-semibold text-green-800">
-                    <i data-lucide="check" class="h-4 w-4"></i> File Request ${esc(json.data?.request_no || '')} sent to SCB Monitors</span>`;
+                    <i data-lucide="check" class="h-4 w-4"></i> File Request ${esc(json.data?.request_no || '')} sent to ${json.data?.search_desk === 'ARCHIVE' ? 'the Archive Monitor' : 'SCB Monitors'}</span>`;
             } else if (json.duplicate) {
                 const ex = json.existing || {};
                 frBtn.disabled = false; frBtn.innerHTML = '<i data-lucide="send" class="h-4 w-4"></i> Send File Search Request to SCB Monitor';

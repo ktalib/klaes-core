@@ -2084,6 +2084,64 @@ window.secretariatFileLog = function (config) {
         relatedMovable() {
             return this.send.related.filter(f => f.can_move);
         },
+
+        // A related file going with it that was never recorded (user, 2026-11-20): picked with the global file
+        // number selector, never typed; a file that is not indexed also needs its title. It is saved as related
+        // (file_movement_related_files), the list reloads, and it is ticked when it can go along.
+        addRelatedFile(where) {
+            const main = where === 'send' ? (this.send.row && this.send.row.file_number) : this.manual.file_number;
+            if (!main) return;
+            if (!window.GlobalFileNoModal) {
+                this.notify('error', 'The file number selector failed to load. Refresh the page.');
+                return;
+            }
+            // Manual Entry only (user, 2026-11-20): the Smart Selector dropdown is hidden, so no indexed file can be
+            // picked from the list as "related"; the number is entered in the selector's own format.
+            GlobalFileNoModal.open({
+                manualOnly: true,
+                callback: (data) => {
+                    const no = String(data.fileNumber || '').trim();
+                    if (no) this.saveRelatedFile(where, main, no, String(data.file_title || '').trim());
+                },
+            });
+        },
+        async saveRelatedFile(where, main, no, title) {
+            const post = (t) => this.request(this.urls.relatedAdd, { method: 'POST',
+                body: JSON.stringify({ office: this.office, file_number: main, related_file_number: no, file_title: t || null }) });
+            let data;
+            this.busy = true;
+            try {
+                try {
+                    data = await post(title);
+                } catch (e) {
+                    if (!/enter its file title/i.test(e.message || '')) throw e;
+                    // Not indexed: ask for the title, then save.
+                    this.busy = false;
+                    const ask = await Swal.fire({
+                        title: 'File not indexed', input: 'text', inputValue: title || '',
+                        html: '<p style="font-size:14px;"><strong>' + String(no).replace(/[&<>"']/g, '') + '</strong> has not been indexed. Enter its file title.</p>',
+                        inputAttributes: { maxlength: 255 }, showCancelButton: true, confirmButtonText: 'Add related file',
+                        inputValidator: (v) => (String(v || '').trim() ? undefined : 'Enter the file title.'),
+                    });
+                    if (!ask.isConfirmed) return;
+                    this.busy = true;
+                    data = await post(String(ask.value).trim());
+                }
+                const state = where === 'send' ? this.send : this.manual;
+                const current = where === 'send' ? (this.send.row && this.send.row.file_number) : this.manual.file_number;
+                if (current !== main) return;
+                state.related = data.files || [];
+                const f = state.related.find(r => String(r.file_number).toUpperCase() === no.toUpperCase());
+                const ok = f && (where === 'send' ? f.can_move : this.manualRelatedOk(f));
+                if (ok && !state.relatedPicked.includes(f.file_number)) state.relatedPicked.push(f.file_number);
+                this.notify('success', data.message + (f && !ok ? ' It cannot go along: ' + (where === 'send' ? f.note : this.manualRelatedNote(f)) : ''));
+            } catch (e) {
+                this.notify('error', e.message);
+            } finally {
+                this.busy = false;
+                this.$nextTick(() => window.lucide && window.lucide.createIcons());
+            }
+        },
         toggleAllRelated(on) {
             this.send.relatedPicked = on ? this.relatedMovable().map(f => f.file_number) : [];
         },

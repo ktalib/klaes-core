@@ -49,6 +49,8 @@
         .ks-side-group.in svg { color:var(--ks-gold); }
         .ks-side-sub { display:flex; flex-direction:column; gap:2px; margin:0 0 4px 22px; padding-left:10px; border-left:1px solid rgba(255,255,255,.18); }
         .ks-sidebar-nav .ks-side-sub a { min-height:38px; padding:8px 12px; font-size:13px; }
+        /* A stage not reached yet (user, 2026-11-19): same place as a link, greyed, not clickable. */
+        .ks-sidebar-nav .ks-side-sub .ks-side-off { display:flex; align-items:center; gap:12px; min-height:38px; padding:8px 12px; font-size:13px; font-weight:600; color:rgba(255,255,255,.35); cursor:not-allowed; }
         .ks-side-foot { margin-top:auto; padding:16px 14px 22px; }
         .ks-side-signout { width:100%; justify-content:flex-start; padding:10px 14px; border:1px solid rgba(255,255,255,.18); background:transparent; color:#fff; }
         .ks-side-signout:hover { background:rgba(255,255,255,.08); }
@@ -128,7 +130,7 @@
             {{-- Uploaded Survey Plans > Original / Signed (user, 2026-11-12). --}}
             @php
                 $coPlanPages = [
-                    [request()->routeIs('surveyor-portal.company.plans') && request()->route('which') === 'original', route('surveyor-portal.company.plans', 'original'), 'file-text', 'Original'],
+                    [request()->routeIs('surveyor-portal.company.plans') && request()->route('which') === 'original', route('surveyor-portal.company.plans', 'original'), 'file-text', 'Upload Survey Plan'],
                     [request()->routeIs('surveyor-portal.company.plans') && request()->route('which') === 'signed', route('surveyor-portal.company.plans', 'signed'), 'file-check-2', 'Signed'],
                 ];
             @endphp
@@ -156,14 +158,37 @@
                 @endforeach
             </div>
             {{-- Survey Plan Upload (Survey Update 5g, 2026-11-10) > Original (the upload form and every upload) / Signed (user, 2026-11-12). --}}
+            {{-- The four stages (user, 2026-11-19): 1 Upload and 3 Final Survey Plan are the surveyor's own steps and always
+                 open; 2 Check and 4 Signed come alive once there is a response (a checked / signed plan). --}}
             @php
-                $onSigned = request()->routeIs('surveyor-portal.survey-plans.signed');
-                $onOriginal = request()->routeIs('surveyor-portal.survey-plans.*') && ! $onSigned;
+                $spPlans = \App\Models\Survey\SurveyPlanUpload::where('surveyor_portal_account_id', $me->id);
+                $spChecked = (clone $spPlans)->where('stage', '>=', \App\Models\Survey\SurveyPlanUpload::STAGE_CORRECTION)->count();
+                $spAwaitingFinal = (clone $spPlans)->where('stage', \App\Models\Survey\SurveyPlanUpload::STAGE_CORRECTION)->count();
+                $spSigned = (clone $spPlans)->where('stage', \App\Models\Survey\SurveyPlanUpload::STAGE_SIGNED)->count();
+                $spOnPlans = request()->routeIs('surveyor-portal.survey-plans.*');
+                $spStage = request()->routeIs('surveyor-portal.survey-plans.signed') ? 4
+                    : (request()->routeIs('surveyor-portal.survey-plans.index') && in_array((int) request('stage'), [2, 3], true) ? (int) request('stage') : ($spOnPlans ? 1 : 0));
+                $spItems = [
+                    [1, 'Upload Survey Plan', 'file-up', route('surveyor-portal.survey-plans.index'), true, null],
+                    [2, 'Check', 'search-check', route('surveyor-portal.survey-plans.index', ['stage' => 2]), $spChecked > 0, $spChecked],
+                    [3, 'Final Survey Plan', 'file-signature', route('surveyor-portal.survey-plans.index', ['stage' => 3]), true, $spAwaitingFinal],
+                    [4, 'Signed', 'file-check-2', route('surveyor-portal.survey-plans.signed'), $spSigned > 0, $spSigned],
+                ];
             @endphp
-            <div class="ks-side-group {{ $onSigned || $onOriginal ? 'in' : '' }}"><i data-lucide="upload" class="w-[18px] h-[18px]"></i> Survey Plan Management</div>
+            <div class="ks-side-group {{ $spOnPlans ? 'in' : '' }}"><i data-lucide="upload" class="w-[18px] h-[18px]"></i> Survey Plan Management</div>
             <div class="ks-side-sub">
-                <a class="{{ $onOriginal ? 'on' : '' }}" href="{{ route('surveyor-portal.survey-plans.index') }}" @if ($onOriginal) aria-current="page" @endif><i data-lucide="file-text" class="w-4 h-4"></i> Original</a>
-                <a class="{{ $onSigned ? 'on' : '' }}" href="{{ route('surveyor-portal.survey-plans.signed') }}" @if ($onSigned) aria-current="page" @endif><i data-lucide="file-check-2" class="w-4 h-4"></i> Signed</a>
+                @foreach ($spItems as [$n, $label, $icon, $url, $live, $count])
+                    @if ($live)
+                        <a class="{{ $spStage === $n ? 'on' : '' }}" href="{{ $url }}" @if ($spStage === $n) aria-current="page" @endif>
+                            <i data-lucide="{{ $icon }}" class="w-4 h-4"></i> <span>Stage {{ $n }} · {{ $label }}</span>
+                            @if ($count)<span class="ks-badge issued" style="margin-left:auto;">{{ $count }}</span>@endif
+                        </a>
+                    @else
+                        <span class="ks-side-off" title="Opens once there is a response from the Surveyor General's office">
+                            <i data-lucide="{{ $icon }}" class="w-4 h-4"></i> <span>Stage {{ $n }} · {{ $label }}</span>
+                        </span>
+                    @endif
+                @endforeach
             </div>
             @endif
             <a class="{{ request()->routeIs('surveyor-portal.notifications') ? 'on' : '' }}" href="{{ route('surveyor-portal.notifications') }}" @if (request()->routeIs('surveyor-portal.notifications')) aria-current="page" @endif><i data-lucide="bell" class="w-[18px] h-[18px]"></i><span>Notifications</span> @if ($unread)<span class="ks-badge issued">{{ $unread }}</span>@endif</a>

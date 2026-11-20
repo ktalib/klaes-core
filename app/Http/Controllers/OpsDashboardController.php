@@ -172,7 +172,9 @@ class OpsDashboardController extends Controller
             ->addSelect(DB::raw("({$timelineCountExpr}) as timeline_count"));
 
         return DataTables::of($query)
-            ->filterColumn('temp_fileno',     fn($q, $kw) => $q->where('temp_fileno',     'like', "%$kw%"))
+            // The FileNo column shows the MLS number above the TEMP one, so its search matches
+            // either (user, 2026-11-20: RES-2012-2785 has only an MLS number and was not found).
+            ->filterColumn('temp_fileno',     fn($q, $kw) => $q->where(fn($w) => $w->where('temp_fileno', 'like', "%$kw%")->orWhere('mls_file_number', 'like', "%$kw%")))
             ->filterColumn('mls_file_number', fn($q, $kw) => $q->where('mls_file_number', 'like', "%$kw%"))
             ->filterColumn('grantor',         fn($q, $kw) => $q->where('grantor',         'like', "%$kw%"))
             ->filterColumn('allottee',        fn($q, $kw) => $q->where('allottee',        'like', "%$kw%"))

@@ -451,6 +451,8 @@
 
 @push('scripts')
     <script src="https://cdn.datatables.net/v/bs5/dt-2.0.7/datatables.min.js"></script>
+    {{-- Brings the Timeline badge counts in line with the timeline itself. --}}
+    <script src="{{ asset('js/property-timeline-modal.js') }}"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function () {
             if (!window.jQuery) return;

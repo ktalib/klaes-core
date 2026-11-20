@@ -1605,6 +1605,8 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'secretariat-file-log
     Route::post('/forward', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'forward'])->name('forward');
     // Related files that can go along with a send (user, 2026-11-19).
     Route::get('/related', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'related'])->name('related');
+    // Add a related file at the movement; kept in file_movement_related_files (user, 2026-11-20).
+    Route::post('/related/add', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'addRelated'])->name('related.add');
 });
 
 // Create File Tracker Page Routes

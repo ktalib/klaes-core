@@ -145,7 +145,7 @@
             });
             const json = await res.json();
             if (json.success) {
-                note('ok', `File Request ${json.data?.request_no || ''} sent to SCB Monitors.`);
+                note('ok', `File Request ${json.data?.request_no || ''} sent to ${json.data?.search_desk === 'ARCHIVE' ? 'the Archive Monitor' : 'SCB Monitors'}.`);
                 fno.value=''; ftitle.value=''; resolved = { current_location:null, status:null };
             } else if (json.duplicate) {
                 noteDuplicate(fileNumber, json.existing || {});

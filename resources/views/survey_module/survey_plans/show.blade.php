@@ -13,6 +13,11 @@
   $plotUrl = $isDigital ? route('survey-module.survey-plans.check-plan', $plan) : null;
   $original = $isDigital ? $plotUrl : route('survey-module.survey-plans.file', $plan);
   $fileUrl = fn ($f) => route('survey-module.survey-plans.stage-file', [$plan, $f]);
+  // Which plan list this was opened from (user, 2026-11-19): keeps the sidebar and Back on that list.
+  $spFrom = in_array(request('from'), ['gkn', 'ev', 'portal', 'signing'], true) ? request('from') : null;
+  $spListUrl = $spFrom ? route(['gkn' => 'survey-module.gkn.uploaded-plans', 'ev' => 'survey-module.workflow.uploaded-plans',
+      'portal' => 'survey-module.survey-plans.portal', 'signing' => 'survey-module.survey-plans.signing'][$spFrom]) : null;
+  $spCheckMap = route('survey-module.survey-plans.check-plan', array_filter(['plan' => $plan->id, 'from' => $spFrom]));
   $final = $plan->latestFile(PlanFile::KIND_FINAL);
   $signed = $plan->latestFile(PlanFile::KIND_SIGNED);
   $corrections = $plan->files->where('kind', PlanFile::KIND_CORRECTION);
@@ -50,6 +55,11 @@
   .sp-box > .h .sub { margin-left: auto; font-weight: 600; letter-spacing: 0; text-transform: none; font-size: 12px; color: #64748b; }
   .sp-box.done { border-color: #a7f3d0; background: #f0fdf4; }
   .sp-box.done > .h .n { background: #10b981; }
+  /* Each step says which stage it belongs to and how far along it is (user, 2026-11-19). */
+  .sp-step { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: #eef2ff; color: #3730a3;
+    border: 1px solid #c7d2fe; font-size: 10.5px; font-weight: 700; letter-spacing: .02em; text-transform: none; white-space: nowrap; }
+  .sp-stepdesc { margin: -2px 0 4px; font-size: 12.5px; color: #475569; }
+  .sp-box > .h .sp-step { padding: 1px 8px !important; border-radius: 999px !important; line-height: 1.5 !important; height: auto !important; min-height: 0 !important; box-shadow: none !important; }
   .sp-box.off { opacity: .55; }
   .sp-box p { margin: 0; font-size: 13px; color: #475569; line-height: 1.5; }
   .sp-box textarea, .sp-box input[type=file], .sp-box select { width: 100%; font-size: 13px; }
@@ -109,7 +119,7 @@
 </style>
 
 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-  <a class="btn btn-secondary" href="{{ url()->previous() !== url()->current() ? url()->previous() : route('survey-module.survey-plans.index') }}"><i class="fas fa-arrow-left"></i> Back</a>
+  <a class="btn btn-secondary" href="{{ $spListUrl ?: (url()->previous() !== url()->current() ? url()->previous() : route('survey-module.survey-plans.index')) }}"><i class="fas fa-arrow-left"></i> Back</a>
 </div>
 
 {{-- Open Stages (Kunle, 2026-11-18): everything about the plan opens from here. Each stage belongs to one person:
@@ -131,14 +141,15 @@
   {{-- ============ Stage 2 · Check: the checking unit, back to the surveyor ============ --}}
   @if ($stage === Plan::STAGE_UPLOADED && $canCheck)
     <div class="sp-section" x-data="{ result: @js(old('check_result', '')) }">
-      <h3><span class="ic"><i class="fas fa-ruler-combined"></i></span> Stage 2 · Check <small>{{ $plan->unit }}</small></h3>
+      <h3><span class="ic"><i class="fas fa-ruler-combined"></i></span> Stage 2 · Check <small>{{ $plan->unit }}</small>@if (\App\Services\Survey\SurveyPlanStages::isAdminOverride(auth()->user(), $plan))<span title="You uploaded this plan. Super Admins may still act on it." style="margin-left:8px;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:11px;font-weight:700;vertical-align:middle;"><i class="fas fa-user-shield"></i> Admin override · own upload</span>@endif</h3>
       <form method="POST" action="{{ route('survey-module.survey-plans.corrections', $plan) }}" enctype="multipart/form-data" id="spCorrForm">
         @csrf
+        @if ($spFrom)<input type="hidden" name="from" value="{{ $spFrom }}">@endif
         <div class="sp-grid2">
           <div class="sp-box sp-download">
-            <div class="h"><span class="n">1</span> Check survey plan
+            <div class="h"><span class="n">1</span> Check survey plan <span class="sp-step">Stage 2 · Step 1 of 3</span>
               <span class="sub">
-                <a class="btn btn-primary btn-sm" href="{{ route('survey-module.survey-plans.check-plan', $plan) }}" target="_blank" rel="noopener"><i class="fas fa-map-location-dot"></i> Check on the map</a>
+                <a class="btn btn-primary btn-sm" href="{{ $spCheckMap }}" target="_blank" rel="noopener"><i class="fas fa-map-location-dot"></i> Check on the map</a>
                 @if ($isDigital && $plotted && $plotted->file_path !== PlanFile::GENERATED_TRAVERSE) <a class="btn btn-secondary btn-sm" href="{{ $fileUrl($plotted) }}"><i class="fas fa-file-arrow-down"></i> Plotted data ({{ Plan::CHECK_FORMATS[$plotted->note] ?? 'file' }})</a>@endif
                 @if ($plan->file_path) <a class="btn btn-secondary btn-sm" href="{{ route('survey-module.survey-plans.file', $plan) }}" target="_blank" rel="noopener"><i class="fas fa-download"></i> Download plan</a>@endif
               </span>
@@ -206,7 +217,8 @@
           </div>
 
           <div class="sp-box tone-violet">
-            <div class="h"><span class="n">2</span> Map check <span class="spc-req" style="color:#dc2626;">*</span></div>
+            <div class="h"><span class="n">2</span> Map check <span class="spc-req" style="color:#dc2626;">*</span> <span class="sp-step">Stage 2 · Step 2 of 3</span></div>
+            <p class="sp-stepdesc">Does the plan fall on its location on the map?</p>
             @foreach (Plan::CHECK_LOCATIONS as $k => $label)
               <label style="display:flex;gap:8px;align-items:center;font-size:13.5px;font-weight:600;cursor:pointer;">
                 <input type="radio" name="check_location" value="{{ $k }}" required @checked(old('check_location') === $k)> {{ $label }}
@@ -215,7 +227,8 @@
           </div>
 
           <div class="sp-box tone-green">
-            <div class="h"><span class="n">3</span> Corrections <span class="spc-req" style="color:#dc2626;">*</span> <span class="sub" id="spPageCount" x-show="result === 'corrections'">0 pages</span></div>
+            <div class="h"><span class="n">3</span> Corrections <span class="spc-req" style="color:#dc2626;">*</span> <span class="sp-step">Stage 2 · Step 3 of 3</span> <span class="sub" id="spPageCount" x-show="result === 'corrections'">0 pages</span></div>
+            <p class="sp-stepdesc">Any corrections? Mark them on the plan, then send it back to the surveyor for the final survey plan.</p>
             @foreach (Plan::CHECK_RESULTS as $k => $label)
               <label style="display:flex;gap:8px;align-items:center;font-size:13.5px;font-weight:600;cursor:pointer;">
                 <input type="radio" name="check_result" value="{{ $k }}" required x-model="result"> {{ $label }}
@@ -257,8 +270,10 @@
       <h3><span class="ic"><i class="fas fa-file-signature"></i></span> Stage 3 · Final Survey Plan <small>{{ $plan->uploaded_by_name }}</small></h3>
       <form method="POST" action="{{ route('survey-module.survey-plans.final', $plan) }}" enctype="multipart/form-data" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;">
         @csrf
+        @if ($spFrom)<input type="hidden" name="from" value="{{ $spFrom }}">@endif
         <div class="sp-box {{ $hasCorrections ? '' : 'off' }}">
-          <div class="h"><span class="n">1</span> Correct <span class="sub">{{ $hasCorrections ? 'corrections from ' . $plan->unit : 'skipped: no corrections' }}</span></div>
+          <div class="h"><span class="n">1</span> Correct <span class="sp-step">Stage 3 · Step 1 of 3</span> <span class="sub">{{ $hasCorrections ? 'corrections from ' . $plan->unit : 'skipped: no corrections' }}</span></div>
+            <p class="sp-stepdesc">Fix what the checking unit marked, if anything.</p>
           @if ($hasCorrections)
             @foreach ($corrections as $c)
               <div><a class="btn btn-secondary btn-sm" href="{{ $fileUrl($c) }}" target="_blank" rel="noopener"><i class="fas fa-download"></i> {{ $c->file_name }}</a></div>
@@ -269,13 +284,14 @@
           @endif
         </div>
         <div class="sp-box">
-          <div class="h"><span class="n">2</span> Produce final survey plan</div>
+          <div class="h"><span class="n">2</span> Produce final survey plan <span class="sp-step">Stage 3 · Step 2 of 3</span></div>
+            <p class="sp-stepdesc">Make the final survey plan: drawn in other software, or plotted in KLAES.</p>
           <label style="display:flex;gap:8px;align-items:center;font-size:13.5px;font-weight:600;"><input type="radio" name="produced" value="manual" x-model="produced"> Manual (drawn in other software)</label>
           <label style="display:flex;gap:8px;align-items:center;font-size:13.5px;font-weight:600;"><input type="radio" name="produced" value="digital" x-model="produced"> Digital (KLAES Digital Plotting)</label>
           <p x-show="produced === 'digital'" x-cloak>Plot it on <a class="sp-link" href="{{ route('survey-module.survey-plans.digital') }}" target="_blank" rel="noopener">Digital Plotting</a>, then upload the final plan here.</p>
         </div>
         <div class="sp-box tone-green">
-          <div class="h"><span class="n">3</span> Upload</div>
+          <div class="h"><span class="n">3</span> Upload <span class="sp-step">Stage 3 · Step 3 of 3</span></div>
           <p>The final survey plan goes to the SG/DSG for signing (stage 4).</p>
           <input type="file" name="final_file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff" required>
           <input type="text" name="note" maxlength="2000" placeholder="Remark (optional)" style="padding:8px;border:1.5px solid #d1d5db;border-radius:6px;">
@@ -293,36 +309,37 @@
   {{-- ============ Stage 4 · Sign: SG/DSG only ============ --}}
   @if ($stage === Plan::STAGE_FINAL && $canSign)
     <div class="sp-section" x-data="{ method: '{{ old('signing_method', 'manual') }}', got: false, printed: false, signed: false }">
-      <h3><span class="ic"><i class="fas fa-signature"></i></span> Stage 4 · Sign <small>SG/DSG only</small></h3>
+      <h3><span class="ic"><i class="fas fa-signature"></i></span> Stage 4 · Sign <small>SG/DSG only</small>@if (\App\Services\Survey\SurveyPlanStages::isAdminOverride(auth()->user(), $plan))<span title="You uploaded this plan. Super Admins may still act on it." style="margin-left:8px;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:11px;font-weight:700;vertical-align:middle;"><i class="fas fa-user-shield"></i> Admin override · own upload</span>@endif</h3>
       <form method="POST" action="{{ route('survey-module.survey-plans.sign', $plan) }}" enctype="multipart/form-data" style="display:grid;gap:12px;">
         @csrf
+        @if ($spFrom)<input type="hidden" name="from" value="{{ $spFrom }}">@endif
         <div class="sp-method" role="radiogroup" aria-label="How the plan is signed">
           <label><input type="radio" name="signing_method" value="manual" x-model="method"><span>Manual</span></label>
           <label><input type="radio" name="signing_method" value="digital" x-model="method"><span>Digital</span></label>
         </div>
         <div class="sp-grid4" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
           <div class="sp-box" :class="got && 'done'">
-            <div class="h"><span class="n">1</span> Check / Download</div>
+            <div class="h"><span class="n">1</span> Check / Download <span class="sp-step">Stage 4 · Step 1 of 4</span></div>
             <p>The final survey plan{{ $final && $final->note ? ' · ' . $final->note : '' }}.</p>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <a class="btn btn-secondary btn-sm" href="{{ $finalUrl ?? $original }}" target="_blank" rel="noopener" @click="got = true"><i class="fas fa-download"></i> Download</a>
-              <a class="btn btn-secondary btn-sm" href="{{ route('survey-module.survey-plans.check-plan', $plan) }}" target="_blank" rel="noopener" @click="got = true"><i class="fas fa-map-location-dot"></i> Check on the map</a>
+              <a class="btn btn-secondary btn-sm" href="{{ $spCheckMap }}" target="_blank" rel="noopener" @click="got = true"><i class="fas fa-map-location-dot"></i> Check on the map</a>
             </div>
           </div>
           <div class="sp-box" :class="{ done: printed, off: method === 'digital' || ! got }">
-            <div class="h"><span class="n">2</span> Print</div>
+            <div class="h"><span class="n">2</span> Print <span class="sp-step">Stage 4 · Step 2 of 4</span></div>
             <p x-show="method === 'manual'">Open the final survey plan and print it.</p>
             <p x-show="method === 'digital'" x-cloak>Skipped: signed digitally.</p>
             <div x-show="method === 'manual'"><a class="btn btn-secondary btn-sm" href="{{ $finalUrl ?? $original }}" target="_blank" rel="noopener" @click="got = true"><i class="fas fa-print"></i> Open to print</a></div>
             <label style="font-size:13px;" x-show="method === 'manual'"><input type="checkbox" x-model="printed" :disabled="! got"> Printed</label>
           </div>
           <div class="sp-box" :class="{ done: signed, off: method === 'manual' ? ! printed : ! got }">
-            <div class="h"><span class="n">3</span> Sign</div>
+            <div class="h"><span class="n">3</span> Sign <span class="sp-step">Stage 4 · Step 3 of 4</span></div>
             <p x-text="method === 'manual' ? 'Sign the printed plan, then scan it.' : 'Sign the final survey plan digitally.'"></p>
             <label style="font-size:13px;"><input type="checkbox" x-model="signed" :disabled="method === 'manual' ? ! printed : ! got"> Signed</label>
           </div>
           <div class="sp-box tone-green" :class="{ off: ! signed }">
-            <div class="h"><span class="n">4</span> Upload</div>
+            <div class="h"><span class="n">4</span> Upload <span class="sp-step">Stage 4 · Step 4 of 4</span></div>
             <p x-text="method === 'manual' ? 'Upload the scanned signed copy.' : 'Upload the digitally signed file.'"></p>
             <input type="file" name="signed_file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff" required>
             <input type="text" name="note" maxlength="2000" placeholder="Remark (optional)" style="padding:8px;border:1.5px solid #d1d5db;border-radius:6px;">

@@ -317,6 +317,30 @@ class DeedsRegistrationLookup
         }
         $map += $direct;
 
+        // A valuation can predate or bypass a consent application. In that case
+        // use the registered instrument on the valuation's own file number.
+        $unmatchedFiles = [];
+        foreach ($files as $file => $reportIds) {
+            if (collect($reportIds)->contains(fn ($id) => !isset($map[$id]))) {
+                $unmatchedFiles[] = $file;
+            }
+        }
+        foreach (array_chunk($unmatchedFiles, 500) as $chunk) {
+            $rows = DB::connection('sqlsrv')->table('deed_registrations')
+                ->whereIn(DB::raw('UPPER(LTRIM(RTRIM(fileno)))'), $chunk)
+                ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                ->orderBy('id')
+                ->get(['fileno', 'registration_number', 'instrument_type', 'deeds_date']);
+            foreach ($rows as $row) {
+                $file = strtoupper(trim((string) $row->fileno));
+                foreach ($files[$file] ?? [] as $id) {
+                    if (!isset($map[$id])) {
+                        $map[$id] = $row;
+                    }
+                }
+            }
+        }
+
         // Valuations still without one take the registration Deeds Applications shows for a consent on
         // the same file (or billed on the report), which includes its party-matched fallback: the
         // capture often never named the consent (user, 2026-11-16: CON-COM-2010-38/44/46).

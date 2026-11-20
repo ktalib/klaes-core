@@ -51,9 +51,11 @@ class PrivateRegisterLinesTest extends TestCase
         $compiledTable = app('blade.compiler')->compileString($table);
         $this->assertNotFalse(token_get_all($compiledTable, TOKEN_PARSE));
         $this->assertStringNotContainsString('<th>Beacon Group</th>', $table);
-        $this->assertStringContainsString('class="cr-coordinate-group-toggle"', $table);
-        $this->assertStringContainsString('class="cr-coordinate-group-row" data-group="{{ $groupLetter }}" hidden', $table);
-        $this->assertStringContainsString('<strong>{{ $p->point_id }}</strong>', $table);
+        // Grouped like the Beacon Register (user, 2026-11-20): a summary row per letter, its points fetched 50 a page.
+        $this->assertStringContainsString('<tr class="cr-group" data-group="{{ $g->group_letter }}"', $table);
+        $rows = file_get_contents(resource_path('views/survey_module/partials/sections/_coordinate_register_rows.blade.php'));
+        $this->assertNotFalse(token_get_all(app('blade.compiler')->compileString($rows), TOKEN_PARSE));
+        $this->assertStringContainsString('<strong>{{ $p->point_id }}</strong>', $rows);
 
         $coordinateController = file_get_contents(app_path('Http/Controllers/Survey/CoordinateRegisterController.php'));
         $this->assertSame(4, substr_count($coordinateController, 'AS group_letter'));
@@ -111,17 +113,18 @@ class PrivateRegisterLinesTest extends TestCase
         $page = file_get_contents(resource_path('views/survey_module/compensation/plot_confirmations.blade.php'));
 
         // The dropdown holds its two choices, and only those.
-        $menu = substr($page, strpos($page, 'role="menu" class="absolute right-0 z-50 w-48'));
+        // Labels harmonised (user, 2026-11-20): New Plot Showing / Old Plot Showing Register.
+        $menu = substr($page, strpos($page, 'role="menu" class="absolute right-0 z-50 w-72'));
         $menu = substr($menu, 0, strpos($menu, '</div>'));
         $this->assertSame(2, substr_count($menu, 'role="menuitem"'));
-        $this->assertStringContainsString('> New</button>', $menu);
-        $this->assertStringContainsString('> Old Register</button>', $menu);
+        $this->assertStringContainsString('New Plot Showing', $menu);
+        $this->assertStringContainsString('Old Plot Showing Register', $menu);
 
         // The two buttons come straight after it, in this order.
         $ground = strpos($page, "onclick=\"pcEntry('new', 'check')\"");
         $confirm = strpos($page, 'onclick="pcConfirmOpen()"');
         $this->assertNotFalse($ground);
-        $this->assertGreaterThan(strpos($page, 'role="menu" class="absolute right-0 z-50 w-48'), $ground);
+        $this->assertGreaterThan(strpos($page, 'role="menu" class="absolute right-0 z-50 w-72'), $ground);
         $this->assertGreaterThan($ground, $confirm);
         $this->assertStringNotContainsString('pcFormTabs', $page);
     }

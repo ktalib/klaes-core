@@ -481,6 +481,7 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         // Coordinate Register: every coordinate in the module, read-only (2026-10-25)
         Route::get('/coordinate-register', [CoordinateRegisterController::class, 'index'])->name('coordinate-register.index');
         Route::get('/coordinate-register/export', [CoordinateRegisterController::class, 'export'])->name('coordinate-register.export');
+        Route::get('/coordinate-register/group-rows', [CoordinateRegisterController::class, 'groupRows'])->name('coordinate-register.group-rows');
 
         // Control Points: a copy of the Beacon Register in its own tables (user, 2026-10-25)
         Route::prefix('control-points')->name('control-points.')->group(function () {
@@ -499,6 +500,8 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
             Route::get('/export', [BeaconRegisterController::class, 'export'])->name('export');
             // By issue: the entries of one letter group, opened in place (user, 2026-11-06).
             Route::get('/group-rows', [BeaconRegisterController::class, 'groupRows'])->name('group-rows');
+            // An entry's beacon numbers, 100 a page (user, 2026-11-20).
+            Route::get('/number-rows', [BeaconRegisterController::class, 'numberRows'])->name('number-rows');
             // Rev-M payment lookup for the Payment section, and the printed book (2026-10-25).
             Route::get('/revm-lookup', [BeaconRegisterController::class, 'revmLookup'])->name('revm-lookup');
             Route::get('/print', [BeaconRegisterController::class, 'printBook'])->name('print');
@@ -524,6 +527,7 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::get('/', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'index'])->name('index');
         Route::get('/export', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'export'])->name('export');
         Route::post('/{request}/issue', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'issue'])->whereNumber('request')->name('issue');
+        Route::get('/{request}/issue-preview', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'issuePreview'])->whereNumber('request')->name('issue-preview');
         Route::post('/{request}/reject', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'reject'])->whereNumber('request')->name('reject');
         Route::get('/{request}/payment-evidence', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'paymentEvidence'])->whereNumber('request')->name('payment-evidence');
         Route::get('/{request}/slip', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'slip'])->whereNumber('request')->name('slip');

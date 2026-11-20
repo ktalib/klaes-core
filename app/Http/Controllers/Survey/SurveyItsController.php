@@ -218,7 +218,7 @@ class SurveyItsController extends Controller
 
     /**
      * Add a Private I to S on the Private tab (user, 2026-11-10: "add the button where you capture it ... and then
-     * print it out"): the Survey Department's paper form keyed in. It is a Cadastral survey job (SUV-JOB Job No. and
+     * print it out"): the Survey Department's paper form keyed in. It is a Cadastral survey job (SURV-JOB Job No. and
      * ITS number from Cadastral's own counters), issued at once, so it is on this tab and prints on the same form.
      * The surveyor is from the SURCON directory, with a current licence, as Cadastral's own issue screen requires.
      */

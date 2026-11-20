@@ -528,6 +528,34 @@ class SecretariatFileLogController extends Controller
         return response()->json(['success' => true, 'files' => app(RelatedFileMovement::class)->candidates($data['file_number'], $this->actingOffice($request))]);
     }
 
+    /**
+     * Add a related file at the movement (user, 2026-11-20): picked with the global file number selector; a file
+     * that is not indexed needs its title. Saved to file_movement_related_files; returns the refreshed list.
+     */
+    public function addRelated(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'office'              => 'nullable|string|max:50',
+            'file_number'         => 'required|string|max:150',
+            'related_file_number' => 'required|string|max:150',
+            'file_title'          => 'nullable|string|max:255',
+        ]);
+        $office = $this->actingOffice($request);
+        $moves = app(RelatedFileMovement::class);
+        try {
+            $added = $moves->addRelated($data['file_number'], $data['related_file_number'], $data['file_title'] ?? null, $office, $request->user());
+        } catch (RuntimeException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => $added['added'] ? $added['file_number'] . ' added as a related file.' : $added['file_number'] . ' is already a related file.',
+            'added'   => $added,
+            'files'   => $moves->candidates($data['file_number'], $office),
+        ]);
+    }
+
     /** The office a file was sent to, or for an In-Unit send its unit and department. */
     private function sentTo($tracker): ?string
     {

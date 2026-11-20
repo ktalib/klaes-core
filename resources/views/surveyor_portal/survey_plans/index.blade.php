@@ -28,6 +28,18 @@
     </style>
     {{-- Both cards always show (user, 2026-11-16: "bring back the digital tab"); the current one is highlighted.
          The Manual Upload form below still shows only on the Manual side. --}}
+    @if (! empty($stageView))
+        {{-- Stage 2 / Stage 3 from the sidebar (user, 2026-11-19). --}}
+        <div class="ks-card p-5" style="border-left:4px solid var(--ks-blue);">
+            <div style="font-size:12px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--ks-soft);">Stage {{ $stageView }} of 4</div>
+            <div style="font-size:18px;font-weight:800;margin-top:2px;">{{ $stageView === 2 ? 'Check' : 'Final Survey Plan' }}</div>
+            <p class="ks-help" style="margin:4px 0 0;">
+                {{ $stageView === 2
+                    ? 'Your plans that the checking unit has checked: whether each falls on its location, and any corrections. Open a plan to see the result.'
+                    : 'Checked plans waiting for you: correct them if needed, produce the final survey plan and upload it. Open a plan to upload.' }}
+            </p>
+        </div>
+    @else
     <div class="spm-pick">
         <a href="{{ route('surveyor-portal.survey-plans.index', ['method' => 'manual']) }}#spPortalForm" class="{{ $method !== 'digital' ? 'on' : '' }}">
             <span class="ic"><i data-lucide="file-up" class="w-5 h-5"></i></span>
@@ -39,7 +51,9 @@
         </a>
     </div>
 
-    @if ($method !== 'digital')
+    @endif
+
+    @if ($method !== 'digital' && empty($stageView))
 
     <form method="POST" id="spPortalForm" action="{{ route('surveyor-portal.survey-plans.store') }}" enctype="multipart/form-data" class="ks-card p-6 space-y-4">
         @csrf
@@ -53,11 +67,13 @@
     </form>
     @endif
 
+    @if (empty($stageView))
     <nav class="spm-tabs" aria-label="My survey plans">
         @foreach (Plan::METHODS as $m => $label)
             <a href="{{ route('surveyor-portal.survey-plans.index', ['method' => $m]) }}" class="{{ $method === $m ? 'on' : '' }}" @if ($method === $m) aria-current="page" @endif>My {{ $label }}s <span class="c">{{ number_format($methodCounts[$m]) }}</span></a>
         @endforeach
     </nav>
+    @endif
     <div class="ks-card overflow-x-auto">
         <table class="ks-table">
             <thead>
@@ -80,7 +96,7 @@
                         <td style="white-space:nowrap;"><a href="{{ route('surveyor-portal.survey-plans.show', $p->id) }}" style="color:var(--ks-blue);font-weight:600;">Open</a></td>
                     </tr>
                 @empty
-                    <tr><td colspan="12" class="ks-help" style="text-align:center;padding:24px;">No {{ strtolower(Plan::METHODS[$method]) }} yet.</td></tr>
+                    <tr><td colspan="12" class="ks-help" style="text-align:center;padding:24px;">{{ ($stageView ?? null) === 2 ? 'None of your plans has been checked yet.' : (($stageView ?? null) === 3 ? 'No checked plan is waiting for your final survey plan.' : 'No ' . strtolower(Plan::METHODS[$method]) . ' yet.') }}</td></tr>
                 @endforelse
             </tbody>
         </table>

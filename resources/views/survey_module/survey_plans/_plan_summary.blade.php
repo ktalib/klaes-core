@@ -19,13 +19,21 @@
   .sp-card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px; }
   .sp-track { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   @media (max-width: 700px) { .sp-track { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  .sp-step { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px; background: #f9fafb; }
-  .sp-step .k { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #6b7280; }
-  .sp-step .t { font-weight: 700; margin-top: 2px; color: #374151; }
-  .sp-step.done { background: #ecfdf5; border-color: #a7f3d0; }
-  .sp-step.done .t { color: #065f46; }
-  .sp-step.now { background: #eff6ff; border-color: #3b82f6; box-shadow: 0 0 0 2px #bfdbfe; }
-  .sp-step.now .t { color: #1d4ed8; }
+  .sptrk-box { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px; background: #f9fafb; }
+  .sptrk-box .k, .sptrk-box .t { display: block; }
+  .sptrk-box .sptrk-list { margin: 6px 0 0; padding-left: 0; list-style: none; font-size: 12px; color: #4b5563; line-height: 1.6; }
+  .sptrk-box .sptrk-n { font-weight: 700; color: var(--sp-c); }
+  .sptrk-box .k { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #6b7280; }
+  .sptrk-box .t { font-weight: 700; margin-top: 2px; color: #374151; }
+  /* Each stage its own colour (user, 2026-11-20): 1 blue, 2 amber, 3 teal, 4 purple. */
+  .sptrk-box { border-top: 4px solid var(--sp-c); background: var(--sp-bg); }
+  .sptrk-box .k, .sptrk-box .t { color: var(--sp-c); }
+  .sptrk-box-1 { --sp-c: #1d4ed8; --sp-bg: #eff6ff; }
+  .sptrk-box-2 { --sp-c: #b45309; --sp-bg: #fffbeb; }
+  .sptrk-box-3 { --sp-c: #0f766e; --sp-bg: #f0fdfa; }
+  .sptrk-box-4 { --sp-c: #6d28d9; --sp-bg: #f5f3ff; }
+  .sptrk-box .t .fa-check { color: #059669; }
+  .sptrk-box.now { border-color: var(--sp-c); box-shadow: 0 0 0 2px var(--sp-c); }
   .sp-kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 16px; }
   .sp-kv div span { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #6b7280; }
   .sp-kv div strong { font-weight: 600; color: #111827; word-break: break-word; }
@@ -58,9 +66,15 @@
   <div class="sp-track" aria-label="Stages">
     @foreach (SpPlan::STAGES as $n => $label)
       @php $spIsNow = ! $spSigned && $n === $spOpen; @endphp
-      <div class="sp-step {{ $n <= $spDone ? 'done' : ($spIsNow ? 'now' : '') }}" @if ($spIsNow) aria-current="step" @endif>
+      <div class="sptrk-box sptrk-box-{{ $n }} {{ $n <= $spDone ? 'done' : ($spIsNow ? 'now' : '') }}" @if ($spIsNow) aria-current="step" @endif>
         <div class="k">Stage {{ $n }} · {{ SpPlan::STAGE_OWNERS[$n] }}</div>
         <div class="t">@if ($n <= $spDone)<i class="fas fa-check"></i> @endif{{ $label }}</div>
+        @if (! empty(SpPlan::STAGE_STEPS[$n]))
+          <ol class="sptrk-list">
+            {{-- "Step 1", "Step 2" … rather than bare numbers (user, 2026-11-20). --}}
+            @foreach (SpPlan::STAGE_STEPS[$n] as $spStep)<li><span class="sptrk-n">Step {{ $loop->iteration }}:</span> {{ $spStep }}</li>@endforeach
+          </ol>
+        @endif
       </div>
     @endforeach
   </div>

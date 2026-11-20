@@ -124,7 +124,12 @@
                (CR 11112026-2). Checking now happens on each uploaded plan's page (stages 1-2).
                Uploaded Survey Plan sits inside Checking & Passing (Survey Plan), still under GKN (user, 2026-11-18),
                as under Examination/Verification. --}}
-          @php $gknPlansOn = request()->routeIs('survey-module.gkn.uploaded-plans'); @endphp
+          @php
+            // A plan opened from one of the plan lists carries ?from=gkn|ev|portal|signing, so the sidebar
+            // lights that list rather than Survey Plan Management (user, 2026-11-19).
+            $spFrom = request()->routeIs('survey-module.survey-plans.*') && in_array(request('from'), ['gkn', 'ev', 'portal', 'signing'], true) ? request('from') : null;
+            $gknPlansOn = request()->routeIs('survey-module.gkn.uploaded-plans') || $spFrom === 'gkn';
+          @endphp
           <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md" data-section="survey-gkn-cp">
             <div class="flex items-center gap-2">
               <i data-lucide="clipboard-check" class="h-3.5 w-3.5 text-pink-400"></i>
@@ -406,13 +411,13 @@
             </a>
             @endif
             @if($svBeacon || $svExaminationVerification)
-            <a href="{{ route('survey-module.workflow.beacon-register.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.workflow.beacon-register.*') ? 'active' : '' }}">
+            <a data-tab-card="survey-beacon-register" href="{{ route('survey-module.workflow.beacon-register.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.workflow.beacon-register.*') ? 'active' : '' }}">
               <i data-lucide="map-pin" class="h-3.5 w-3.5 text-pink-400"></i>
               <span>Beacon Register</span>
             </a>
             @endif
             @if($svRecords || $svExaminationVerification)
-            <a href="{{ route('survey-module.workflow.coordinate-register.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.workflow.coordinate-register.*') ? 'active' : '' }}">
+            <a data-tab-card="survey-coordinate-register" href="{{ route('survey-module.workflow.coordinate-register.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.workflow.coordinate-register.*') ? 'active' : '' }}">
               <i data-lucide="grid-3x3" class="h-3.5 w-3.5 text-pink-400"></i>
               <span>Coordinate Register</span>
             </a>
@@ -421,7 +426,7 @@
             @endif
             @if($svRecords || $svExaminationVerification)
             {{-- viii. Checking & Passing (Survey Plan) > Uploaded Survey Plan (Survey Update 5i, sidebar image 2026-11-10). --}}
-            @php $evPlansOn = request()->routeIs('survey-module.workflow.uploaded-plans'); @endphp
+            @php $evPlansOn = request()->routeIs('survey-module.workflow.uploaded-plans') || ($spFrom ?? null) === 'ev'; @endphp
             {!! $exGroup('survey-ev-cp', 'Checking & Passing (Survey Plan)', 'clipboard-check') !!}
             <div class="pl-6 mt-1 mb-1 space-y-0.5 {{ $evPlansOn ? '' : 'hidden' }}" data-content="survey-ev-cp">
               {!! $exLink('Uploaded Survey Plan', route('survey-module.workflow.uploaded-plans'), $evPlansOn, 'file-up') !!}
@@ -432,7 +437,7 @@
 
         {{-- f. Survey Plan Management (was Survey Plan Upload; Recording 5, 2026-11-16): Manual Upload or Digital Plotting, sent to GKN or Examination/Verification. --}}
         @if($svRecords || $svGkn || $svExaminationVerification || $svPublic || $hasRole('Survey - SG'))
-        <a data-tab-card="survey-plan-management" href="{{ route('survey-module.survey-plans.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.survey-plans.*') && ! request()->routeIs('survey-module.survey-plans.portal', 'survey-module.survey-plans.signing') ? 'active' : '' }}">
+        <a data-tab-card="survey-plan-management" href="{{ route('survey-module.survey-plans.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.survey-plans.*') && ! request()->routeIs('survey-module.survey-plans.portal', 'survey-module.survey-plans.signing') && empty($spFrom) ? 'active' : '' }}">
           <i data-lucide="upload" class="h-4 w-4 text-pink-500"></i>
           <span>Survey Plan Management</span>
         </a>
@@ -442,7 +447,8 @@
         @php
           $sgdsg = $hasRole('Survey - SG') || $hasRole('Survey - DSG') || $hasRole('Supper Admin');
           $sgBr = request()->routeIs('survey-module.beacon-requests.*') && request('from') === 'sgdsg';
-          $sgOn = $sgBr || request()->routeIs('survey-module.survey-plans.signing');
+          $sgSigning = request()->routeIs('survey-module.survey-plans.signing') || ($spFrom ?? null) === 'signing';
+          $sgOn = $sgBr || $sgSigning;
         @endphp
         @if($sgdsg)
         <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md" data-section="survey-sgdsg">
@@ -453,10 +459,10 @@
           <i data-lucide="chevron-right" class="h-3.5 w-3.5 transition-transform duration-200 {{ $sgOn ? 'rotate-90' : '' }}" data-chevron="survey-sgdsg"></i>
         </div>
         <div class="pl-4 mt-1 mb-1 space-y-0.5 {{ $sgOn ? '' : 'hidden' }}" data-content="survey-sgdsg">
-          <a href="{{ route('survey-module.beacon-requests.index', ['from' => 'sgdsg']) }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $sgBr && request('tab') !== 'maps' ? 'active' : '' }}">
+          <a data-tab-card="survey-beacon-requests" href="{{ route('survey-module.beacon-requests.index', ['from' => 'sgdsg']) }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $sgBr && request('tab') !== 'maps' ? 'active' : '' }}">
             <i data-lucide="map-pin" class="h-3.5 w-3.5 text-pink-400"></i><span>Beacon Requests</span>
           </a>
-          <a href="{{ route('survey-module.survey-plans.signing') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.survey-plans.signing') ? 'active' : '' }}">
+          <a href="{{ route('survey-module.survey-plans.signing') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $sgSigning ? 'active' : '' }}">
             <i data-lucide="pen-tool" class="h-3.5 w-3.5 text-pink-400"></i><span>Signing and Upload (Survey Plan)</span>
           </a>
           <a href="{{ route('survey-module.beacon-requests.index', ['tab' => 'maps', 'from' => 'sgdsg']) }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $sgBr && request('tab') === 'maps' ? 'active' : '' }}">
@@ -601,8 +607,8 @@
         {{-- Its two lists are items here, no tabs on the page (user, 2026-11-06). The only link to them since the one under Other Departments > SG was removed. --}}
         @if($svSg)
         @php
-          $ksOn = request()->routeIs('survey-module.beacon-requests.*') && request('from') !== 'sgdsg' || request()->routeIs('survey-module.survey-plans.portal');
-          $ksPlans = request()->routeIs('survey-module.survey-plans.portal');
+          $ksPlans = request()->routeIs('survey-module.survey-plans.portal') || ($spFrom ?? null) === 'portal';
+          $ksOn = request()->routeIs('survey-module.beacon-requests.*') && request('from') !== 'sgdsg' || $ksPlans;
           $ksReg = $ksOn && request('tab') === 'registrations';
           $ksMaps = $ksOn && request('tab') === 'maps';
         @endphp
@@ -617,11 +623,11 @@
           <a data-tab-card="mlppsg-registrations" href="{{ route('survey-module.beacon-requests.index', ['tab' => 'registrations']) }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $ksReg ? 'active' : '' }}">
             <i data-lucide="user-check" class="h-3.5 w-3.5 text-pink-400"></i><span>Registrations</span>
           </a>
-          <a href="{{ route('survey-module.beacon-requests.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $ksOn && ! $ksReg && ! $ksMaps && ! $ksPlans ? 'active' : '' }}">
+          <a data-tab-card="mlppsg-beacon-requests" href="{{ route('survey-module.beacon-requests.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $ksOn && ! $ksReg && ! $ksMaps && ! $ksPlans ? 'active' : '' }}">
             <i data-lucide="map-pin" class="h-3.5 w-3.5 text-pink-400"></i><span>Beacon Requests</span>
           </a>
           <a href="{{ route('survey-module.survey-plans.portal') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $ksPlans ? 'active' : '' }}">
-            <i data-lucide="file-up" class="h-3.5 w-3.5 text-pink-400"></i><span>Uploaded Survey</span>
+            <i data-lucide="file-up" class="h-3.5 w-3.5 text-pink-400"></i><span>Uploaded Survey Plan</span>
           </a>
           <a href="{{ route('survey-module.beacon-requests.index', ['tab' => 'maps']) }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $ksMaps ? 'active' : '' }}">
             <i data-lucide="map" class="h-3.5 w-3.5 text-pink-400"></i><span>Map Requests</span>

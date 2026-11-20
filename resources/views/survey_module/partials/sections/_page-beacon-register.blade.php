@@ -7,7 +7,7 @@
     $formOpen = $e || $errors->any() || request()->boolean('new');
     $val      = fn ($field, $default = null) => old($field, $e ? $e->{$field} : $default);
     $dateVal  = fn ($field, $default = null) => old($field, $e && $e->{$field} ? $e->{$field}->format('Y-m-d') : $default);
-    $keep     = request()->only(['q', 'layout', 'year', 'quarter', 'month', 'status', 'page']);
+    $keep     = request()->only(['q', 'layout', 'state', 'year', 'quarter', 'month', 'status', 'page']);
     $layoutTypes = \App\Models\Survey\SurveyBeaconRegister::LAYOUT_TYPES;
 
     // Module role 'Survey - Beacon Register' (user, 2026-10-23): show only what the user may do.
@@ -66,6 +66,8 @@
     .survey-proto .br-chip-gap { border: 0; background: none; }
     .survey-proto .br-expand { display: block; margin-top: 2px; background: none; border: 0; padding: 0; font-size: 12px; color: var(--primary); cursor: pointer; }
     .survey-proto tr.br-num-row td { background: var(--gray-50, #f9fafb); font-size: 13px; color: var(--gray-700); padding-top: 6px; padding-bottom: 6px; }
+    .survey-proto tr.br-num-pager td { background: var(--gray-50, #f9fafb); padding: 8px 12px 8px 22px; font-size: 13px; color: var(--gray-600); }
+    .survey-proto tr.br-num-pager .br-num-go { height: 30px; padding: 0 8px; border: 1px solid var(--gray-300, #d1d5db); border-radius: 6px; font-size: 13px; margin: 0 4px; }
     .survey-proto tr.br-num-row .br-num-sn { padding-left: 22px; color: var(--gray-500); }
     .survey-proto tr.br-num-row .br-num-no { padding-left: 14px; border-left: 2px solid var(--primary-100, #ccfbf1); font-weight: 600; color: var(--gray-900); }
     /* LGA names show in capitals (display only; the stored value matches the LGA list). */
@@ -116,7 +118,7 @@
     <div>@include('survey_module.partials._records_export', ['endpoint' => route('survey-module.workflow.beacon-register.export'), 'title' => 'Beacon Register', 'dateLabel' => 'Issue Date', 'dates' => request('view') !== 'numbers'])</div>
     <div class="br-actions">
         {{-- The register as the printed book, for the current filters (2026-10-25). --}}
-        <a href="{{ route('survey-module.workflow.beacon-register.print', request()->only(['q', 'layout', 'year', 'quarter', 'month', 'status'])) }}"
+        <a href="{{ route('survey-module.workflow.beacon-register.print', request()->only(['q', 'layout', 'state', 'year', 'quarter', 'month', 'status'])) }}"
            target="_blank" class="btn btn-sm br-btn-print"><i class="fas fa-print"></i> Print Register</a>
         {{-- Duplicate Checker (user, 2026-11-05): are these numbers already in the register, and whose are they? --}}
         <button type="button" class="btn btn-sm br-btn-dup" onclick="brDupOpen()"><i class="fas fa-clone"></i> Duplicate Checker</button>
@@ -435,15 +437,30 @@
                 <div class="br-sub">The printed page number</div>
             </div>
             <div>
-                <label>Plan No.</label>
-                <select name="plan_no" class="sv-searchable" data-placeholder="Search TP No.…">
+                <label>Plan No. <span style="font-weight:500;color:var(--gray-500);">(optional)</span></label>
+                {{-- Optional; Other + specify for a TP No. not on the list (user, 2026-11-19). --}}
+                @php $brPlanOther = old('plan_no') === 'Other'; @endphp
+                <select name="plan_no" id="brPlanNo" class="sv-searchable" data-placeholder="Search TP No.…">
                     <option value=""></option>
                     @foreach ($tpNumbers as $tp)
                         <option value="{{ $tp['no'] }}" @selected((string) $val('plan_no') === $tp['no'])>
-                            {{ $tp['no'] }}{{ $tp['name'] ? ' — ' . \Illuminate\Support\Str::limit($tp['name'], 60) : '' }}
+                            {{ $tp['no'] }}{{ ! empty($tp['kind']) ? ' · ' . \App\Services\Survey\LayoutPlanNumbers::KIND_LABELS[$tp['kind']] : '' }}{{ $tp['name'] ? ' — ' . \Illuminate\Support\Str::limit($tp['name'], 60) : '' }}
                         </option>
                     @endforeach
+                    <option value="Other" @selected($brPlanOther)>Other (specify)</option>
                 </select>
+                <input type="text" name="plan_no_other" id="brPlanNoOther" maxlength="100" placeholder="Specify Plan No. *" value="{{ old('plan_no_other') }}"
+                       style="margin-top:6px;{{ $brPlanOther ? '' : 'display:none;' }}" @if ($brPlanOther) required @endif>
+                @error('plan_no_other')<div class="br-sub" style="color:#b91c1c;">{{ $message }}</div>@enderror
+                <script>
+                    (function () {
+                        var sel = document.getElementById('brPlanNo'), box = document.getElementById('brPlanNoOther');
+                        if (!sel || !box) return;
+                        var sync = function () { var on = sel.value === 'Other'; box.style.display = on ? '' : 'none'; box.required = on; if (!on) box.value = ''; };
+                        sel.addEventListener('change', sync);
+                        if (window.jQuery) jQuery(sel).on('change', sync);
+                    })();
+                </script>
             </div>
         </div>
     </fieldset>
@@ -645,10 +662,26 @@
         <a href="{{ route('survey-module.workflow.beacon-register.index', \Illuminate\Support\Arr::except(request()->query(), ['layout', 'page', 'edit', 'new', 'group', 'gpage']) + ['layout' => $type]) }}"
            class="{{ request('layout') === $type ? 'on' : '' }}" role="tab" aria-selected="{{ request('layout') === $type ? 'true' : 'false' }}">
             <i class="fas {{ $type === 'Government' ? 'fa-landmark' : 'fa-user' }}"></i> {{ $typeLabel }}
-            <span class="br-type-count">{{ number_format($stats['by_type'][$type]['entries'] ?? 0) }}</span>
+            {{-- Beacons, not entries (user, 2026-11-20): one entry can hold 1,000 beacons. --}}
+            <span class="br-type-count" title="{{ number_format($stats['by_type'][$type]['beacons'] ?? 0) }} beacons in {{ number_format($stats['by_type'][$type]['entries'] ?? 0) }} entries">{{ number_format($stats['by_type'][$type]['beacons'] ?? 0) }}</span>
         </a>
     @endforeach
 </div>
+{{-- Issued / Used (user, 2026-11-20), chosen on the sidebar card after Public / Private. Issued: given out, not used
+     yet; Used: entered on a Surveyor's Report. --}}
+<div class="br-state-tabs" role="tablist" aria-label="Issued or used">
+    @foreach (['' => 'All beacons'] + \App\Http\Controllers\Survey\BeaconRegisterController::STATES as $stateKey => $stateLabel)
+        @php $stateOn = (string) request('state') === (string) $stateKey; @endphp
+        <a href="{{ route('survey-module.workflow.beacon-register.index', \Illuminate\Support\Arr::except(request()->query(), ['state', 'page', 'edit', 'new', 'group', 'gpage']) + ($stateKey !== '' ? ['state' => $stateKey] : [])) }}"
+           class="{{ $stateOn ? 'on' : '' }}" role="tab" aria-selected="{{ $stateOn ? 'true' : 'false' }}">{{ $stateLabel }}</a>
+    @endforeach
+</div>
+<style>
+    .survey-proto .br-state-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 10px; }
+    .survey-proto .br-state-tabs a { padding: 5px 14px; border: 1px solid #cbd5e1; border-radius: 999px; font-size: 13px; font-weight: 600; color: #475569; text-decoration: none; background: #fff; }
+    .survey-proto .br-state-tabs a:hover { border-color: var(--primary, #1d4ed8); color: var(--primary, #1d4ed8); }
+    .survey-proto .br-state-tabs a.on { background: var(--primary, #1d4ed8); border-color: var(--primary, #1d4ed8); color: #fff; }
+</style>
 <style>
     .survey-proto .br-type-tabs { margin-bottom: 6px; }
     .survey-proto .br-type-tabs a { font-size: 15px; }
@@ -680,6 +713,7 @@
         <input type="text" name="q" value="{{ request('q') }}" placeholder="Beacon no., company, surveyor, plan, teller…" style="{{ $fs }}width:240px;" />
         {{-- The type is the tab above (user, 2026-11-18). --}}
         <input type="hidden" name="layout" value="{{ request('layout') }}" />
+        @if (request('state'))<input type="hidden" name="state" value="{{ request('state') }}" />@endif
         <select name="year" style="{{ $fs }}">
             <option value="">All Years</option>
             @foreach ($years as $y)
@@ -706,7 +740,7 @@
         </select>
         <button class="btn btn-secondary" type="submit"><i class="fas fa-filter"></i> Filter</button>
         @if (request()->hasAny(['q', 'year', 'quarter', 'month', 'status']))
-            <a class="btn btn-outline btn-sm" href="{{ route('survey-module.workflow.beacon-register.index', ($view !== 'issues' ? ['view' => $view] : []) + ['layout' => request('layout')]) }}">Clear</a>
+            <a class="btn btn-outline btn-sm" href="{{ route('survey-module.workflow.beacon-register.index', ($view !== 'issues' ? ['view' => $view] : []) + ['layout' => request('layout')] + request()->only(['state'])) }}">Clear</a>
         @endif
     </div>
 </form>
@@ -749,7 +783,7 @@
                     <th style="width:48px;"></th>
                 </tr>
             </thead>
-            <tbody id="brGroups" data-rows-url="{{ route('survey-module.workflow.beacon-register.group-rows', request()->only(['q', 'layout', 'year', 'quarter', 'month', 'status'])) }}" data-open-all="{{ request()->filled('q') ? '1' : '' }}">
+            <tbody id="brGroups" data-rows-url="{{ route('survey-module.workflow.beacon-register.group-rows', request()->only(['q', 'layout', 'state', 'year', 'quarter', 'month', 'status'])) }}" data-numbers-url="{{ route('survey-module.workflow.beacon-register.number-rows', request()->only(['state'])) }}" data-open-all="{{ request()->filled('q') ? '1' : '' }}">
                 @forelse ($letterGroups as $g)
                     {{-- One summary row per letter group (letters and range only); a click opens every entry under it, in place. --}}
                     @include('survey_module.partials.sections._beacon_issue_rows', ['entries' => collect(), 'group' => $g, 'groupNo' => $loop->iteration])
@@ -766,7 +800,7 @@
         </table>
     </div>
     <div class="table-footer">
-        <span>{{ $letterGroups->count() }} {{ $letterGroups->count() === 1 ? 'group' : 'groups' }} · {{ number_format($entries->total()) }} entries</span>
+        <span>{{ $letterGroups->count() }} {{ $letterGroups->count() === 1 ? 'group' : 'groups' }} · {{ number_format($letterGroups->sum('entries')) }} entries</span>
     </div>
 </div>
 @elseif ($view === 'numbers')
@@ -1749,13 +1783,65 @@
         });
     });
 
-    function brToggleNumbers(id, btn) {
-        var rows = document.querySelectorAll('tr.br-num-row[data-parent="' + id + '"]');
-        if (!rows.length) return;
-        var show = rows[0].hidden;
-        rows.forEach(function (r) { r.hidden = !show; });
-        btn.setAttribute('aria-expanded', show ? 'true' : 'false');
-        btn.querySelector('i').className = show ? 'fas fa-chevron-up' : 'fas fa-chevron-down';
+    // An entry's beacon numbers, fetched 100 a page with Prev / Next (user, 2026-11-20). A portal request's row
+    // carries every line's id, so KDJ0001-KDJ5000 lists all 5,000.
+    function brNumClear(tr) {
+        var n = tr.nextElementSibling;
+        while (n && (n.classList.contains('br-num-row') || n.classList.contains('br-num-pager'))) { var x = n.nextElementSibling; n.remove(); n = x; }
+    }
+    function brToggleNumbers(btn) {
+        var tr = btn.closest('tr'), open = btn.getAttribute('aria-expanded') !== 'true';
+        brNumClear(tr);
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        btn.querySelector('i').className = open ? 'fas fa-chevron-up' : 'fas fa-chevron-down';
+        if (open) brNumLoad(btn, 1);
+    }
+    function brNumLoad(btn, page) {
+        var tr = btn.closest('tr'), body = document.getElementById('brGroups');
+        var url = new URL(body.dataset.numbersUrl, location.href);
+        url.searchParams.set('lines', btn.dataset.lines);
+        url.searchParams.set('sn', btn.dataset.sn);
+        url.searchParams.set('page', page);
+        btn.querySelector('i').className = 'fas fa-spinner fa-spin';
+        fetch(url.toString(), { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
+            .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+            .then(function (d) {
+                if (btn.getAttribute('aria-expanded') !== 'true') return;   // closed while it was loading
+                brNumClear(tr);
+                var holder = document.createElement('tbody'), last = tr;
+                holder.innerHTML = d.html;
+                Array.prototype.slice.call(holder.children).forEach(function (row) {
+                    if (tr.dataset.brGroup) row.dataset.brGroup = tr.dataset.brGroup;
+                    last.after(row); last = row;
+                });
+                if (d.pages > 1) {
+                    var pager = document.createElement('tr'), cell = document.createElement('td');
+                    pager.className = 'br-num-pager';
+                    if (tr.dataset.brGroup) pager.dataset.brGroup = tr.dataset.brGroup;
+                    cell.colSpan = 23;
+                    var info = document.createElement('span');
+                    info.textContent = 'Numbers ' + d.from.toLocaleString() + '–' + d.to.toLocaleString() + ' of ' + d.total.toLocaleString() + ' · page ' + d.page + ' of ' + d.pages;
+                    var mk = function (label, target, disabled) {
+                        var b = document.createElement('button');
+                        b.type = 'button'; b.className = 'btn btn-outline btn-sm'; b.textContent = label; b.disabled = disabled;
+                        b.addEventListener('click', function () { brNumLoad(btn, target); });
+                        return b;
+                    };
+                    var go = document.createElement('select');
+                    go.className = 'br-num-go'; go.setAttribute('aria-label', 'Go to page');
+                    for (var p = 1; p <= d.pages; p++) { var o = document.createElement('option'); o.value = p; o.textContent = 'Page ' + p; if (p === d.page) o.selected = true; go.appendChild(o); }
+                    go.addEventListener('change', function () { brNumLoad(btn, parseInt(go.value, 10)); });
+                    cell.append(mk('‹ Prev', d.page - 1, d.page <= 1), ' ', go, ' ', mk('Next ›', d.page + 1, d.page >= d.pages), ' ', info);
+                    pager.appendChild(cell);
+                    last.after(pager);
+                }
+            })
+            .catch(function () {
+                var row = document.createElement('tr'), cell = document.createElement('td');
+                row.className = 'br-num-pager'; cell.colSpan = 23; cell.textContent = 'The numbers could not be loaded. Close and try again.';
+                row.appendChild(cell); tr.after(row);
+            })
+            .finally(function () { btn.querySelector('i').className = btn.getAttribute('aria-expanded') === 'true' ? 'fas fa-chevron-up' : 'fas fa-chevron-down'; });
     }
 
     // "Other" reveals the required name box. A SURCON surveyor fills their registration,

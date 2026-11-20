@@ -237,6 +237,7 @@
   <x-assign-security-paper-modal />
   <x-reset-security-paper-modal />
   @livewireScripts
+  <script src="{{ asset('js/property-timeline-counts.js') }}?v={{ filemtime(public_path('js/property-timeline-counts.js')) }}"></script>
 </body>
 
 </html>

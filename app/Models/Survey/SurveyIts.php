@@ -71,7 +71,7 @@ class SurveyIts extends SurveyModel
     }
 
     /**
-     * The Job No. (SUV-JOB-YYYY-NNN) is the Computation File's; the I to S never takes its own (user, 2026-11-11:
+     * The Job No. (SURV-JOB-YYYY-NNN) is the Computation File's; the I to S never takes its own (user, 2026-11-11:
      * "Computation File No. must have job no").
      */
     public function jobNo(): ?string

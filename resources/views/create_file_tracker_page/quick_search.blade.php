@@ -301,7 +301,7 @@
         // "Send (Blind) Request to SCB Monitor" buttons are hidden for them. Everyone
         // else (incl. OFS ranked officers) sees them. OFS overrides the SCB hide —
         // an OFS user (even one who is also SCB) sees all.
-        const IS_SCB_MONITOR = @json(auth()->user()->isScbMonitor());
+        const IS_SCB_MONITOR = @json(auth()->user()->isFileSearchMonitor());
         const IS_OFS         = @json(auth()->user()->isOfs());
         // Show the "Send Request" buttons unless the user is an SCB-only monitor.
         const CAN_SEND_FR    = IS_OFS || !IS_SCB_MONITOR;
@@ -405,6 +405,18 @@
         // label (see FileLocationResolver::actionMetaFor()) instead of re-deriving the
         // DCIV rule client-side.
         const isDcivFile = d => /DCIV Director/.test(d.next_action || '');
+        // Which monitor a request for this file reaches (server: d.search_desk): an
+        // archive-range file goes to the Archive Monitor, the rest to the SCB Monitor.
+        // Each has its own colour — Archive purple, SCB teal — as on the mobile app.
+        const frDesk = d => (d && d.search_desk === 'ARCHIVE') ? 'ARCHIVE' : 'SCB';
+        const monitorName = d => frDesk(d) === 'ARCHIVE' ? 'Archive Monitor' : 'SCB Monitor';
+        const FR_DESK_THEME = {
+            ARCHIVE: { btn: 'background:linear-gradient(135deg,#9333ea,#7e22ce);', box: 'background:#faf5ff;border-color:#e9d5ff;', head: 'color:#7e22ce;', text: 'color:#581c87;' },
+            SCB:     { btn: 'background:linear-gradient(135deg,#0d9488,#0f766e);', box: 'background:#f0fdfa;border-color:#99f6e4;', head: 'color:#0f766e;', text: 'color:#134e4a;' },
+        };
+        const frDeskTheme = d => FR_DESK_THEME[frDesk(d)];
+        // The Next Action names a monitor (or the KANGIS / ST Registry wording, which still reaches one).
+        const isMonitorAction = d => !d.is_missing_file && /(SCB|Archive) Monitor|Send Request to (KANGIS|ST) Registry/.test(d.next_action || '');
         // The front desk can override that routing with the checkbox on the result card
         // and send a normal File Search Request to the SCB Monitor pool instead — e.g. the
         // DCIV Director is away, or the investigation is closed but the flag has not been
@@ -500,7 +512,7 @@
                 d.registry = 'ST Registry';
             }
             if (d.status !== 'IN_TRANSIT' && typeof d.next_action === 'string') {
-                d.next_action = d.next_action === 'Send File Search Request to SCB Monitor'
+                d.next_action = /^Send File Search Request to (SCB|Archive) Monitor$/.test(d.next_action)
                     ? 'Send Request to ST Registry'
                     : d.next_action.replace(/Original Registry/g, 'ST Registry');
             }
@@ -641,10 +653,10 @@
                     // visible, so toggling it costs no re-render (and no re-fetch of the
                     // digital library / movement timeline).
                     const ov = !!d.dciv_override;
-                    const scbLabel = d.is_blind ? 'Send Blind Request to SCB Monitor' : 'Send File Search Request to SCB Monitor';
+                    const scbLabel = d.is_blind ? `Send Blind Request to ${monitorName(d)}` : `Send File Search Request to ${monitorName(d)}`;
                     out.push(`<button type="button" data-redirect-dciv style="background: linear-gradient(to right, #0b3d2e, #065f46, #0b3d2e);${ov ? 'display:none;' : ''}" class="inline-flex items-center gap-2 rounded-lg hover:opacity-90 px-4 py-2 text-sm font-semibold text-white">
                         <i data-lucide="shield-alert" class="h-4 w-4"></i> Re-direct To DCIV Director</button>`);
-                    out.push(`<button type="button" data-fr ${ov ? '' : 'style="display:none;"'} class="inline-flex items-center gap-2 rounded-lg ${d.is_blind ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'} px-4 py-2 text-sm font-semibold text-white">
+                    out.push(`<button type="button" data-fr style="${frDeskTheme(d).btn}${ov ? '' : 'display:none;'}" class="inline-flex items-center gap-2 rounded-lg hover:opacity-90 px-4 py-2 text-sm font-semibold text-white">
                         <i data-lucide="send" class="h-4 w-4"></i> ${scbLabel}</button>`);
                 } else if (kangisHolder(d)) {
                     // Land file inside a KANGIS file that is out: re-direct the request
@@ -664,9 +676,8 @@
                     out.push(`<button type="button" data-fr data-missing-file="1" class="inline-flex items-center gap-2 rounded-lg ${frCls} px-4 py-2 text-sm font-semibold text-white">
                         <i data-lucide="send" class="h-4 w-4"></i> ${label}</button>`);
                 } else {
-                    const label = d.next_action || (d.is_blind ? 'Send Blind Request to SCB Monitor' : 'Send File Search Request to SCB Monitor');
-                    const frCls = d.is_blind ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700';
-                    out.push(`<button type="button" data-fr class="inline-flex items-center gap-2 rounded-lg ${frCls} px-4 py-2 text-sm font-semibold text-white">
+                    const label = d.next_action || (d.is_blind ? `Send Blind Request to ${monitorName(d)}` : `Send File Search Request to ${monitorName(d)}`);
+                    out.push(`<button type="button" data-fr style="${frDeskTheme(d).btn}" class="inline-flex items-center gap-2 rounded-lg hover:opacity-90 px-4 py-2 text-sm font-semibold text-white">
                         <i data-lucide="send" class="h-4 w-4"></i> ${label}</button>`);
                 }
             }
@@ -1164,7 +1175,7 @@
             // when the KANGIS file itself is searched and it holds land files.
             if (((Array.isArray(d.kangis_files) && d.kangis_files.length)
                     || (Array.isArray(d.land_files) && d.land_files.length))
-                && d.next_action === 'Send File Search Request to SCB Monitor') {
+                && /^Send File Search Request to (SCB|Archive) Monitor$/.test(d.next_action)) {
                 d.next_action = 'Send Request to KANGIS Registry';
             }
             // The KANGIS file holding this land file is out with an officer: the
@@ -1599,10 +1610,10 @@
                             </dl>` : ''}
                         </div>`;
                         })() : ''}
-                        <div class="mt-3 rounded-lg bg-indigo-50 border border-indigo-100 px-4 py-3">
-                            <div class="text-xs font-semibold text-indigo-700 uppercase tracking-wide">Next Action</div>
-                            <div data-next-action class="text-sm text-indigo-900 mt-0.5">${esc(hasCandidates(d)
-                                ? 'Select the exact file above. Indexed files go to the SCB Monitor; duplicate files go to Director Land.'
+                        <div class="mt-3 rounded-lg bg-indigo-50 border border-indigo-100 px-4 py-3" style="${isMonitorAction(d) ? frDeskTheme(d).box : ''}">
+                            <div class="text-xs font-semibold text-indigo-700 uppercase tracking-wide" style="${isMonitorAction(d) ? frDeskTheme(d).head : ''}">Next Action</div>
+                            <div data-next-action class="text-sm text-indigo-900 mt-0.5" style="${isMonitorAction(d) ? frDeskTheme(d).text : ''}">${esc(hasCandidates(d)
+                                ? `Select the exact file above. Indexed files go to the ${monitorName(d)}; duplicate files go to Director Land.`
                                 : d.next_action)}</div>
                         </div>
 
@@ -1780,14 +1791,16 @@
                             // same action button into an SCB request.
                             const scbForm = result.querySelector('[data-scb-request-form]');
                             if (scbForm) scbForm.style.display = '';
-                            redirectLandBtn.className = 'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700';
-                            redirectLandBtn.innerHTML = '<i data-lucide="send" class="h-4 w-4"></i> Send File Search Request to SCB Monitor';
+                            redirectLandBtn.className = 'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white hover:opacity-90';
+                            redirectLandBtn.style.cssText = frDeskTheme(d).btn;
+                            redirectLandBtn.innerHTML = `<i data-lucide="send" class="h-4 w-4"></i> Send File Search Request to ${monitorName(d)}`;
                         } else {
                             // Duplicate file: hide the optional SCB form and keep
                             // the Director Land action.
                             const scbForm = result.querySelector('[data-scb-request-form]');
                             if (scbForm) scbForm.style.display = 'none';
                             redirectLandBtn.className = 'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white bg-purple-600 hover:bg-purple-700';
+                            redirectLandBtn.style.cssText = '';
                             redirectLandBtn.innerHTML = '<i data-lucide="user-check" class="h-4 w-4"></i> Send Request to Director Land';
                         }
                         if (window.lucide) window.lucide.createIcons();
@@ -1807,7 +1820,7 @@
                 if (frBtn)            frBtn.style.display            = d.dciv_override ? '' : 'none';
                 const nextActionEl = result.querySelector('[data-next-action]');
                 if (nextActionEl) nextActionEl.textContent = d.dciv_override
-                    ? (d.is_blind ? 'Send Blind Request to SCB Monitor' : 'Send File Search Request to SCB Monitor')
+                    ? (d.is_blind ? `Send Blind Request to ${monitorName(d)}` : `Send File Search Request to ${monitorName(d)}`)
                     : d.next_action;
             });
             const logBtn = result.querySelector('[data-log]');
@@ -2209,7 +2222,7 @@
                         <div class="font-semibold">This file has already been requested.</div>
                         <div class="text-xs mt-0.5">Requested by <span class="font-semibold">${esc(ex.requester_name || '—')}</span>${ex.requester_office ? ' · ' + esc(ex.requester_office) : ''}${ex.requester_department ? ' (' + esc(ex.requester_department) + ')' : ''}
                             ${ex.request_no ? '· ' + esc(ex.request_no) : ''} · ${esc(ex.status || '')}${ex.requested_at ? ' · ' + esc(ex.requested_at) : ''}.
-                            It has already been sent to SCB. You can update the requester details on the existing request instead of sending a duplicate.</div>
+                            It has already been sent to ${ex.search_desk === 'ARCHIVE' ? 'the Archive Monitor' : 'SCB'}. You can update the requester details on the existing request instead of sending a duplicate.</div>
                     </div>
                 </div>
                 <div class="mt-3 flex items-center gap-2">
@@ -2221,7 +2234,7 @@
             // The file already has an open request — block a duplicate by disabling the
             // SCB button. Use "Update Requester Details" to amend the existing request, or
             // Cancel to re-enable the button.
-            frBtn.innerHTML = '<i data-lucide="send" class="h-4 w-4"></i> ' + esc(d.next_action || 'Send File Search Request to SCB Monitor');
+            frBtn.innerHTML = '<i data-lucide="send" class="h-4 w-4"></i> ' + esc(d.next_action || `Send File Search Request to ${monitorName(d)}`);
             const disableFr = () => { frBtn.disabled = true; frBtn.classList.add('opacity-50', 'cursor-not-allowed'); };
             const enableFr  = () => { frBtn.disabled = false; frBtn.classList.remove('opacity-50', 'cursor-not-allowed'); };
             disableFr();
@@ -2332,7 +2345,7 @@
                         ? `<span class="inline-flex items-center gap-2 rounded-lg bg-green-100 px-4 py-2 text-sm font-semibold text-green-800">
                         <i data-lucide="check" class="h-4 w-4"></i> Request ${reqNo} saved — file is on the Not With KLAES (NWK) list. Refer to ${(d._kangisApplied || d._stApplied) ? esc(d.redirect_registry || d.registry) : 'Original Registry'}.</span>`
                         : `<span class="inline-flex items-center gap-2 rounded-lg bg-green-100 px-4 py-2 text-sm font-semibold text-green-800">
-                        <i data-lucide="check" class="h-4 w-4"></i> File Request ${reqNo} sent to SCB Monitors</span>`;
+                        <i data-lucide="check" class="h-4 w-4"></i> File Request ${reqNo} sent to ${json.data?.search_desk === 'ARCHIVE' ? 'the Archive Monitor' : 'SCB Monitors'}</span>`;
                     loadLog();
                 } else if (json.duplicate) {
                     showFrDuplicate(d, frBtn, json.existing || {});

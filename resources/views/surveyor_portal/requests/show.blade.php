@@ -52,13 +52,12 @@
             </div>
             <div class="overflow-x-auto">
                 <table class="ks-table">
-                    <thead><tr><th>S/N</th><th>Beacon No.</th></tr></thead>
+                    {{-- One row per issued range, Public and Private alike (user, 2026-11-19): a 5,000 request is 5 rows, not 5,000. --}}
+                    <thead><tr><th>S/N</th><th>Beacon Numbers</th><th>Count</th></tr></thead>
                     <tbody>
-                        @php $sn = 0; @endphp
                         @foreach ($request->lines as $line)
-                            @foreach ($line->numbers as $n)
-                                <tr><td>{{ ++$sn }}</td><td class="font-semibold">{{ \App\Models\Survey\SurveyBeaconRegister::display($n->beacon_no) }}</td></tr>
-                            @endforeach
+                            @php $lineCount = \App\Models\Survey\SurveyBeaconRegister::parseRange($line->beacon_from, $line->beacon_to)['count'] ?? 1; @endphp
+                            <tr><td>{{ $loop->iteration }}</td><td class="font-semibold">{{ $line->issued_range }}</td><td>{{ number_format($lineCount) }}</td></tr>
                         @endforeach
                     </tbody>
                 </table>

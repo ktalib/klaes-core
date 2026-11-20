@@ -71,8 +71,22 @@
     @include('survey_module.partials._records_export', ['endpoint' => route('survey-module.beacon-requests.export'), 'title' => $tab === 'registrations' ? ($registrationTab === 'companies' ? 'Company Registrations' : 'Surveyor Registrations') : ($tab === 'maps' ? 'KN-MLPP-SG Map Requests' : 'Beacon Requests')])
 </div>
 
+@if ($tab === 'requests')
+    {{-- Not issued / Issued (user, 2026-11-19): an issued request moves to its own tab instead of dropping down the list. --}}
+    @php
+        $brqState = \App\Http\Controllers\Survey\BeaconRequestController::requestState(request());
+        $brqWaiting = \App\Models\Survey\SurveyBeaconRequest::where('status', \App\Models\Survey\SurveyBeaconRequest::SUBMITTED)->count();
+        $brqIssued = \App\Models\Survey\SurveyBeaconRequest::where('status', '<>', \App\Models\Survey\SurveyBeaconRequest::SUBMITTED)->count();
+        $brqTab = 'display:inline-flex;align-items:center;gap:6px;padding:8px 16px;border-radius:999px;font-size:13px;font-weight:700;text-decoration:none;border:1.5px solid ';
+    @endphp
+    <div style="display:flex;gap:8px;margin:4px 0 12px;">
+        <a href="{{ request()->fullUrlWithQuery(['state' => null, 'page' => null]) }}" style="{{ $brqTab }}{{ $brqState === 'waiting' ? '#2563eb;background:#2563eb;color:#fff;' : '#cbd5e1;background:#fff;color:#334155;' }}">Not issued <span style="opacity:.85;">({{ number_format($brqWaiting) }})</span></a>
+        <a href="{{ request()->fullUrlWithQuery(['state' => 'issued', 'page' => null]) }}" style="{{ $brqTab }}{{ $brqState === 'issued' ? '#2563eb;background:#2563eb;color:#fff;' : '#cbd5e1;background:#fff;color:#334155;' }}">Issued <span style="opacity:.85;">({{ number_format($brqIssued) }})</span></a>
+    </div>
+@endif
 <form method="GET" class="table-toolbar">
     @if ($tab !== 'requests')<input type="hidden" name="tab" value="{{ $tab }}" />@endif
+    @if ($tab === 'requests' && request('state') === 'issued')<input type="hidden" name="state" value="issued" />@endif
     <div class="left" style="flex-wrap:wrap;gap:8px;">
         @php $fs = 'padding:8px 14px;border:1.5px solid var(--gray-300);border-radius:var(--radius-sm);font-family:var(--font);font-size:14px;background:#fff;'; @endphp
         <input type="text" name="q" value="{{ request('q') }}" placeholder="Name, company, number…" style="{{ $fs }}width:240px;" />
@@ -97,7 +111,7 @@
             <thead>
                 <tr>
                     <th>S/N</th><th>Request No.</th><th>Date</th><th>From</th><th>Beacon Type</th><th>Request Type</th><th>Amount Paid (₦)</th><th>Payment Date</th><th>Company</th><th>Surveyor's Name</th><th>Job No.</th><th>Job</th>
-                    <th>Beacons</th><th>Plot No.</th><th>District</th><th>LGA</th><th>Location</th><th>Status</th><th>Issued Numbers</th><th style="width:48px;"></th>
+                    <th>Beacons</th><th>Plot No.</th><th>TP No.</th><th>District</th><th>LGA</th><th>Location</th><th>Status</th><th>Issued Numbers</th><th style="width:48px;"></th>
                 </tr>
             </thead>
             <tbody>
@@ -117,6 +131,7 @@
                         <td>{{ $q->job_name ?: '—' }}</td>
                         <td>{{ number_format($q->quantity) }}</td>
                         <td>{{ $q->plot_no ?: '—' }}</td>
+                        <td style="white-space:nowrap;">{{ $q->tp_no ?: '—' }}</td>
                         <td>{{ $q->district ?: '—' }}</td>
                         <td>{{ $q->lga ? mb_strtoupper($q->lga) : '—' }}</td>
                         <td>{{ $q->location ?: '—' }}</td>
@@ -143,9 +158,10 @@
                                     @endif
                                     @if ($q->status === 'Submitted')
                                         <button type="button" class="{{ $item }}" @click="open = false"
-                                                data-brq-issue data-url="{{ route('survey-module.beacon-requests.issue', $q) }}"
+                                                data-brq-issue data-url="{{ route('survey-module.beacon-requests.issue', $q) }}" data-preview="{{ route('survey-module.beacon-requests.issue-preview', $q) }}"
                                                 data-no="{{ $q->request_no }}" data-qty="{{ $q->quantity }}" data-type="{{ $q->layout_type }}"
-                                                data-company="{{ $q->company_id }}" data-company-name="{{ $q->company_name }}">
+                                                data-company="{{ $q->company_id }}" data-company-name="{{ $q->company_name }}"
+                                                data-portal="{{ $q->surveyor_portal_account_id ? '1' : '' }}" data-email="{{ $q->account?->email }}" data-surveyor="{{ $q->account?->name ?: $q->surveyor_name }}">
                                             <i data-lucide="hash" class="w-4 h-4 text-gray-500"></i> Issue Beacons
                                         </button>
                                         <button type="button" class="{{ $item }} text-red-600" @click="open = false"
@@ -213,6 +229,18 @@
             </div>
         </div>
     </div>
+    {{-- No email on the surveyor's account (user, 2026-11-20): type one to send the Beacon Issue Slip, or leave it blank.
+         It is kept on the account. The slip is on the portal either way. --}}
+    <div id="brqEmailBox" class="form-group" style="display:none;margin-top:6px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px;padding:10px 12px;">
+        <label for="brqSlipEmail" style="font-weight:700;">Surveyor's email <span style="font-weight:400;color:var(--gray-500);">(optional)</span></label>
+        <p class="helper-text" id="brqEmailNote" style="margin:2px 0 6px;"></p>
+        <input type="email" name="slip_email" id="brqSlipEmail" maxlength="150" placeholder="e.g. surveyor@example.com" disabled />
+    </div>
+    {{-- The ranges this issue will give, Public and Private (user, 2026-11-19). --}}
+    <div id="brqRangesBox" style="margin-top:6px;border:1px solid #c7d2fe;background:#eef2ff;border-radius:8px;padding:10px 12px;">
+        <div style="font-size:12px;font-weight:800;color:#3730a3;text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px;">Beacons to be issued</div>
+        <div id="brqRanges" style="font-size:13px;color:#1e293b;">—</div>
+    </div>
     <div class="form-actions">
         <div class="left"><button type="button" class="btn btn-secondary" onclick="document.getElementById('brqIssue').classList.remove('open')">Cancel</button></div>
         <div class="right"><button class="btn btn-success" type="submit"><i class="fas fa-check"></i> Issue</button></div>
@@ -237,11 +265,45 @@
 (function () {
     var el = function (id) { return document.getElementById(id); };
     var nextUrl = @json(route('survey-module.workflow.beacon-register.next-serial'));
-    var qty = 0;
+    var qty = 0, previewUrl = '', lastRanges = [], previewTimer = null;
     function pad(n) { n = String(n); while (n.length < 4) n = '0' + n; return n; }
+    function escHtml(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+    // Ask the server what this issue would give: one row per register line, both types (user, 2026-11-19).
+    function loadRanges() {
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(function () {
+            var box = el('brqRanges');
+            if (!previewUrl) return;
+            var p = new URLSearchParams({ letters: el('brqLetters').value || '', start: el('brqStart').value || '', company_choice: el('brqCompany').value || '', company_other: el('brqCompanyOther').value || '' });
+            box.textContent = 'Working out the numbers…';
+            fetch(previewUrl + '?' + p.toString(), { headers: { Accept: 'application/json' } })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    lastRanges = d.ranges || [];
+                    if (!lastRanges.length) { box.textContent = d.message || 'Enter the letters and start serial to see the numbers.'; return; }
+                    box.innerHTML = '<table style="width:100%;border-collapse:collapse;">' + lastRanges.map(function (r, i) {
+                        return '<tr><td style="padding:2px 6px 2px 0;color:#64748b;">' + (i + 1) + '.</td><td style="padding:2px 0;font-weight:700;font-family:monospace;">' + escHtml(r.range) + '</td><td style="padding:2px 0;text-align:right;">' + Number(r.count).toLocaleString() + '</td></tr>';
+                    }).join('') + '</table><div style="margin-top:6px;font-weight:700;">Total: ' + Number(d.total).toLocaleString() + '</div>'
+                        + (d.short > 0 ? '<div style="margin-top:4px;color:#b91c1c;font-weight:700;">' + Number(d.short).toLocaleString() + ' short: the pool does not have enough free numbers.</div>' : '');
+                }).catch(function () { box.textContent = 'The numbers could not be worked out; they are set when you issue.'; });
+        }, 250);
+    }
+    // Issue asks once more, with the ranges in front of the SG.
+    el('brqIssue').addEventListener('submit', function (e) {
+        if (el('brqIssue').dataset.confirmed === '1') return;
+        e.preventDefault();
+        var html = lastRanges.length ? lastRanges.map(function (r) { return '<div style="font-family:monospace;font-weight:700;">' + escHtml(r.range) + ' (' + Number(r.count).toLocaleString() + ')</div>'; }).join('') : 'The numbers are set when you issue.';
+        var go = function () { el('brqIssue').dataset.confirmed = '1'; el('brqIssue').requestSubmit ? el('brqIssue').requestSubmit() : el('brqIssue').submit(); };
+        if (window.Swal) {
+            Swal.fire({ title: 'Issue these beacons?', html: '<div style="text-align:left;">' + el('brqIssueHead').textContent + '<div style="margin-top:8px;">' + html + '</div></div>', icon: 'question',
+                showCancelButton: true, confirmButtonText: 'Yes, issue', cancelButtonText: 'Back', confirmButtonColor: '#16a34a' })
+                .then(function (res) { if (res.isConfirmed) go(); });
+        } else if (window.confirm('Issue these beacons?')) { go(); }
+    });
     function preview() {
         var letters = el('brqLetters').value.replace(/[^a-z]/gi, '').toUpperCase(), start = parseInt(el('brqStart').value, 10);
         el('brqPreview').textContent = letters && start > 0 ? letters + pad(start) + (qty > 1 ? ' to ' + letters + pad(start + qty - 1) : '') + ' (' + qty + ')' : '';
+        loadRanges();
     }
     function next() {
         var letters = el('brqLetters').value.replace(/[^a-z]/gi, '').toUpperCase();
@@ -272,6 +334,8 @@
             var isPublic = b.dataset.type === 'Government';
             qty = parseInt(b.dataset.qty, 10);
             el('brqIssue').action = b.dataset.url;
+            el('brqIssue').dataset.confirmed = '';
+            previewUrl = b.dataset.preview || ''; lastRanges = [];
             el('brqIssueHead').textContent = b.dataset.no + ': ' + qty + ' beacon' + (qty === 1 ? '' : 's');
             el('brqPublic').style.display = isPublic ? '' : 'none';
             el('brqPrivate').style.display = isPublic ? 'none' : '';
@@ -282,6 +346,13 @@
                 companyChanged();
                 el('brqCompanyOther').value = s.value === 'other' ? (b.dataset.companyName || '') : '';
             }
+            // Ask for an email only when the portal account has none.
+            var needEmail = b.dataset.portal === '1' && !(b.dataset.email || '').trim();
+            el('brqEmailBox').style.display = needEmail ? '' : 'none';
+            el('brqSlipEmail').disabled = !needEmail;
+            el('brqSlipEmail').value = '';
+            el('brqEmailNote').textContent = needEmail ? (b.dataset.surveyor || 'This surveyor') + ' has no email on the portal. Type one to email the Beacon Issue Slip, or leave it blank: the slip is on the portal either way.' : '';
+            loadRanges();
             el('brqIssue').classList.add('open');
             return;
         }

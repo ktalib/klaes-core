@@ -430,7 +430,7 @@
            Quick Search shortcut is replaced by one into their File Requests View. --}}
       @if($isScbMonitor && !auth()->user()->isSuperAdmin())
       <div class="quick-action-btn" onclick="setActiveTab('requests')">
-        <div class="qa-ic"><i class="fas fa-inbox"></i></div><span>SCB View</span>
+        <div class="qa-ic"><i class="fas fa-inbox"></i></div><span>{{ $frDesk === 'ARCHIVE' ? 'Archive View' : 'SCB View' }}</span>
       </div>
       @else
       <div class="quick-action-btn" onclick="setActiveTab('files')">
@@ -652,7 +652,7 @@
   <!-- ═══ SCB MONITOR — FILE REQUESTS SCREEN ═══ -->
   <div id="requests-screen" class="screen">
     <div class="page-header" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:flex-end;">
-      <div><h1 id="frScreenTitle">{{ (($user->fr_permissions ?? '') === 'SCB') ? 'File Request-SCB View' : 'File Request' }}</h1><p>Physical searches & FSR History</p></div>
+      <div><h1 id="frScreenTitle">{{ $frDesk === 'ARCHIVE' ? 'File Request-Archive View' : ($frDesk === 'SCB' ? 'File Request-SCB View' : 'File Request') }}</h1><p>Physical searches & FSR History</p></div>
       <button class="icon-circle" id="frRefreshBtn" title="Refresh"><i class="fas fa-rotate-right"></i></button>
     </div>
 
@@ -745,7 +745,7 @@
     <button class="tab-item" data-tab="requests"><i class="fas fa-clipboard-list"></i><span>FSR</span></button>
     <button class="tab-item" data-tab="requests-scb"><i class="fas fa-eye"></i><span>SCB View</span></button>
     @else
-    <button class="tab-item" data-tab="requests"><i class="fas fa-inbox"></i><span>SCB View</span></button>
+    <button class="tab-item" data-tab="requests"><i class="fas fa-inbox"></i><span>{{ $frDesk === 'ARCHIVE' ? 'Archive View' : 'SCB View' }}</span></button>
     @endif
     @endif
     {{-- DFR tab commented out for now
@@ -869,6 +869,8 @@ const CURRENT_USER = {
   photo_url: @json(auth()->user()->profile_url),
 };
 const IS_SCB_MONITOR = {{ $isScbMonitor ? 'true' : 'false' }};
+// The monitor's desk: 'SCB' | 'ARCHIVE', null for Super Admins (who see both).
+const FR_DESK = @json($frDesk ?? null);
 
 // Show the picked receiving officer's picture under the select on the Create File form.
 document.addEventListener('DOMContentLoaded', function () {
@@ -1513,7 +1515,7 @@ function setActiveTab(tabId) {
     // Compact/SCB view (all SCB Monitors, plus super admins on the "SCB View" tab)
     // reads as "File Request-SCB View"; the full FSR card view reads "File Request".
     const frTitle = document.getElementById('frScreenTitle');
-    if (frTitle) frTitle.textContent = frCompact ? 'File Request-SCB View' : 'File Request';
+    if (frTitle) frTitle.textContent = frCompact ? `File Request-${FR_DESK === 'ARCHIVE' ? 'Archive' : 'SCB'} View` : 'File Request';
     setFrView(frView); frView === 'open' ? loadFsrLog() : loadFileRequests();
   }
   if (tabId==='myreq')     loadMyRequests();
@@ -1636,7 +1638,7 @@ async function searchFile() {
       // is searched and it holds land files.
       const kangisFiles = Array.isArray(d.kangis_files) ? d.kangis_files : [];
       const holdsLandFiles = Array.isArray(d.land_files) && d.land_files.length > 0;
-      if ((kangisFiles.length || holdsLandFiles) && d.next_action === 'Send File Search Request to SCB Monitor') {
+      if ((kangisFiles.length || holdsLandFiles) && /^Send File Search Request to (SCB|Archive) Monitor$/.test(d.next_action)) {
         d.next_action = 'Send Request to KANGIS Registry';
       }
       const fsOriginRegistry = d.origin_registry;
@@ -1684,9 +1686,13 @@ async function searchFile() {
         const regName = (d._kangisApplied || d._stApplied) ? (d.redirect_registry || d.registry) : 'the Original Registry';
         const label = isMissing
           ? (d.is_blind ? `Send Blind Request to ${regName}` : `Send File Search Request to ${regName}`)
-          : (d.next_action || (d.is_blind ? 'Send Blind Request to SCB Monitor' : 'Send File Search Request to SCB Monitor'));
-        // Button colour matches the status label (e.g. In Pool Office = sky, In Archive = green).
-        const grad  = `linear-gradient(135deg, ${meta.color}, ${shade(meta.color, 0.18)})`;
+          : (d.next_action || (d.is_blind ? `Send Blind Request to ${d.search_desk === 'ARCHIVE' ? 'Archive' : 'SCB'} Monitor` : `Send File Search Request to ${d.search_desk === 'ARCHIVE' ? 'Archive' : 'SCB'} Monitor`));
+        // A request to a monitor takes that monitor's colour (Archive purple, SCB teal);
+        // the Original Registry button keeps the status colour.
+        const deskC = FR_DESK_COLORS[d.search_desk === 'ARCHIVE' ? 'ARCHIVE' : 'SCB'];
+        const grad  = isMissing
+          ? `linear-gradient(135deg, ${meta.color}, ${shade(meta.color, 0.18)})`
+          : `linear-gradient(135deg, ${deskC.stripe}, ${deskC.fg})`;
         // Origin Registry selector (mirrors Create File Tracker). The chosen registry's
         // short code is carried via the option's data attribute and shown live below.
         const regOpts = REGISTRIES.map(r =>
@@ -3079,9 +3085,9 @@ async function sendFrFromSearch(btn) {
       const isMissing = d.is_missing_file;
       const msg = isMissing
         ? `Request ${res.data?.request_no || ''} saved — file is on the Not With KLAES (NWK) list`
-        : `${d.is_blind ? 'Blind ' : ''}Request ${res.data?.request_no || ''} sent to SCB`;
+        : `${d.is_blind ? 'Blind ' : ''}Request ${res.data?.request_no || ''} sent to ${res.data?.search_desk === 'ARCHIVE' ? 'the Archive Monitor' : 'SCB'}`;
       toast(msg);
-      btn.outerHTML = `<div style="margin-top:12px;text-align:center;font-size:12px;font-weight:700;color:#10b981;"><i class="fas fa-check-circle"></i> Request ${esc(res.data?.request_no || '')} ${isMissing ? `saved (Refer to ${(d._kangisApplied || d._stApplied) ? esc(d.redirect_registry || d.registry) : 'Original Registry'})` : 'sent to SCB Monitor'}</div>`;
+      btn.outerHTML = `<div style="margin-top:12px;text-align:center;font-size:12px;font-weight:700;color:#10b981;"><i class="fas fa-check-circle"></i> Request ${esc(res.data?.request_no || '')} ${isMissing ? `saved (Refer to ${(d._kangisApplied || d._stApplied) ? esc(d.redirect_registry || d.registry) : 'Original Registry'})` : (res.data?.search_desk === 'ARCHIVE' ? 'sent to the Archive Monitor' : 'sent to SCB Monitor')}</div>`;
       if (IS_OFS && document.getElementById('myReqContainer')) loadMyRequests();
     } else if (res.duplicate) {
       toast(res.message || 'This file already has an open request to SCB', 'error');
@@ -3173,7 +3179,7 @@ function applyStRegistry(d) {
   if (d.status !== 'IN_TRANSIT') {
     d.origin_registry = 'ST Registry';
     if (typeof d.next_action === 'string') {
-      d.next_action = d.next_action === 'Send File Search Request to SCB Monitor'
+      d.next_action = /^Send File Search Request to (SCB|Archive) Monitor$/.test(d.next_action)
         ? 'Send Request to ST Registry'
         : d.next_action.replace(/Original Registry/g, 'ST Registry');
     }
@@ -3353,7 +3359,7 @@ function renderMyRequestCard(fr) {
     }
   }
   return `
-    <div class="result-card" style="margin-bottom:12px;${fr.is_ofs ? 'border-left:4px solid #f59e0b;' : ''}">
+    <div class="result-card" style="margin-bottom:12px;${frDeskCard(fr, 4)}">
       <div style="padding:14px 16px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
           <div style="font-size:15px;font-weight:800;">${esc(fr.file_number)}</div>
@@ -3361,7 +3367,7 @@ function renderMyRequestCard(fr) {
         </div>
         <div style="font-size:12px;color:var(--muted);margin-top:4px;">${esc(fr.file_title||'—')}</div>
         <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
-          <span style="display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:800;padding:2px 8px;border-radius:30px;background:${fr.is_dfr ? '#e5e7eb' : (fr.is_blind ? '#fee2e2' : '#e0f2fe')};color:${fr.is_dfr ? '#374151' : (fr.is_blind ? '#b91c1c' : '#0369a1')};"><i class="fas ${fr.is_dfr ? 'fa-file-lines' : (fr.is_blind ? 'fa-eye-slash' : 'fa-folder-open')}"></i> ${esc(fr.request_type || 'Open Request')}</span>
+          ${frDeskBadge(fr)} <span style="display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:800;padding:2px 8px;border-radius:30px;background:${fr.is_dfr ? '#e5e7eb' : (fr.is_blind ? '#fee2e2' : '#e0f2fe')};color:${fr.is_dfr ? '#374151' : (fr.is_blind ? '#b91c1c' : '#0369a1')};"><i class="fas ${fr.is_dfr ? 'fa-file-lines' : (fr.is_blind ? 'fa-eye-slash' : 'fa-folder-open')}"></i> ${esc(fr.request_type || 'Open Request')}</span>
           <span style="font-size:10px;font-weight:700;color:var(--primary);background:var(--primary-soft);padding:2px 8px;border-radius:30px;">${esc(fr.request_no)}</span>
         </div>
         ${fr.feedback_note ? `<div style="margin-top:8px;font-size:11.5px;color:var(--muted);background:var(--surface-2);border-radius:8px;padding:7px 9px;"><i class="fas fa-comment-dots" style="margin-right:5px;color:var(--primary);"></i>${esc(fr.feedback_note)}</div>` : ''}
@@ -3482,10 +3488,10 @@ function renderFsrLog() {
         ? String(fr.not_found_type).toUpperCase() : '';
       const badgeLabel = nft ? `${meta.label} · ${nft === 'MISSING' ? 'NWK' : 'Pending'}` : meta.label;
       return `
-      <div class="result-card" style="margin-bottom:12px;">
+      <div class="result-card" style="margin-bottom:12px;${frDeskCard(fr, 4)}">
         <div style="padding:14px 16px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
-            <div style="font-size:15px;font-weight:800;">${esc(fr.file_number)}</div>
+            <div style="font-size:15px;font-weight:800;">${esc(fr.file_number)} ${frDeskBadge(fr)}</div>
             <span style="font-size:9px;font-weight:800;padding:3px 9px;border-radius:30px;background:${meta.bg};color:${meta.fg};">${badgeLabel}</span>
           </div>
           <div style="font-size:12px;color:var(--text);margin-top:4px;">${esc(fr.file_title||'—')}</div>
@@ -3637,6 +3643,24 @@ function frRequesterDetails(fr) {
 // Slim list row used by SCB Monitors: collapsed it is just the file number, who
 // asked and when. Tapping it opens the details AND the Found / Not Found / delete
 // actions, so the queue stays one thin line per request.
+// Archive vs Registry (SCB) requests in two colours (user, 2026-11-20): purple for
+// the Archive Monitor's requests, teal for the SCB Monitor's (Registry / Pool Office).
+const FR_DESK_COLORS = {
+  ARCHIVE:  { bg:'#f3e8ff', fg:'#7e22ce', bd:'#d8b4fe', stripe:'#9333ea', tint:'rgba(147,51,234,0.08)', icon:'fa-box-archive',     label:'Archive' },
+  SCB:      { bg:'#ccfbf1', fg:'#0f766e', bd:'#5eead4', stripe:'#0d9488', tint:'rgba(13,148,136,0.08)', icon:'fa-building-columns', label:'Registry' },
+};
+function frDeskMeta(fr) { return FR_DESK_COLORS[fr && fr.search_desk === 'ARCHIVE' ? 'ARCHIVE' : 'SCB']; }
+function frDeskBadge(fr) {
+  const c = frDeskMeta(fr);
+  return `<span style="display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:800;padding:2px 8px;border-radius:30px;vertical-align:middle;background:${c.bg};color:${c.fg};border:1px solid ${c.bd};"><i class="fas ${c.icon}"></i> ${c.label}</span>`;
+}
+function frDeskStripe(fr, px) { return `border-left:${px}px solid ${frDeskMeta(fr).stripe};`; }
+// Card style: the desk tints the whole card; the left stripe is the desk colour too,
+// except on an OFS request, which keeps its amber priority stripe.
+function frDeskCard(fr, px) {
+  return `background:${frDeskMeta(fr).tint};` + (fr.is_ofs ? `border-left:${px}px solid #f59e0b;` : frDeskStripe(fr, px));
+}
+
 // "KANGIS file …" — the land file is shelved in its KANGIS file, so that
 // is the folder the SCB Monitor looks for.
 function frKangisLine(fr) {
@@ -3654,11 +3678,11 @@ function frListRow(fr, histIds) {
   const loc   = fr.current_location && String(fr.current_location).trim();
   const meta  = [fr.receiving_officer, fr.created_at].filter(v => v && String(v).trim() && String(v).trim() !== '—');
   return `
-    <div class="result-card fr-row" style="margin-bottom:5px;${fr.is_ofs ? 'border-left:3px solid #f59e0b;' : ''}" data-fr="${fr.id}">
+    <div class="result-card fr-row" style="margin-bottom:5px;${frDeskCard(fr, 3)}" data-fr="${fr.id}">
       <details style="padding:7px 10px;">
         <summary style="cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px;">
           <div style="flex:1;min-width:0;">
-            <div style="font-size:12.5px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${mix}${esc(fr.file_number)}</div>
+            <div style="font-size:12.5px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${mix}${esc(fr.file_number)} ${frDeskBadge(fr)}</div>
             ${title ? `<div style="font-size:10px;color:var(--muted);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(title)}</div>` : ''}
             ${frKangisLine(fr)}
           </div>
@@ -3696,7 +3720,7 @@ function renderFileRequests() {
   // but read-only — they act on requests from the SCB tab instead.
   if (frCompact) { container.innerHTML = list.map(fr => frListRow(fr, histIds)).join(''); return; }
   container.innerHTML = list.map(fr => `
-      <div class="result-card" style="margin-bottom:12px;${fr.is_ofs ? 'border-left:4px solid #f59e0b;background:rgba(245,158,11,0.06);' : ''}" data-fr="${fr.id}">
+      <div class="result-card" style="margin-bottom:12px;${frDeskCard(fr, 4)}" data-fr="${fr.id}">
         <div style="padding:14px 16px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
             <div style="font-size:15px;font-weight:800;">${histIds.has(fr.id) ? `<span title="Also in FSR History — this request is in both tabs at once" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#10b981;margin-right:7px;vertical-align:middle;box-shadow:0 0 0 3px rgba(16,185,129,0.25);"></span>` : ''}${esc(fr.file_number)}</div>
@@ -3704,7 +3728,7 @@ function renderFileRequests() {
           </div>
           <div style="font-size:12px;color:var(--text);margin-top:4px;">${esc(fr.file_title||'—')}</div>
           ${frKangisLine(fr)}
-          <div style="margin-top:6px;"><span style="display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:800;padding:2px 8px;border-radius:30px;background:${fr.is_dfr ? '#e5e7eb' : (fr.is_blind ? '#fee2e2' : '#e0f2fe')};color:${fr.is_dfr ? '#374151' : (fr.is_blind ? '#b91c1c' : '#0369a1')};"><i class="fas ${fr.is_dfr ? 'fa-file-lines' : (fr.is_blind ? 'fa-eye-slash' : 'fa-folder-open')}"></i> ${esc(fr.request_type || 'Open Request')}</span>${fr.is_ofs ? `<span style="margin-left:5px;display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:800;padding:2px 8px;border-radius:30px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;"><i class="fas fa-crown"></i> OFS${fr.ofs_rank ? ' · '+esc(fr.ofs_rank) : ''}</span>` : ''}</div>
+          <div style="margin-top:6px;">${frDeskBadge(fr)} <span style="display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:800;padding:2px 8px;border-radius:30px;background:${fr.is_dfr ? '#e5e7eb' : (fr.is_blind ? '#fee2e2' : '#e0f2fe')};color:${fr.is_dfr ? '#374151' : (fr.is_blind ? '#b91c1c' : '#0369a1')};"><i class="fas ${fr.is_dfr ? 'fa-file-lines' : (fr.is_blind ? 'fa-eye-slash' : 'fa-folder-open')}"></i> ${esc(fr.request_type || 'Open Request')}</span>${fr.is_ofs ? `<span style="margin-left:5px;display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:800;padding:2px 8px;border-radius:30px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;"><i class="fas fa-crown"></i> OFS${fr.ofs_rank ? ' · '+esc(fr.ofs_rank) : ''}</span>` : ''}</div>
           ${fr.current_location ? (
             String(fr.current_location).trim().toLowerCase() === 'not indexed'
               ? `<div style="margin-top:8px;"><span style="display:inline-flex;align-items:center;gap:5px;font-size:10px;font-weight:800;padding:3px 9px;border-radius:30px;background:#fee2e2;color:#b91c1c;"><i class="fas fa-circle-exclamation"></i> Not indexed</span></div>`

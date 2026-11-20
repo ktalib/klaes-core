@@ -87,14 +87,14 @@ class BeaconRegisterController extends Controller
         $groups = $groupNumbers = null;
         $openGroup = null;
         if ($view === 'groups') {
-            $groups = SurveyBeaconNumber::query()
+            $groups = $this->byState(SurveyBeaconNumber::query(), self::stateOf($r))
                 ->whereIn('survey_beacon_register_id', (clone $q)->select('id'))
                 ->selectRaw(self::GROUP_LETTER_SQL . ' AS beacon_series, COUNT(*) AS issued, MIN(beacon_seq) AS lowest, MAX(beacon_seq) AS highest')
                 ->groupByRaw(self::GROUP_LETTER_SQL)->get()
                 ->sortBy(fn ($g) => $g->beacon_series === '' ? '~' : $g->beacon_series)->values();
             $openGroup = $groups->firstWhere('beacon_series', (string) $r->query('group'))?->beacon_series;
             if ($openGroup !== null) {
-                $groupNumbers = SurveyBeaconNumber::query()
+                $groupNumbers = $this->byState(SurveyBeaconNumber::query(), self::stateOf($r))
                     ->whereIn('survey_beacon_register_id', (clone $q)->select('id'))
                     ->whereRaw(self::GROUP_LETTER_SQL . ' = ?', [$openGroup])->with('register.files')
                     ->orderBy('beacon_seq')->get();
@@ -102,7 +102,7 @@ class BeaconRegisterController extends Controller
         }
 
         // "By issue" lists the letter groups; a click opens a group's entries in place (groupRows).
-        $letterGroups = $view === 'issues' ? $this->letterGroups($q) : null;
+        $letterGroups = $view === 'issues' ? $this->letterGroups($q, self::stateOf($r)) : null;
 
         $filteredBeacons = (int) (clone $q)->sum('total_issued');
         $filteredAmount  = (float) (clone $q)->sum('amount');
@@ -151,18 +151,14 @@ class BeaconRegisterController extends Controller
         ]);
     }
 
-    /** TP No. options from Public Layout Plans, keeping a saved legacy value editable. */
+    /** Plan No. options: Public Layout Plans and Private Layouts, keeping a saved legacy value editable. */
     private function tpNumbers(?SurveyBeaconRegister $entry = null)
     {
-        $numbers = SurveyTpNumber::listed()->whereNotNull('tp_no')->where('tp_no', '<>', '')
-            ->serialOrder()->get(['tp_no', 'layout_name'])
-            ->map(fn ($row) => ['no' => trim((string) $row->tp_no), 'name' => trim((string) $row->layout_name)])
-            ->filter(fn ($row) => $row['no'] !== '')
-            ->unique(fn ($row) => mb_strtoupper(str_replace(' ', '', $row['no'])))
-            ->values();
+        // Public and Private layouts together in KLAES (user, 2026-11-20); the portal splits them by Beacon Type.
+        $numbers = \App\Services\Survey\LayoutPlanNumbers::both();
 
         if ($entry && trim((string) $entry->plan_no) !== '' && ! $numbers->contains(fn ($row) => $row['no'] === trim((string) $entry->plan_no))) {
-            $numbers->prepend(['no' => trim((string) $entry->plan_no), 'name' => 'Previously saved']);
+            $numbers->prepend(['no' => trim((string) $entry->plan_no), 'name' => 'Previously saved', 'kind' => null]);
         }
 
         return $numbers;
@@ -406,7 +402,7 @@ class BeaconRegisterController extends Controller
             $this->syncFiles($entry, $files);
         });
 
-        return redirect()->route('survey-module.workflow.beacon-register.index', $r->only(['q', 'layout', 'year', 'quarter', 'month', 'status', 'view', 'page']))
+        return redirect()->route('survey-module.workflow.beacon-register.index', $r->only(['q', 'layout', 'state', 'year', 'quarter', 'month', 'status', 'view', 'page']))
             ->with('success', "Entry {$entry->issued_range} updated.");
     }
 
@@ -523,7 +519,7 @@ class BeaconRegisterController extends Controller
 
         return view('survey_module.workflow.beacon_register_print', [
             'pages'   => $rows->chunk(20),
-            'filters' => $r->only(['year', 'quarter', 'month', 'layout', 'status', 'q']),
+            'filters' => $r->only(['year', 'quarter', 'month', 'layout', 'state', 'status', 'q']),
             'capped'  => $rows->count() >= 2000,
         ]);
     }
@@ -650,26 +646,38 @@ class BeaconRegisterController extends Controller
      * The leading-letter groups of a selection, in alphabetical order. Each carries its first entry,
      * the lowest number, which is the group's row in the table.
      */
-    private function letterGroups($q)
+    private function letterGroups($q, ?string $state = null)
     {
-        return SurveyBeaconNumber::query()
+        // The lines of one portal request show as one row (user, 2026-11-20), so they count as one entry.
+        $merged = (clone $q)->reorder()->whereNotNull('survey_beacon_request_id')
+            ->selectRaw(self::LETTERS_SQL . ' AS letters, COUNT(*) - COUNT(DISTINCT survey_beacon_request_id) AS extra')
+            ->groupByRaw(self::LETTERS_SQL)->pluck('extra', 'letters');
+
+        return $this->byState(SurveyBeaconNumber::query(), $state)
             ->whereIn('survey_beacon_register_id', (clone $q)->select('id'))
             ->selectRaw(self::LETTERS_SQL . ' AS letters, COUNT(*) AS issued, COUNT(DISTINCT survey_beacon_register_id) AS entries, MIN(beacon_seq) AS lowest, MAX(beacon_seq) AS highest')
             ->groupByRaw(self::LETTERS_SQL)->get()
+            ->each(fn ($g) => $g->entries = max(1, (int) $g->entries - (int) ($merged[$g->letters] ?? 0)))
             ->sortBy(fn ($g) => $g->letters === '' ? '~' : $g->letters)->values();
     }
 
-    /** A letter group's entries, lowest number first, with what their table rows show. */
-    private function groupEntries($q, string $letters)
+    /**
+     * A letter group's entries, lowest number first, with what their table rows show. A portal request issued as
+     * several lines (KDJ0001–KDJ5000 as five lines of 1,000) is one row, its first line standing for the request.
+     */
+    private function groupEntries($q, string $letters, ?string $state = null)
     {
         $inGroup = SurveyBeaconNumber::query()->whereRaw(self::LETTERS_SQL . ' = ?', [$letters]);
+        $firstLines = (clone $q)->reorder()->whereNotNull('survey_beacon_request_id')
+            ->selectRaw('MIN(id)')->groupBy('survey_beacon_request_id');
 
         return (clone $q)->whereIn('id', (clone $inGroup)->select('survey_beacon_register_id'))
+            ->where(fn ($w) => $w->whereNull('survey_beacon_request_id')->orWhereIn('id', $firstLines))
             ->with([
                 'creator:id,first_name,last_name', 'reviewer:id,first_name,last_name', 'auditor:id,first_name,last_name',
-                'numbers:id,survey_beacon_register_id,beacon_no,beacon_seq',
                 'files:id,survey_beacon_register_id,file_number,sort_order',
             ])
+            ->withCount(['numbers' => fn ($n) => $this->byState($n, $state)])
             ->orderBy((clone $inGroup)->selectRaw('MIN(beacon_seq)')->whereColumn('survey_beacon_numbers.survey_beacon_register_id', 'survey_beacon_register.id'))
             ->orderBy('id');
     }
@@ -682,14 +690,59 @@ class BeaconRegisterController extends Controller
     {
         $this->authorizeAction('view');
         $letters = (string) $r->query('group');
-        $entries = $this->groupEntries($this->filtered($r), $letters)->get();
+        // 50 entries at a time (user, 2026-11-19: Group K's 1,299 entries loaded at once and took too long).
+        // The page's script shows "Show more (shown of total)" while `next` is set.
+        $per = 50;
+        $page = max(1, (int) $r->query('page', 1));
+        $query = $this->groupEntries($this->filtered($r), $letters, self::stateOf($r));
+        $total = (clone $query)->reorder()->count();
+        $entries = $query->forPage($page, $per)->get();
+        $shown = min($total, ($page - 1) * $per + $entries->count());
+        // Every line of the requests on this page, so a request's row shows all its numbers and statuses.
+        $requestIds = $entries->pluck('survey_beacon_request_id')->filter()->unique()->values();
+        $requestLines = $requestIds->isEmpty() ? collect() : $this->filtered($r)
+            ->whereIn('survey_beacon_request_id', $requestIds)
+            ->with(['reviewer:id,first_name,last_name', 'auditor:id,first_name,last_name'])
+            ->withCount(['numbers' => fn ($n) => $this->byState($n, self::stateOf($r))])->orderBy('id')->get()->groupBy('survey_beacon_request_id');
 
         return response()->json([
             'html' => view('survey_module.partials.sections._beacon_issue_rows', [
                 'entries' => $entries,
+                'requestLines' => $requestLines,
                 'groupNo' => (int) $r->query('sn'),
-                'rowStart' => 1,
+                'rowStart' => ($page - 1) * $per + 1,
             ])->render(),
+            'next' => $shown < $total ? $r->fullUrlWithQuery(['page' => $page + 1]) : null,
+            'shown' => $shown,
+            'total' => $total,
+        ]);
+    }
+
+    /**
+     * The beacon numbers of one row (one line, or every line of a portal request), 100 at a time
+     * (user, 2026-11-20: KDJ0001–KDJ5000 showed only its first line's 1,000).
+     */
+    public function numberRows(Request $r)
+    {
+        $this->authorizeAction('view');
+        $ids = collect(explode(',', (string) $r->query('lines')))->map(fn ($id) => (int) $id)->filter()->unique()->take(500)->values();
+        abort_if($ids->isEmpty(), 404);
+        $per = 100;
+        $numbers = $this->byState(SurveyBeaconNumber::query(), self::stateOf($r))->whereIn('survey_beacon_register_id', $ids)
+            ->with(['register.files', 'register.creator:id,first_name,last_name'])
+            ->orderBy('beacon_series')->orderBy('beacon_seq')->orderBy('id')
+            ->paginate($per);
+
+        return response()->json([
+            'html' => view('survey_module.partials.sections._beacon_number_rows', [
+                'numbers' => $numbers,
+                'rowSn' => (string) $r->query('sn'),
+            ])->render(),
+            'page' => $numbers->currentPage(),
+            'pages' => $numbers->lastPage(),
+            'from' => $numbers->firstItem(),
+            'to' => $numbers->lastItem(),
+            'total' => $numbers->total(),
         ]);
     }
 
@@ -742,8 +795,32 @@ class BeaconRegisterController extends Controller
                 default    => null,
             };
         }
+        // Issued / Used (user, 2026-11-20): lines holding a beacon in that state.
+        if ($state = self::stateOf($r)) {
+            $q->whereIn('id', $this->byState(SurveyBeaconNumber::query(), $state)->select('survey_beacon_register_id'));
+        }
 
         return $q;
+    }
+
+    /**
+     * Issued or Used, chosen on the sidebar card after Public / Private (user, 2026-11-20). Issued is a beacon given
+     * out and not used yet; Used is one entered on a Surveyor's Report (survey_beacon_numbers.used).
+     */
+    public const STATES = ['issued' => 'Issued', 'used' => 'Used'];
+
+    private static function stateOf(Request $r): ?string
+    {
+        return array_key_exists((string) $r->query('state'), self::STATES) ? (string) $r->query('state') : null;
+    }
+
+    private function byState($numbers, ?string $state)
+    {
+        return match ($state) {
+            'used'   => $numbers->where('used', true),
+            'issued' => $numbers->where(fn ($w) => $w->whereNull('used')->orWhere('used', false)),
+            default  => $numbers,
+        };
     }
 
     /**
@@ -836,6 +913,15 @@ class BeaconRegisterController extends Controller
                   'coord_x', 'coord_y'] as $f) {
             $r->merge([$f => $clean($r->input($f))]);
         }
+        // Plan No. stays optional; Other + specify for a TP No. not on the list (user, 2026-11-19).
+        $planOther = null;
+        if ($r->input('plan_no') === 'Other') {
+            $planOther = $clean($r->input('plan_no_other'));
+            if ($planOther === null) {
+                throw ValidationException::withMessages(['plan_no_other' => 'Specify the Plan No.']);
+            }
+            $r->merge(['plan_no' => $planOther]);
+        }
         // X = Easting, Y = Northing; a reversed pair is put right on save (CR 11112026-2 item 10).
         [$cx, $cy] = \App\Services\Survey\SurveyCoordinates::orient($r->input('coord_x'), $r->input('coord_y'));
         $r->merge(['coord_x' => $cx, 'coord_y' => $cy]);
@@ -851,7 +937,7 @@ class BeaconRegisterController extends Controller
             'beacon_from'           => 'required|string|max:30',
             'beacon_to'             => 'nullable|string|max:30',
             'plan_no'               => ['nullable', 'string', 'max:100', Rule::in(
-                $this->tpNumbers($entry)->pluck('no')->all()
+                array_merge($this->tpNumbers($entry)->pluck('no')->all(), $planOther !== null ? [$planOther] : [])
             )],
             // Several file numbers, from the global selector. No format validation (user, 2026-10-23).
             'file_numbers'          => 'nullable|array|max:100',
@@ -979,7 +1065,7 @@ class BeaconRegisterController extends Controller
     /** The By number view's list, shared with Export Records. */
     private function numbersQuery($q, Request $r)
     {
-        $nq = SurveyBeaconNumber::query()
+        $nq = $this->byState(SurveyBeaconNumber::query(), self::stateOf($r))
             ->whereIn('survey_beacon_register_id', (clone $q)->select('id'))
             ->with('register.files');
         $term = SurveyBeaconRegister::normalise($r->query('q'));

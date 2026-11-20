@@ -91,8 +91,10 @@ class MobileController extends Controller
 
         $user = Auth::user();
         // Super Admins included — mirrors MobileFileSearchController::isScbMonitor(),
-        // which already serves them the File Requests endpoints (unscoped).
-        $isScbMonitor = $user->isSuperAdmin() || ($user->fr_permissions ?? '') === 'SCB';
+        // which already serves them the File Requests endpoints (unscoped). Covers both
+        // desks: the screens are the same, $frDesk says which one (SCB | ARCHIVE).
+        $isScbMonitor = $user->isSuperAdmin() || $user->isFileSearchMonitor();
+        $frDesk = $user->fileSearchDesk();
         // OFS (Office Priority Search): a ranked officer (users.rank matches the
         // hierarchy) who may raise prioritised File/Blind Requests from File Search.
         $isOfs = $user->isOfs();
@@ -102,7 +104,7 @@ class MobileController extends Controller
         // Tracker once the file is logged, same as the web Quick Search flow.
         $requestPurposes = RequestPurpose::active()->orderBy('name')->get(['id', 'name', 'turnaround_days']);
 
-        return view('mobile.dashboard', compact('offices', 'officers', 'registries', 'departments', 'departmentIds', 'user', 'isScbMonitor', 'isOfs', 'requestPurposes'));
+        return view('mobile.dashboard', compact('offices', 'officers', 'registries', 'departments', 'departmentIds', 'user', 'isScbMonitor', 'frDesk', 'isOfs', 'requestPurposes'));
     }
 
     /**
@@ -114,7 +116,7 @@ class MobileController extends Controller
         // Super Admins can skip the mandatory destination-office selection.
         $isSuperAdmin = $user->isSuperAdmin();
         // Role flags drive the bottom navigation (mirrors the dashboard tab bar).
-        $isScbMonitor = $isSuperAdmin || ($user->fr_permissions ?? '') === 'SCB';
+        $isScbMonitor = $isSuperAdmin || $user->isFileSearchMonitor();
         $isOfs        = $user->isOfs();
 
         return view('mobile.digital_request', compact('user', 'isSuperAdmin', 'isScbMonitor', 'isOfs'));

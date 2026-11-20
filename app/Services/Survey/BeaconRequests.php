@@ -23,6 +23,7 @@ use Illuminate\Support\Str;
  */
 class BeaconRequests
 {
+    /** Kept for reference only: requests have no upper limit since 2026-11-19 (user: "it should be free"). */
     public const MAX_QUANTITY = 1000;
 
     public function __construct(private SurveyorPortalNotifier $notify, private ItsBeacons $itsBeacons)
@@ -48,7 +49,7 @@ class BeaconRequests
 
     /**
      * The Job Nos this portal account may quote on a beacon request (Survey Update 5b, user 2026-11-10):
-     * public Computation Files commissioned to its surveyors-list entry (SUV-JOB-...), and Cadastral survey
+     * public Computation Files commissioned to its surveyors-list entry (SURV-JOB-...), and Cadastral survey
      * jobs assigned to its SURCON entry (private). Keyed by Job No, with the property to fill in.
      *
      * @return array<string, array{kind:string, label:string, plot_no:?string, district:?string, lga:?string}>
@@ -61,7 +62,7 @@ class BeaconRequests
                 ->orderByDesc('id')->get(['job_no', 'computation_no', 'file_number', 'plot_no', 'district', 'lga']);
             foreach ($files as $f) {
                 $out[$f->job_no] = ['kind' => 'Public', 'label' => trim($f->job_no . ' · ' . $f->computation_no . ($f->file_number ? ' · ' . $f->file_number : '')),
-                    'plot_no' => $f->plot_no, 'district' => $f->district, 'lga' => $f->lga];
+                    'plot_no' => $f->plot_no, 'district' => $f->district, 'lga' => $f->lga, 'file_number' => $f->file_number];
             }
         }
         if ($a->cadastral_surveyor_id) {
@@ -69,7 +70,7 @@ class BeaconRequests
                 ->whereNotIn('status', ['Cancelled', 'Rejected'])->orderByDesc('id')->get(['job_number', 'file_number', 'prop_plot', 'prop_district', 'prop_lga']);
             foreach ($jobs as $j) {
                 $out[$j->job_number] ??= ['kind' => 'Private', 'label' => trim($j->job_number . ($j->file_number ? ' · ' . $j->file_number : '')),
-                    'plot_no' => $j->prop_plot, 'district' => $j->prop_district, 'lga' => $j->prop_lga];
+                    'plot_no' => $j->prop_plot, 'district' => $j->prop_district, 'lga' => $j->prop_lga, 'file_number' => $j->file_number];
             }
         }
 
@@ -77,7 +78,7 @@ class BeaconRequests
     }
 
     /** From the portal. @param array{layout_type:string, request_type:string, quantity:int, amount_paid:string, payment_date:string, job_name:?string, plot_no:?string, district:?string, lga:?string, latitude:?float, longitude:?float, remarks:?string} $data */
-    public function fromPortal(SurveyorPortalAccount $account, array $data, UploadedFile $paymentEvidence): SurveyBeaconRequest
+    public function fromPortal(SurveyorPortalAccount $account, array $data, ?UploadedFile $paymentEvidence = null): SurveyBeaconRequest
     {
         $evidencePath = null;
         try {
@@ -91,17 +92,20 @@ class BeaconRequests
                     'surveyor_phone' => $account->phone,
                     'location' => $this->location($data['district'] ?? null, $data['lga'] ?? null),
                 ]);
-                $extension = $paymentEvidence->guessExtension();
-                $evidencePath = $paymentEvidence->storeAs(
-                    "surveyor_portal/beacon_requests/{$request->id}",
-                    Str::uuid() . ($extension ? ".{$extension}" : ''),
-                    'local'
-                );
-                if (! $evidencePath) {
-                    throw new \RuntimeException('The payment evidence could not be stored.');
+                // Optional on a Public request (user, 2026-11-19): no file, nothing stored.
+                if ($paymentEvidence) {
+                    $extension = $paymentEvidence->guessExtension();
+                    $evidencePath = $paymentEvidence->storeAs(
+                        "surveyor_portal/beacon_requests/{$request->id}",
+                        Str::uuid() . ($extension ? ".{$extension}" : ''),
+                        'local'
+                    );
+                    if (! $evidencePath) {
+                        throw new \RuntimeException('The payment evidence could not be stored.');
+                    }
+                    $request->payment_evidence_path = $evidencePath;
+                    $request->save();
                 }
-                $request->payment_evidence_path = $evidencePath;
-                $request->save();
 
                 return $request;
             });
@@ -164,7 +168,7 @@ class BeaconRequests
                 throw ValidationException::withMessages(['issue' => "{$q->request_no} is already {$q->status}."]);
             }
 
-            $entries = app(BeaconRegisterController::class)->issueGroups([$this->group($q, $input)], $input['issue_date'] ?? now()->toDateString());
+            $entries = app(BeaconRegisterController::class)->issueGroups($this->split($this->group($q, $input)), $input['issue_date'] ?? now()->toDateString());
             SurveyBeaconRegister::whereIn('id', array_map(fn ($e) => $e->id, $entries))->update(['survey_beacon_request_id' => $q->id]);
 
             $numbers = [];
@@ -189,9 +193,31 @@ class BeaconRequests
             return $q;
         });
         Log::info('Survey beacon request issued', ['request' => $request->request_no, 'numbers' => $request->issued_numbers, 'by' => Auth::id()]);
-        $this->notify->requestIssued($request);
+        $this->notify->requestIssued($request, $this->slipEmail($request, $input['slip_email'] ?? null));
 
         return $request;
+    }
+
+    /**
+     * The email typed on Issue Beacons when the surveyor's account had none (user, 2026-11-20). It is kept on the
+     * account, so the next issue does not ask again, unless another surveyor account already uses it; the slip
+     * goes to it either way.
+     */
+    private function slipEmail(SurveyBeaconRequest $request, ?string $typed): ?string
+    {
+        $email = mb_strtolower(trim((string) $typed));
+        $account = $request->account;
+        if ($email === '' || ! $account || trim((string) $account->email) !== '') {
+            return null;
+        }
+        $taken = $account->newQuery()->where('id', '<>', $account->id)->where('email', $email)->exists();
+        if (! $taken) {
+            $account->forceFill(['email' => $email])->save();
+            Log::info('MLPP-SG surveyor email added on Issue Beacons', ['account' => $account->id, 'request' => $request->request_no, 'email' => $email, 'by' => Auth::id()]);
+            $request->setRelation('account', $account);
+        }
+
+        return $email;
     }
 
     public function reject(SurveyBeaconRequest $request, string $note): SurveyBeaconRequest
@@ -269,6 +295,73 @@ class BeaconRequests
             'company_choice' => $company,
             'company_other'  => $other,
         ];
+    }
+
+    /**
+     * One register line holds at most SurveyBeaconRegister::MAX_RANGE numbers; a larger request (no limit since
+     * 2026-11-19) is issued as consecutive lines: 2,500 Public = 1,000 + 1,000 + 500; Private AB0001-AB2500 =
+     * AB0001-AB1000, AB1001-AB2000, AB2001-AB2500.
+     *
+     * @return array<int, array>
+     */
+    private function split(array $group): array
+    {
+        $max = SurveyBeaconRegister::MAX_RANGE;
+        if (isset($group['count'])) {
+            $out = [];
+            for ($left = (int) $group['count']; $left > 0; $left -= $max) {
+                $out[] = ['count' => min($max, $left)] + $group;
+            }
+
+            return $out;
+        }
+        $from = SurveyBeaconRegister::parseBeacon($group['beacon_from'] ?? null);
+        $to = SurveyBeaconRegister::parseBeacon($group['beacon_to'] ?? null);
+        if (! $from || ! $to || $to['n'] - $from['n'] + 1 <= $max) {
+            return [$group];
+        }
+        $number = fn (int $n) => $from['prefix'] . str_pad((string) $n, $from['width'], '0', STR_PAD_LEFT) . $from['suffix'];
+        $out = [];
+        for ($start = $from['n']; $start <= $to['n']; $start += $max) {
+            $end = min($to['n'], $start + $max - 1);
+            $out[] = ['beacon_from' => $number($start), 'beacon_to' => $end > $start ? $number($end) : null] + $group;
+        }
+
+        return $out;
+    }
+
+    /**
+     * What issuing this request would give, nothing taken: one row per register line (<= MAX_RANGE). Public reads the
+     * next free pool numbers; Private uses the letters and start serial typed in the pop-up.
+     *
+     * @return array{ranges: array<int, array{range:string, count:int}>, total:int, short:int}
+     */
+    public function preview(SurveyBeaconRequest $q, array $input): array
+    {
+        $rows = [];
+        if ($q->layout_type === 'Government') {
+            $peek = BeaconPool::peek((int) $q->quantity);
+            $run = null;
+            foreach ($peek['numbers'] as $shown) {
+                $b = SurveyBeaconRegister::parseBeacon($shown);
+                if ($run && $b && $b['series'] === $run['series'] && $b['n'] === $run['to'] + 1 && $run['count'] < SurveyBeaconRegister::MAX_RANGE) {
+                    $run['to'] = $b['n']; $run['toNo'] = $shown; $run['count']++;
+                    continue;
+                }
+                if ($run) $rows[] = $run;
+                $run = $b ? ['series' => $b['series'], 'to' => $b['n'], 'fromNo' => $shown, 'toNo' => $shown, 'count' => 1] : null;
+            }
+            if ($run) $rows[] = $run;
+            $rows = array_map(fn ($r) => ['range' => $r['count'] > 1 ? $r['fromNo'] . ' → ' . $r['toNo'] : $r['fromNo'], 'count' => $r['count']], $rows);
+        } else {
+            foreach ($this->split($this->group($q, $input)) as $g) {
+                $count = SurveyBeaconRegister::parseRange($g['beacon_from'], $g['beacon_to'] ?? null)['count'] ?? 1;
+                $rows[] = ['range' => SurveyBeaconRegister::display($g['beacon_from']) . (! empty($g['beacon_to']) ? ' → ' . SurveyBeaconRegister::display($g['beacon_to']) : ''), 'count' => $count];
+            }
+        }
+        $total = array_sum(array_column($rows, 'count'));
+
+        return ['ranges' => $rows, 'total' => $total, 'short' => max(0, (int) $q->quantity - $total)];
     }
 
     private function location(?string $district, ?string $lga): ?string

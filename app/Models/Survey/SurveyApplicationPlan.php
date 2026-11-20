@@ -118,7 +118,29 @@ class SurveyApplicationPlan extends SurveyModel
         foreach (array_keys(self::FIELDS) as $k) {
             $out[$k] = array_key_exists($k, $saved) ? (string) $saved[$k] : (string) ($own[$k] ?? '');
         }
+        // Plot No. from the plan's file when none is entered (user, 2026-11-19).
+        $fileNo = trim((string) ($out['file_number'] ?? ''));
+        if (trim((string) ($out['plot_no'] ?? '')) === '' && $fileNo !== '') {
+            $out['plot_no'] = self::plotForFile($fileNo) ?? '';
+        }
 
         return $out;
+    }
+
+    /** The plot number the records hold for a file: indexing first, then File Commissioning. */
+    public static function plotForFile(string $fileNo): ?string
+    {
+        try {
+            $db = \Illuminate\Support\Facades\DB::connection('sqlsrv');
+            $plot = trim((string) $db->table('file_indexings')->where('file_number', $fileNo)->value('plot_number'));
+            if ($plot === '') {
+                $plot = trim((string) $db->table('fileNumber')->where(fn ($q) => $q->where('mlsfNo', $fileNo)->orWhere('kangisFileNo', $fileNo)->orWhere('NewKANGISFileNo', $fileNo))
+                    ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))->value('plot_no'));
+            }
+
+            return $plot !== '' ? $plot : null;
+        } catch (\Throwable $e) {
+            return null;
+        }
     }
 }

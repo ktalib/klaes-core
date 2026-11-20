@@ -617,6 +617,27 @@ class User extends Authenticatable implements MustVerifyEmail
     }
 
     /**
+     * Archive Monitor — searches the Digital Archive. Receives only the File Requests
+     * for archive-range files; the SCB Monitor gets the rest (see FileSearchRequest::DESK_*).
+     */
+    public function isArchiveMonitor(): bool
+    {
+        return ($this->fr_permissions ?? '') === 'ARCHIVE';
+    }
+
+    /** Either kind of File Request monitor (SCB or Archive). */
+    public function isFileSearchMonitor(): bool
+    {
+        return $this->isScbMonitor() || $this->isArchiveMonitor();
+    }
+
+    /** The desk this monitor works ('SCB' | 'ARCHIVE'), or null for anyone else. */
+    public function fileSearchDesk(): ?string
+    {
+        return $this->isFileSearchMonitor() ? $this->fr_permissions : null;
+    }
+
+    /**
      * Office Priority Search (OFS) requester — a ranked officer whose users.rank
      * matches the hierarchy in config/file_request_priority.php. OFS requests are
      * prioritised, colour-coded on the SCB Feedback table, and floated to the top

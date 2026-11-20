@@ -127,7 +127,7 @@
               </td>
               <td class="px-4 py-2 font-mono">{{ $case->file_number }}</td>
               <td class="px-4 py-2">{{ $case->file_title }}</td>
-              <td class="px-4 py-2 whitespace-nowrap">{!! $def->wfChip($case->workflow) !!} <span class="text-xs text-gray-500">{{ $case->fileTypeLabel() }}</span></td>
+              <td class="px-4 py-2 whitespace-nowrap">{!! $case->listWorkflowChip($def) !!} <span class="text-xs text-gray-500">{{ $case->fileTypeLabel() }}</span></td>
               <td class="px-4 py-2">
                 @php $cdDec = $decisions[$case->id] ?? null; @endphp
                 @if ($cdDec)

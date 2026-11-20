@@ -3,9 +3,11 @@
      numbered under the group (2.1, 2.2). --}}
 @php
     $group   = $group ?? null;
+    // Every line of the portal requests on this page, by request (a request issued as several lines is one row).
+    $requestLines = $requestLines ?? collect();
     $groupNo = $groupNo ?? 0;
     $rowStart = $rowStart ?? ($entries instanceof \Illuminate\Pagination\AbstractPaginator ? $entries->firstItem() : 1);
-    $keep   = request()->only(['q', 'layout', 'year', 'quarter', 'month', 'status']);
+    $keep   = request()->only(['q', 'layout', 'state', 'year', 'quarter', 'month', 'status']);
     $brCan  = collect(['create', 'edit', 'approve', 'delete'])
         ->mapWithKeys(fn ($a) => [$a => (bool) (optional(auth()->user())->canDo('Survey - Beacon Register', $a)
             || optional(auth()->user())->canDo('Survey - Examination/Verification', $a))])->all();
@@ -32,6 +34,18 @@
                     @php
                         $rowSn = $group ? $groupNo : ($groupNo ? $groupNo . '.' : '') . ($rowStart + $loop->index);
                         $opens = $group && (int) $group->entries > 1;
+                        // One portal request saved as several lines (KDJ0001–KDJ5000 as five lines of 1,000, user
+                        // 2026-11-20) is one row: its range, total and numbers cover every line.
+                        $lines = $row->survey_beacon_request_id ? ($requestLines[$row->survey_beacon_request_id] ?? collect([$row])) : collect([$row]);
+                        $merged = $lines->count() > 1;
+                        $rowRange = $merged
+                            ? \App\Models\Survey\SurveyBeaconRegister::display($lines->first()->beacon_from) . ' → ' . \App\Models\Survey\SurveyBeaconRegister::display($lines->last()->beacon_to ?: $lines->last()->beacon_from)
+                            : $row->issued_range;
+                        $rowTotal = (int) $lines->sum('total_issued');
+                        $rowNumbers = (int) $lines->sum(fn ($l) => $l->numbers_count ?? $l->numbers()->count());
+                        $allAudited = $lines->every(fn ($l) => $l->audited_at);
+                        $allReviewed = $lines->every(fn ($l) => $l->reviewed_at);
+                        $someReviewed = $lines->filter(fn ($l) => $l->reviewed_at)->count();
                     @endphp
                     <tr @if ($opens) class="br-group" data-series="{{ $group->letters }}" data-sn="{{ $groupNo }}" tabindex="0" aria-expanded="false" onclick="brGroupToggle(this, event)" onkeydown="if (event.target === this && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); brGroupToggle(this); }" @endif>
                         <td style="white-space:nowrap;">@if ($opens)<i class="fas fa-chevron-right br-group-icon"></i>@endif{{ $rowSn }}</td>
@@ -39,17 +53,18 @@
                         <td style="white-space:nowrap;">@forelse ($row->fileNumberList() as $fno)<div>{{ $fno }}</div>@empty — @endforelse</td>
                         <td>{{ $row->register_no ?: '—' }}</td>
                         <td style="white-space:nowrap;">
-                            <strong>{{ $row->issued_range }}</strong>
+                            <strong>{{ $rowRange }}</strong>
+                            @if ($merged)<span class="br-group-sub">{{ $lines->count() }} lines of one request</span>@endif
                             @if ($group)
                                 <span class="br-group-sub">{{ $group->letters !== '' ? $group->letters : 'No letters' }} · {{ number_format($group->issued) }} {{ (int) $group->issued === 1 ? 'number' : 'numbers' }} · {{ $group->lowest === $group->highest ? $group->lowest : $group->lowest . ' to ' . $group->highest }}</span>
                             @endif
-                            @if ($row->numbers->count() > 1)
-                                <button type="button" class="br-expand" onclick="brToggleNumbers({{ $row->id }}, this)" aria-expanded="false">
-                                    <i class="fas fa-chevron-down"></i> {{ $row->numbers->count() }} numbers
+                            @if ($rowNumbers > 1)
+                                <button type="button" class="br-expand" data-lines="{{ $lines->pluck('id')->implode(',') }}" data-sn="{{ $rowSn }}" onclick="brToggleNumbers(this)" aria-expanded="false">
+                                    <i class="fas fa-chevron-down"></i> {{ number_format($rowNumbers) }} numbers
                                 </button>
                             @endif
                         </td>
-                        <td>{{ number_format($row->total_issued) }}</td>
+                        <td>{{ number_format($rowTotal) }}</td>
                         <td>{{ $row->plan_no ?: '—' }}</td>
                         <td>{{ $row->company_name ?: '—' }}</td><td>{{ $row->surveyor_name ?: '—' }}</td>
                         <td>{{ $row->surveyor_registration ?: '—' }}</td>
@@ -62,13 +77,19 @@
                         <td>
                             {{ $row->teller_no ?: '—' }}
                         </td>
-                        <td style="text-align:right;">{{ $row->amount !== null ? number_format((float) $row->amount, 2) : '—' }}</td>
+                        <td style="text-align:right;">@if ($lines->whereNotNull('amount')->isNotEmpty()){{ number_format((float) $lines->sum('amount'), 2) }}@else — @endif</td>
                         <td style="white-space:nowrap;">{{ optional($row->date_received)->format('d/m/Y') ?: '—' }}</td>
                         {{-- Who entered it, in its own column (user, 2026-11-03), no longer under the status. --}}
                         <td style="white-space:nowrap;">{{ $userName($row->creator) ?: '—' }}</td>
                         <td style="white-space:nowrap;">{{ $row->issue_date->format('d/m/Y') }}</td>
                         <td style="white-space:nowrap;">
-                            @if ($row->audited_at)
+                            @if ($merged && ! $allAudited)
+                                @if ($allReviewed)
+                                    <span class="status-badge review" title="{{ $lines->filter(fn ($l) => $l->audited_at)->count() }} of {{ $lines->count() }} lines audited"><span class="dot"></span>Reviewed</span>
+                                @else
+                                    <span class="status-badge pending" title="{{ $someReviewed }} of {{ $lines->count() }} lines reviewed"><span class="dot"></span>Entered</span>
+                                @endif
+                            @elseif ($row->audited_at)
                                 <span class="status-badge completed" title="Audited by {{ $userName($row->auditor) }} on {{ $row->audited_at->format('d/m/Y H:i') }}"><span class="dot"></span>Audited</span>
                             @elseif ($row->reviewed_at)
                                 <span class="status-badge review" title="Reviewed by {{ $userName($row->reviewer) }} on {{ $row->reviewed_at->format('d/m/Y H:i') }}"><span class="dot"></span>Reviewed</span>
@@ -85,7 +106,10 @@
                                 </button>
                                 <div x-show="open" x-cloak @click.outside="open = false" @scroll.window="open = false"
                                      :style="'top:' + top + 'px; left:' + left + 'px'"
-                                     class="fixed z-50 w-56 rounded-lg border border-gray-200 bg-white shadow-lg py-1">
+                                     class="fixed z-50 w-56 rounded-lg border border-gray-200 bg-white shadow-lg py-1" style="max-height:60vh;overflow-y:auto;">
+                                    @foreach ($lines as $line)
+                                    @php $row = $line; @endphp
+                                    @if ($merged)<div class="px-3 pt-2 pb-1 text-xs font-semibold text-gray-500 {{ $loop->first ? '' : 'border-t border-gray-100 mt-1' }}">{{ $line->issued_range }}</div>@endif
                                     @if (! $row->audited_at && $brCan['edit'])
                                         <a href="{{ route('survey-module.workflow.beacon-register.index', $keep + ['edit' => $row->id]) }}" class="{{ $brItem }}">
                                             <i data-lucide="pencil" class="w-4 h-4 text-gray-500"></i> Edit
@@ -114,43 +138,10 @@
                                     @if (! $row->audited_at && ! $brCan['edit'] && ! $brCan['approve'] && ! $brCan['delete'])
                                         <div class="px-3 py-2 text-xs text-gray-500">No actions available to you.</div>
                                     @endif
+                                    @endforeach
+                                    @php $row = $lines->first(); @endphp
                                 </div>
                             </div>
                         </td>
                     </tr>
-                    @if ($row->numbers->count() > 1)
-                        {{-- One row per beacon record, in the issue row's columns. The amount
-                             covers the whole line, so it is not repeated on each beacon. --}}
-                        @php
-                            $rowDistrict = $row->resolvedDistrict('prop_') ?: '—';
-                            $rowLga      = mb_strtoupper((string) \App\Support\AddressBuilder::resolve($row->prop_lga)) ?: '—';
-                            $rowStreet   = $row->resolvedStreet('prop_') ?: '—';
-                        @endphp
-                        @foreach ($row->numbers as $n)
-                            <tr class="br-num-row" data-parent="{{ $row->id }}" hidden>
-                                <td class="br-num-sn">{{ $rowSn }}.{{ $loop->iteration }}</td>
-                                <td style="white-space:nowrap;">{{ $row->layout_type_label ?: '—' }}</td>
-                                <td style="white-space:nowrap;">@forelse ($row->fileNumberList() as $fno)<div>{{ $fno }}</div>@empty — @endforelse</td>
-                                <td>{{ $row->register_no ?: '—' }}</td>
-                                <td style="white-space:nowrap;"><span class="br-num-no">{{ \App\Models\Survey\SurveyBeaconRegister::display($n->beacon_no) }}</span></td>
-                                <td>1</td>
-                                <td>{{ $row->plan_no ?: '—' }}</td>
-                                <td>{{ $row->company_name ?: '—' }}</td><td>{{ $row->surveyor_name ?: '—' }}</td>
-                                <td>{{ $row->surveyor_registration ?: '—' }}</td>
-                                <td>{{ $row->prop_plot ?: '—' }}</td>
-                                <td>{{ $rowDistrict }}</td>
-                                <td>{{ $rowLga }}</td>
-                                <td>{{ $rowStreet }}</td>
-                                <td style="white-space:nowrap;">{{ $row->coord_x !== null ? rtrim(rtrim(number_format((float) $row->coord_x, 4, '.', ''), '0'), '.') : '—' }}</td>
-                                <td style="white-space:nowrap;">{{ $row->coord_y !== null ? rtrim(rtrim(number_format((float) $row->coord_y, 4, '.', ''), '0'), '.') : '—' }}</td>
-                                <td>{{ $row->teller_no ?: '—' }}</td>
-                                <td style="text-align:right;color:var(--gray-400);">—</td>
-                                <td style="white-space:nowrap;">{{ optional($row->date_received)->format('d/m/Y') ?: '—' }}</td>
-                                <td style="white-space:nowrap;">{{ $userName($row->creator) ?: '—' }}</td>
-                                <td style="white-space:nowrap;">{{ $row->issue_date->format('d/m/Y') }}</td>
-                                <td></td>
-                                <td></td>
-                            </tr>
-                        @endforeach
-                    @endif
 @endforeach

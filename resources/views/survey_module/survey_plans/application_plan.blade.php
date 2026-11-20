@@ -19,6 +19,11 @@
   // Frame in mm (as on the printed form); the drawing area keeps a margin inside it.
   $fw = 160; $fh = 120; $pad = 14;
   $scale = (int) ($ap['scale'] ?? 0);
+  $apScales = \App\Models\Survey\SurveyApplicationPlan::SCALES;
+  if (request()->has('scale')) {
+    $scale = in_array((int) request('scale'), $apScales, true) ? (int) request('scale') : 0;   // 'auto' or anything else = Auto
+  }
+  $scaleChosen = $scale;   // 0 = Auto, before Auto picks one
   $plot = null;
   if (count($beacons) >= 1) {
     $es = array_column($beacons, 'e'); $ns = array_column($beacons, 'n');
@@ -44,18 +49,47 @@
         $sides[] = ['d' => hypot($b['e'] - $a['e'], $b['n'] - $a['n']), 'p' => [($pts[$i][0] + $pts[($i + 1) % $nb][0]) / 2, ($pts[$i][1] + $pts[($i + 1) % $nb][1]) / 2]];
       }
     }
-    // Side lengths sit just outside the parcel: pushed 2.5 mm from its centre, square to the side.
+    // Each side (Ministry format, user 2026-11-19): the distance inside the plot along the side; the bearing
+    // outside it, degrees near the side's first beacon and minutes near its last, rounded to the minute.
     $gx = array_sum(array_column($pts, 0)) / count($pts); $gy = array_sum(array_column($pts, 1)) / count($pts);
     foreach ($sides as $j => $sd) {
       $p0 = $pts[$j]; $p1 = $pts[($j + 1) % count($pts)];
-      $nx = $p1[1] - $p0[1]; $ny = $p0[0] - $p1[0]; $len = hypot($nx, $ny) ?: 1;
+      $g0 = $beacons[$j]; $g1 = $beacons[($j + 1) % count($beacons)];
+      $lx = $p1[0] - $p0[0]; $ly = $p1[1] - $p0[1]; $len = hypot($lx, $ly) ?: 1;
+      $ux = $lx / $len; $uy = $ly / $len;
+      // Outward normal: away from the plot's centre.
+      $nx = -$uy; $ny = $ux;
       if (($sd['p'][0] - $gx) * $nx + ($sd['p'][1] - $gy) * $ny < 0) { $nx = -$nx; $ny = -$ny; }
-      $sides[$j]['p'] = [$sd['p'][0] + 1.5 * $nx / $len, $sd['p'][1] + 2.5 * $ny / $len + 0.9];
-      $sides[$j]['a'] = abs($nx) > abs($ny) * 1.5 ? ($nx > 0 ? 'start' : 'end') : 'middle';
+      // Text along the side, kept upright.
+      $rot = rad2deg(atan2($ly, $lx));
+      if ($rot > 90) $rot -= 180; elseif ($rot < -90) $rot += 180;
+      // Whole-circle bearing on the ground (from north, clockwise), to the nearest minute.
+      $wcb = fmod(rad2deg(atan2($g1['e'] - $g0['e'], $g1['n'] - $g0['n'])) + 360, 360);
+      $mins = (int) round($wcb * 60);
+      $deg = intdiv($mins, 60) % 360; $min = $mins % 60;
+      $at = fn (float $t, float $off) => [$p0[0] + $lx * $t + $nx * $off, $p0[1] + $ly * $t + $ny * $off];
+      // Corner crosses (user, 2026-11-19, Ministry sample): the side carried on 7 mm past each of its beacons.
+      $ext = 7;
+      $sides[$j] += [
+        'extA' => [$p0[0] - $ux * $ext, $p0[1] - $uy * $ext, $p0[0], $p0[1]],
+        'extB' => [$p1[0], $p1[1], $p1[0] + $ux * $ext, $p1[1] + $uy * $ext],
+        'rot' => $rot,
+        'dist' => $at(0.5, -2.2),          // inside
+        'deg' => $at(0.16, 2.0),           // outside, near the first beacon
+        'min' => $at(0.84, 2.0),           // outside, near the last beacon
+        'degText' => sprintf('%02d°', $deg),
+        'minText' => sprintf("%02d'", $min),
+      ];
     }
     $plot = ['pts' => $pts, 'ce' => $ce, 'cn' => $cn, 'area' => abs($area) / 2, 'sides' => $sides];
   }
   $scaleText = $scale > 0 ? number_format($scale) : '';
+  $barM = 0; $barMm = 0;
+  if ($scale > 0) {
+    foreach ([5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000] as $m) {
+      if ($m * 1000 / $scale <= 60) { $barM = $m; $barMm = round($m * 1000 / $scale, 2); }
+    }
+  }
   $fmt = fn ($x) => number_format($x, 2, '.', ',');
   $line = fn ($k, $min = 0) => $v($k) !== '' ? '<span class="fill">' . e($v($k)) . '</span>' : '<span class="blank" style="min-width:' . $min . 'mm"></span>';
   $open = strtolower($v('ground_open'));
@@ -111,6 +145,15 @@
   .bar button { font: 600 13px system-ui, sans-serif; padding: 7px 14px; border-radius: 8px; border: 0; cursor: pointer; background: #2563eb; color: #fff; }
   .bar button.off { background: #334155; }
   .bar span { color: #cbd5e1; font: 13px system-ui, sans-serif; align-self: center; }
+  .bar select { font: 600 13px system-ui, sans-serif; padding: 6px 8px; border-radius: 8px; border: 0; }
+  .bar .note { color: #fde68a; font-size: 12px; }
+  /* Scale bar under the frame: check the scale with a ruler (Kunle, 2026-11-19). */
+  .scalebar { display: flex; justify-content: center; margin-top: 1.5mm; font-family: Arial, sans-serif; font-size: 8pt; }
+  .scalebar .sb { position: relative; height: 2.2mm; border: .25mm solid #000; display: flex; }
+  .scalebar .sb i { display: block; height: 100%; width: 50%; }
+  .scalebar .sb i:first-child { background: #000; }
+  .scalebar .lbl { position: relative; height: 4mm; margin-top: .6mm; }
+  .scalebar .lbl span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -122,7 +165,14 @@
     @if ($plot)<button type="button" data-ap-bg="map" class="{{ $frameMode === 'map' ? '' : 'off' }}">Map</button>@endif
     <button type="button" data-ap-bg="plain" class="off">Plain</button>
   @endif
+  {{-- Scale (Kunle, 2026-11-19): the plot and the map are redrawn at the scale picked here. Save it in the Application Plan pop-up. --}}
+  <span>Scale:</span>
+  <select id="apScale" aria-label="Scale" onchange="var q = new URLSearchParams(location.search); q.set('scale', this.value); location.search = q.toString();">
+    <option value="auto" @selected($scaleChosen === 0)>Auto{{ $scaleChosen === 0 && $scale > 0 ? ' (1:' . number_format($scale) . ')' : '' }}</option>
+    @foreach ($apScales as $sc)<option value="{{ $sc }}" @selected($scaleChosen === $sc)>1:{{ number_format($sc) }}</option>@endforeach
+  </select>
   <button type="button" id="apPrint" onclick="window.apPrint ? window.apPrint() : window.print()">Print</button>
+  <span class="note">Print at 100% (Actual size), not "Fit to page", so the scale holds.</span>
 </div>
 <div class="sheet">
   <div class="head">
@@ -182,20 +232,40 @@
         @elseif (count($plot['pts']) === 2)
           <polyline points="{{ collect($plot['pts'])->map(fn ($p) => $p[0] . ',' . $p[1])->implode(' ') }}" fill="none" stroke="#d00" stroke-width=".55"/>
         @endif
+        {{-- Corner crosses: each side carried on past its beacons, under the plot's red line. --}}
         @foreach ($plot['sides'] as $s)
-          <text class="halo" x="{{ $s['p'][0] }}" y="{{ $s['p'][1] }}" font-size="2.4" text-anchor="{{ $s['a'] ?? 'middle' }}" fill="#111">{{ number_format($s['d'], 2) }} m</text>
+          @foreach (['extA', 'extB'] as $ek)
+            @if (isset($s[$ek]))
+              <line x1="{{ round($s[$ek][0], 2) }}" y1="{{ round($s[$ek][1], 2) }}" x2="{{ round($s[$ek][2], 2) }}" y2="{{ round($s[$ek][3], 2) }}" stroke="#fff" stroke-width=".8" stroke-linecap="round"/>
+              <line x1="{{ round($s[$ek][0], 2) }}" y1="{{ round($s[$ek][1], 2) }}" x2="{{ round($s[$ek][2], 2) }}" y2="{{ round($s[$ek][3], 2) }}" stroke="#000" stroke-width=".35"/>
+            @endif
+          @endforeach
         @endforeach
-        @if ($v('plot_no') !== '' && count($plot['pts']) >= 3)
-          <text class="halo" x="{{ $gx }}" y="{{ $gy + 1.2 }}" font-size="3.4" font-weight="700" text-anchor="middle" fill="#111">Plot {{ $v('plot_no') }}</text>
+        @foreach ($plot['sides'] as $s)
+          {{-- Distance inside; bearing outside as degrees (first beacon) and minutes (last beacon). --}}
+          <text class="halo" x="{{ round($s['dist'][0], 2) }}" y="{{ round($s['dist'][1], 2) }}" font-size="2.4" text-anchor="middle" dominant-baseline="middle"
+                fill="#c00" transform="rotate({{ round($s['rot'], 2) }} {{ round($s['dist'][0], 2) }} {{ round($s['dist'][1], 2) }})">{{ number_format($s['d'], 2) }}m</text>
+          @if (isset($s['degText']))
+            <text class="halo" x="{{ round($s['deg'][0], 2) }}" y="{{ round($s['deg'][1], 2) }}" font-size="2.4" text-anchor="middle" dominant-baseline="middle"
+                  fill="#c00" transform="rotate({{ round($s['rot'], 2) }} {{ round($s['deg'][0], 2) }} {{ round($s['deg'][1], 2) }})">{{ $s['degText'] }}</text>
+            <text class="halo" x="{{ round($s['min'][0], 2) }}" y="{{ round($s['min'][1], 2) }}" font-size="2.4" text-anchor="middle" dominant-baseline="middle"
+                  fill="#c00" transform="rotate({{ round($s['rot'], 2) }} {{ round($s['min'][0], 2) }} {{ round($s['min'][1], 2) }})">{{ $s['minText'] }}</text>
+          @endif
+        @endforeach
+        @if (count($plot['pts']) >= 3)
+          {{-- Centre of the plot (user, 2026-11-19, from the deed plan): the plot number, then the area in hectares, underlined. --}}
+          @php $haText = number_format($plot['area'] / 10000, 4) . ' ha'; @endphp
+          @if ($v('plot_no') !== '')
+            <text class="halo" x="{{ $gx }}" y="{{ $gy - 1.2 }}" font-size="3.4" font-weight="700" text-anchor="middle" fill="#111">{{ $v('plot_no') }}</text>
+          @endif
+          <text class="halo" x="{{ $gx }}" y="{{ $v('plot_no') !== '' ? $gy + 3.2 : $gy + 1.2 }}" font-size="3" text-anchor="middle" fill="#111" text-decoration="underline">{{ $haText }}</text>
         @endif
         @foreach ($plot['pts'] as $i => $p)
           <circle cx="{{ $p[0] }}" cy="{{ $p[1] }}" r=".9" fill="#fff" stroke="#000" stroke-width=".35"/>
           @php $dx = $p[0] - $gx; $dy = $p[1] - $gy; @endphp
           <text class="halo" x="{{ $p[0] + ($dx >= 0 ? 1.6 : -1.6) }}" y="{{ $p[1] + ($dy >= 0 ? 3.6 : -1.6) }}" text-anchor="{{ $dx >= 0 ? 'start' : 'end' }}" font-size="2.6" font-weight="700">{{ $beacons[$i]['no'] ?? ($i + 1) }}</text>
         @endforeach
-        @if (count($beacons) >= 3)
-          <text class="halo" x="{{ $fw / 2 }}" y="{{ $fh - 4 }}" font-size="2.8" text-anchor="middle">Area: {{ number_format($plot['area'], 2) }} m² ({{ number_format($plot['area'] / 10000, 4) }} ha)</text>
-        @endif
+
         </g>
       @else
         <line x1="{{ $fw / 2 - 8 }}" y1="-3" x2="{{ $fw / 2 + 8 }}" y2="-3" stroke="#000" stroke-width=".3"/>
@@ -214,6 +284,16 @@
       <div class="map-credit" id="apCredit" @if ($frameMode !== 'map') style="visibility:hidden" @endif></div>
     @endif
     <div class="scale">Scale 1:<span class="u">{{ $scaleText }}</span>@if ($plot && isset($coordSystemLabel)) &nbsp;·&nbsp; Coordinates: {{ $coordSystemLabel }}@endif</div>
+    @if ($barM > 0)
+      <div class="scalebar">
+        <div>
+          <div class="sb" style="width: {{ $barMm }}mm;"><i></i><i></i></div>
+          <div class="lbl" style="width: {{ $barMm }}mm;">
+            <span style="left:0;">0</span><span style="left:50%;">{{ rtrim(rtrim(number_format($barM / 2, 1), '0'), '.') }}</span><span style="left:100%;">{{ number_format($barM) }} m</span>
+          </div>
+        </div>
+      </div>
+    @endif
   </div>
 
   <div class="bottom">

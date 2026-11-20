@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\FileLocationResolver;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -28,6 +29,14 @@ class FileSearchRequest extends Model
     // Kind of "Not Found" the SCB Monitor reports when a physical search fails.
     const NOT_FOUND_MISSING = 'MISSING';   // file genuinely cannot be located
     const NOT_FOUND_PENDING = 'PENDING';   // search not yet concluded / expected to turn up
+
+    // Which monitor searches for the file (user, 2026-11-20). A file whose number falls
+    // in an archive range of config/file_ranges.php goes to the Archive Monitor, indexed
+    // or blind; everything else (Pool Office ranges, no range at all) to the SCB Monitor.
+    // NULL = raised before the split, and reads as SCB. users.fr_permissions holds the
+    // same value for the monitor.
+    const DESK_SCB     = 'SCB';
+    const DESK_ARCHIVE = 'ARCHIVE';
 
     protected $fillable = [
         'request_no',
@@ -59,6 +68,7 @@ class FileSearchRequest extends Model
         'location_status',
         'location_status_at',
         'location_status_by',
+        'search_desk',
     ];
 
     protected $casts = [
@@ -164,6 +174,46 @@ class FileSearchRequest extends Model
     public function getTimelineStatusAttribute()
     {
         return $this->expected_return_date ? 'pending' : null;
+    }
+
+    /** The desk a new request for this file number goes to. */
+    public static function deskForFile(?string $fileNumber): string
+    {
+        $range = app(FileLocationResolver::class)->matchRange((string) $fileNumber);
+
+        return ($range['zone'] ?? null) === 'archive' ? self::DESK_ARCHIVE : self::DESK_SCB;
+    }
+
+    /** This request's desk; requests raised before the split are SCB. */
+    public function deskOrDefault(): string
+    {
+        return $this->search_desk === self::DESK_ARCHIVE ? self::DESK_ARCHIVE : self::DESK_SCB;
+    }
+
+    public static function deskLabel(string $desk): string
+    {
+        return $desk === self::DESK_ARCHIVE ? 'Archive' : 'Registry';
+    }
+
+    /** Requests sent to one desk. NULL rows belong to SCB. */
+    public function scopeForDesk($q, string $desk)
+    {
+        if ($desk === self::DESK_ARCHIVE) {
+            return $q->where('search_desk', self::DESK_ARCHIVE);
+        }
+
+        return $q->where(function ($w) {
+            $w->whereNull('search_desk')->orWhere('search_desk', '!=', self::DESK_ARCHIVE);
+        });
+    }
+
+    /** Active monitors who work one desk (users.fr_permissions = SCB | ARCHIVE). */
+    public static function monitorsFor(string $desk)
+    {
+        return User::where('fr_permissions', $desk === self::DESK_ARCHIVE ? self::DESK_ARCHIVE : self::DESK_SCB)
+            ->where(function ($q) {
+                $q->whereNull('is_active')->orWhere('is_active', 1);
+            });
     }
 
     public function scopePending($q)   { return $q->where('status', self::STATUS_PENDING); }

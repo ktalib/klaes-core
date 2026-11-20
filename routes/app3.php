@@ -724,6 +724,8 @@ Route::middleware(['auth'])->group(function () {
             Route::post('/bills/generate', [ConversionBillsPaymentsController::class, 'generateBill'])->name('bills.generate');
             Route::get('/bills/{id}', [ConversionBillsPaymentsController::class, 'showBill'])->name('bills.show');
             Route::post('/bills/{id}/payment', [ConversionBillsPaymentsController::class, 'recordPayment'])->name('bills.payment');
+            // Edit a generated SLTR / Conversion / Master JSI betterment bill's amount, until paid.
+            Route::post('/bills/{id}/amount', [ConversionBillsPaymentsController::class, 'updateAmount'])->whereNumber('id')->name('bills.amount');
             Route::get('/schedule-of-payment/{applicationId}/print', [ConversionBillsPaymentsController::class, 'printScheduleOfPayment'])->name('schedule-of-payment.print');
         });
     });
@@ -1578,6 +1580,7 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/stats', [\App\Http\Controllers\PropertySearchController::class, 'stats'])->name('stats');
         Route::get('/data', [\App\Http\Controllers\PropertySearchController::class, 'data'])->name('data');
         Route::get('/timeline', [\App\Http\Controllers\PropertySearchController::class, 'timeline'])->name('timeline');
+        Route::get('/timeline-count', [\App\Http\Controllers\PropertySearchController::class, 'timelineCount'])->name('timeline-count');
     });
 
     // Online Legal Search Admin & Feedback

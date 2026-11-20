@@ -58,6 +58,18 @@
             .ks-dash-shortcuts { grid-template-columns:1fr; }
             .ks-dash-latest-head .ks-btn { width:100%; }
         }
+        .ks-dash-updates { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:16px; }
+        @media (max-width: 900px) { .ks-dash-updates { grid-template-columns:1fr; } }
+        .ks-dash-panel { padding:0; overflow:hidden; }
+        .ks-dash-panel-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:14px 18px; border-bottom:1px solid var(--ks-line); }
+        .ks-dash-panel-head h2 { margin:0; font-size:15px; font-weight:800; display:flex; align-items:center; gap:8px; }
+        .ks-dash-panel-link { font-size:13px; font-weight:600; color:var(--ks-blue); text-decoration:none; }
+        .ks-dash-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 18px; border-bottom:1px solid var(--ks-line); }
+        .ks-dash-row:last-child { border-bottom:0; }
+        .ks-dash-row-title { font-weight:700; color:var(--ks-blue); text-decoration:none; margin-right:6px; }
+        .ks-dash-row-actions { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+        .ks-dash-empty { margin:0; padding:16px 18px; }
+        @media (max-width: 560px) { .ks-dash-row { flex-direction:column; align-items:flex-start; } .ks-dash-row-actions { justify-content:flex-start; } }
         @media (prefers-reduced-motion:reduce) { .ks-dash-shortcut, .ks-dash-shortcut-icon { transition:none; } .ks-dash-shortcut:hover { transform:none; } }
     </style>
 @endpush
@@ -100,6 +112,51 @@
         <article class="ks-card ks-dash-stat accepted">
             <span class="ks-dash-stat-icon"><i data-lucide="badge-check" class="w-6 h-6"></i></span>
             <div><div class="ks-dash-stat-value">{{ number_format($stats['accepted']) }}</div><div class="ks-dash-stat-label">Accepted Requests</div></div>
+        </article>
+    </section>
+
+    {{-- Beacon Issue Slips and the latest notifications, on the dashboard as well as by email (user, 2026-11-20). --}}
+    <section class="ks-dash-updates" aria-label="Slips and notifications">
+        <article class="ks-card ks-dash-panel" aria-labelledby="dashboardSlips">
+            <div class="ks-dash-panel-head">
+                <h2 id="dashboardSlips"><i data-lucide="printer" class="w-4 h-4"></i> Beacon Issue Slips</h2>
+                <a href="{{ route('surveyor-portal.requests.index') }}" class="ks-dash-panel-link">All requests</a>
+            </div>
+            @forelse ($slips as $q)
+                <div class="ks-dash-row">
+                    <div>
+                        <a href="{{ route('surveyor-portal.requests.show', $q) }}" class="ks-dash-row-title">{{ $q->request_no }}</a>
+                        <span class="ks-badge {{ strtolower($q->status) }}">{{ $q->status }}</span>
+                        <div class="ks-help">{{ number_format($q->quantity) }} beacons · {{ \Illuminate\Support\Str::limit((string) $q->issued_numbers, 70) }}</div>
+                    </div>
+                    <div class="ks-dash-row-actions">
+                        @if ($q->status === \App\Models\Survey\SurveyBeaconRequest::ISSUED)
+                            <a class="ks-btn ks-btn-green" href="{{ route('surveyor-portal.requests.show', $q) }}"><i data-lucide="check" class="w-4 h-4"></i> Accept</a>
+                        @endif
+                        <a class="ks-btn ks-btn-light" href="{{ route('surveyor-portal.requests.slip', $q) }}" target="_blank" rel="noopener"><i data-lucide="printer" class="w-4 h-4"></i> Print Slip</a>
+                    </div>
+                </div>
+            @empty
+                <p class="ks-help ks-dash-empty">No beacons issued to you yet. Your slip appears here once the SG issues a request.</p>
+            @endforelse
+        </article>
+        <article class="ks-card ks-dash-panel" aria-labelledby="dashboardNotes">
+            <div class="ks-dash-panel-head">
+                <h2 id="dashboardNotes"><i data-lucide="bell" class="w-4 h-4"></i> Latest notifications</h2>
+                <a href="{{ route('surveyor-portal.notifications') }}" class="ks-dash-panel-link">All notifications</a>
+            </div>
+            @forelse ($notes as $note)
+                <div class="ks-dash-row">
+                    <div>
+                        @if ($note->link)<a href="{{ $note->link }}" class="ks-dash-row-title">{{ $note->title }}</a>@else<span class="ks-dash-row-title">{{ $note->title }}</span>@endif
+                        @unless ($note->read_at)<span class="ks-badge issued">New</span>@endunless
+                        <div class="ks-help">{{ \Illuminate\Support\Str::limit((string) $note->body, 110) }}</div>
+                    </div>
+                    <div class="ks-help" style="white-space:nowrap;">{{ optional($note->created_at)->format('d/m/Y H:i') }}</div>
+                </div>
+            @empty
+                <p class="ks-help ks-dash-empty">No notifications yet.</p>
+            @endforelse
         </article>
     </section>
 

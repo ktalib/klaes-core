@@ -20,7 +20,7 @@
             <td class="px-4 py-2 font-mono whitespace-nowrap">{{ $case->case_ref }}</td>
             <td class="px-4 py-2 font-mono">{{ $case->file_number }}</td>
             <td class="px-4 py-2">{{ $case->file_title }}</td>
-            <td class="px-4 py-2 whitespace-nowrap">{!! $def->wfChip($case->workflow) !!} <span class="text-xs text-gray-500">{{ $case->fileTypeLabel() }}</span></td>
+            <td class="px-4 py-2 whitespace-nowrap">{!! $case->listWorkflowChip($def) !!} <span class="text-xs text-gray-500">{{ $case->fileTypeLabel() }}</span></td>
             <td class="px-4 py-2">
               @foreach ((array) $case->fmc_waiting_for as $cdWait)
                 <span class="inline-block mb-0.5 rounded px-2 py-0.5 text-xs font-semibold bg-amber-100 text-amber-900">{{ $cdWait }}</span>

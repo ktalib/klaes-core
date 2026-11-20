@@ -242,7 +242,7 @@ class CadastralSettings
     public function jobNumberFormat(): array
     {
         return [
-            'format' => (string) $this->get('job_number.format', 'SUV-JOB-{year}-{serial}'),
+            'format' => (string) $this->get('job_number.format', 'SURV-JOB-{year}-{serial}'),
             'serial_pad' => (int) $this->get('job_number.serial_pad', 3),
             'is_placeholder' => (bool) $this->get('job_number.is_placeholder', false),
         ];

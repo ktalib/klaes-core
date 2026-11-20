@@ -140,10 +140,46 @@
           ['Plot Showing', 'check-check', route('survey-module.gkn.plot-showing'), 'pink'],
           ['Ground Check', 'locate-fixed', route('survey-module.gkn.plot-showing', ['tab' => 'checks']), 'teal'],
       ],
+      // Beacon Requests (user, 2026-11-19): the Not issued / Issued tabs.
+      'survey-beacon-requests' => [
+          ['Not issued', 'clock', route('survey-module.beacon-requests.index', ['from' => 'sgdsg']), 'amber'],
+          ['Issued', 'check-circle', route('survey-module.beacon-requests.index', ['from' => 'sgdsg', 'state' => 'issued']), 'green'],
+      ],
+      'mlppsg-beacon-requests' => [
+          ['Not issued', 'clock', route('survey-module.beacon-requests.index'), 'amber'],
+          ['Issued', 'check-circle', route('survey-module.beacon-requests.index', ['state' => 'issued']), 'green'],
+      ],
+      // Beacon Register (user, 2026-11-20): Public or Private first, then Issued or Used. By issue / By beacon number /
+      // By group stay as the page's own tabs.
+      'survey-beacon-register' => [
+          ['step' => 'Public', 'icon' => 'landmark', 'tone' => 'blue', 'items' => [
+              ['Issued', 'send', route('survey-module.workflow.beacon-register.index', ['layout' => 'Government', 'state' => 'issued']), 'blue'],
+              ['Used', 'check-circle', route('survey-module.workflow.beacon-register.index', ['layout' => 'Government', 'state' => 'used']), 'green'],
+          ]],
+          ['step' => 'Private', 'icon' => 'user-round', 'tone' => 'teal', 'items' => [
+              ['Issued', 'send', route('survey-module.workflow.beacon-register.index', ['layout' => 'Private', 'state' => 'issued']), 'blue'],
+              ['Used', 'check-circle', route('survey-module.workflow.beacon-register.index', ['layout' => 'Private', 'state' => 'used']), 'green'],
+          ]],
+      ],
+      // Coordinate Register (user, 2026-11-20): as the Beacon Register, Public or Private, then Issued or Used.
+      // All coordinates keeps the I to S, control point and LPKN points reachable.
+      'survey-coordinate-register' => [
+          ['step' => 'Public', 'icon' => 'landmark', 'tone' => 'blue', 'items' => [
+              ['Issued', 'send', route('survey-module.workflow.coordinate-register.index', ['layout' => 'Government', 'state' => 'issued']), 'blue'],
+              ['Used', 'check-circle', route('survey-module.workflow.coordinate-register.index', ['layout' => 'Government', 'state' => 'used']), 'green'],
+          ]],
+          ['step' => 'Private', 'icon' => 'user-round', 'tone' => 'teal', 'items' => [
+              ['Issued', 'send', route('survey-module.workflow.coordinate-register.index', ['layout' => 'Private', 'state' => 'issued']), 'blue'],
+              ['Used', 'check-circle', route('survey-module.workflow.coordinate-register.index', ['layout' => 'Private', 'state' => 'used']), 'green'],
+          ]],
+          ['All coordinates', 'map-pin', route('survey-module.workflow.coordinate-register.index'), 'slate'],
+      ],
       'survey-production-unit' => [
           ['Queue', 'list', route('survey-module.sdi.production', ['tab' => 'queue']), 'amber'],
           ['Produced', 'check-circle', route('survey-module.sdi.production', ['tab' => 'produced']), 'green'],
           ['Rejected', 'x-circle', route('survey-module.sdi.production', ['tab' => 'rejected']), 'red'],
+          // The former Geo-informatics > Tools, now the Map Tools tab (user, 2026-11-19: missing from this card).
+          ['Map Tools', 'wrench', route('survey-module.sdi.production', ['tab' => 'map']), 'pink'],
           ['MDAs', 'building-2', route('survey-module.sdi.registry'), 'blue'],
           ['Map Types', 'layers', route('survey-module.sdi.registry', ['tab' => 'types']), 'violet'],
       ],
@@ -194,13 +230,17 @@
   .tab-card__opt:hover { background: var(--bg, #f1f5f9); border-color: var(--c, #475569); color: var(--c, #475569); }
   .tab-card__opt:focus-visible, .tab-card__close:focus-visible { outline: 2px solid var(--c, #2563eb); outline-offset: 1px; }
   .tab-card__opt svg { width: 18px; height: 18px; flex-shrink: 0; }
+  button.tab-card__opt { width: 100%; text-align: left; cursor: pointer; font-family: inherit; }
+  .tab-card__back { grid-column: 1 / -1; justify-self: start; display: inline-flex; align-items: center; gap: .35rem; margin-top: .25rem; padding: .35rem .6rem; border: 0; border-radius: .375rem; background: none; color: #64748b; font-size: .8rem; font-weight: 600; cursor: pointer; }
+  .tab-card__back:hover { background: #f1f5f9; color: #0f172a; }
+  .tab-card__back svg { width: 16px; height: 16px; }
   .tab-card__opt.is-disabled { background: #f8fafc; border-color: #e2e8f0; color: #94a3b8; cursor: default; }
 </style>
 <dialog id="sidebarTabCard" class="tab-card" aria-labelledby="sidebarTabCardTitle">
   <div class="tab-card__head">
     <div>
       <h2 class="tab-card__title" id="sidebarTabCardTitle"></h2>
-      <p class="tab-card__hint">Choose where to go</p>
+      <p class="tab-card__hint" id="sidebarTabCardHint">Choose where to go</p>
     </div>
     <button type="button" class="tab-card__close" data-tab-card-close aria-label="Close">
       <i data-lucide="x"></i>
@@ -209,6 +249,13 @@
   @foreach ($tabCards as $cardKey => $cardOptions)
     <div class="tab-card__grid" data-tab-card-panel="{{ $cardKey }}" hidden>
       @foreach ($cardOptions as $option)
+        @if (isset($option['step']))
+          {{-- A two-step card (Beacon Register, user 2026-11-20): this choice opens its own options. --}}
+          <button type="button" class="tab-card__opt" style="{{ $tcStyle($option['tone']) }}" data-tab-card-step="{{ $cardKey }}::{{ $loop->index }}" data-step-label="{{ $option['step'] }}">
+            <i data-lucide="{{ $option['icon'] }}"></i><span>{{ $option['step'] }}</span>
+          </button>
+          @continue
+        @endif
         @foreach (isset($option['group']) ? $option['items'] : [$option] as [$optLabel, $optIcon, $optHref, $optTone])
           @if (isset($option['group']) && $loop->first)
             <div class="tab-card__group">{{ $option['group'] }}</div>
@@ -225,6 +272,18 @@
         @endforeach
       @endforeach
     </div>
+    @foreach ($cardOptions as $option)
+      @if (isset($option['step']))
+        <div class="tab-card__grid" data-tab-card-panel="{{ $cardKey }}::{{ $loop->index }}" hidden>
+          @foreach ($option['items'] as [$optLabel, $optIcon, $optHref, $optTone])
+            <a href="{{ $optHref }}" class="tab-card__opt" style="{{ $tcStyle($optTone) }}">
+              <i data-lucide="{{ $optIcon }}"></i><span>{{ $optLabel }}</span>
+            </a>
+          @endforeach
+          <button type="button" class="tab-card__back" data-tab-card-back="{{ $cardKey }}"><i data-lucide="arrow-left"></i> Back</button>
+        </div>
+      @endif
+    @endforeach
   @endforeach
 </dialog>
 <script>
@@ -232,6 +291,13 @@
     var card = document.getElementById('sidebarTabCard');
     if (!card || typeof card.showModal !== 'function') return;
     var title = document.getElementById('sidebarTabCardTitle');
+    var hint = document.getElementById('sidebarTabCardHint');
+    function showPanel(panel, hintText) {
+      card.querySelectorAll('[data-tab-card-panel]').forEach(function (p) { p.hidden = p !== panel; });
+      hint.textContent = hintText || 'Choose where to go';
+      var first = panel.querySelector('a, button');
+      if (first) first.focus();
+    }
 
     // Capture phase: the sidebar's own click handlers must not move the active highlight
     // to a link the user may still cancel out of.
@@ -243,17 +309,27 @@
 
       e.preventDefault();
       e.stopPropagation();
-      card.querySelectorAll('[data-tab-card-panel]').forEach(function (p) { p.hidden = p !== panel; });
       var label = link.querySelector('span');
       title.textContent = label ? label.textContent.trim() : '';
       card.showModal();
-      var first = panel.querySelector('a');
-      if (first) first.focus();
+      showPanel(panel);
     }, true);
 
     card.addEventListener('click', function (e) {
       // The dialog itself is only the target for a click on its backdrop.
-      if (e.target === card || e.target.closest('[data-tab-card-close]')) card.close();
+      if (e.target === card || e.target.closest('[data-tab-card-close]')) { card.close(); return; }
+      // Two-step cards: the first choice opens its own options; Back returns to the first list.
+      var step = e.target.closest('[data-tab-card-step]');
+      if (step) {
+        var sub = card.querySelector('[data-tab-card-panel="' + step.getAttribute('data-tab-card-step') + '"]');
+        if (sub) showPanel(sub, step.getAttribute('data-step-label') + ': Issued or Used?');
+        return;
+      }
+      var back = e.target.closest('[data-tab-card-back]');
+      if (back) {
+        var top = card.querySelector('[data-tab-card-panel="' + back.getAttribute('data-tab-card-back') + '"]');
+        if (top) showPanel(top);
+      }
     });
   })();
 </script>

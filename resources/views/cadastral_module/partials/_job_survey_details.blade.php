@@ -53,7 +53,7 @@
                     @csrf
                     <div>
                         <label class="block text-xs font-semibold text-gray-600 mb-1">Number of Beacons <span class="text-red-600">*</span></label>
-                        <input type="number" name="quantity" min="1" max="{{ \App\Services\Survey\BeaconRequests::MAX_QUANTITY }}" value="{{ old('quantity', 4) }}" required class="{{ $cdInput }}" />
+                        <input type="number" name="quantity" min="1" value="{{ old('quantity', 4) }}" required class="{{ $cdInput }}" />
                         @error('quantity')<p class="text-xs text-red-600 mt-1">{{ $message }}</p>@enderror
                     </div>
                     <div class="md:col-span-2">

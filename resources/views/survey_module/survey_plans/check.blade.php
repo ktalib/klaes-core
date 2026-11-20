@@ -16,7 +16,7 @@
   <a class="btn btn-secondary" href="{{ url()->previous() !== url()->current() ? url()->previous() : route('survey-module.survey-plans.index') }}"><i class="fas fa-arrow-left"></i> Back</a>
   @if ($plan)
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <a class="btn btn-secondary" href="{{ route('survey-module.survey-plans.show', $plan) }}"><i class="fas fa-layer-group"></i> Open Stages</a>
+      <a class="btn btn-secondary" href="{{ route('survey-module.survey-plans.show', array_filter(['plan' => $plan->id, 'from' => in_array(request('from'), ['gkn', 'ev', 'portal', 'signing'], true) ? request('from') : null])) }}"><i class="fas fa-layer-group"></i> Open Stages</a>
       @if ($plan->file_path)
       <a class="btn btn-secondary" href="{{ route('survey-module.survey-plans.file', $plan) }}" target="_blank" rel="noopener"><i class="fas fa-file-lines"></i> Open Plan</a>
       @endif

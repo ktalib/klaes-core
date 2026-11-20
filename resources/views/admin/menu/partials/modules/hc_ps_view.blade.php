@@ -29,7 +29,7 @@
           {{-- OPs view table, view-only (?url=hc hides the Actions column). --}}
           <a href="{{ route('ops-dashboard.index', ['url' => 'hc']) }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('ops-dashboard.index') && request('url') === 'hc' ? 'active' : '' }}">
             <i data-lucide="file-warning" class="h-4 w-4 text-indigo-500"></i>
-            <span>Occupancy Permits (OPs)</span>
+            <span>Occupancy Permit (OP)</span>
           </a>
         </div>
 
@@ -53,7 +53,7 @@
           {{-- OPs view table, view-only (?url=ps hides the Actions column). --}}
           <a href="{{ route('ops-dashboard.index', ['url' => 'ps']) }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('ops-dashboard.index') && request('url') === 'ps' ? 'active' : '' }}">
             <i data-lucide="file-warning" class="h-4 w-4 text-indigo-500"></i>
-            <span>Occupancy Permits (OPs)</span>
+            <span>Occupancy Permit (OP)</span>
           </a>
           {{-- The PS stage of Master JSI approval; appears once the stage columns exist. --}}
           @if(\App\Models\MasterJsiReport::supportsApprovalStages())

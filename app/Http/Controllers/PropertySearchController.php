@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use App\Services\LegalSearchService;
+use App\Services\PropertyTimelineCount;
 use App\Services\TimelineWeightingService;
 
 class PropertySearchController extends Controller
@@ -323,6 +324,23 @@ class PropertySearchController extends Controller
     }
 
     /**
+     * The "Timeline (N)" badge count for one file: the number of rows the Property Timeline
+     * modal lists for the same identifiers. Badges fetch it after the list has rendered
+     * (public/js/property-timeline-modal.js); see PropertyTimelineCount.
+     */
+    public function timelineCount(Request $request, PropertyTimelineCount $counter)
+    {
+        $fileNumber = trim((string) $request->query('file_number', ''));
+        $propId = trim((string) $request->query('prop_id', ''));
+
+        if ($fileNumber === '' && $propId === '') {
+            return response()->json(['count' => 0]);
+        }
+
+        return response()->json(['count' => $counter->count($fileNumber, $propId)]);
+    }
+
+    /**
      * Timeline view – shows all transactions for a given file number across all 4 tables, chronologically.
      */
     public function timeline(Request $request)
@@ -344,6 +362,8 @@ class PropertySearchController extends Controller
         // nothing, so a file it cannot key on still renders something.
         $reportPayload = $this->buildTimelineFromLegalSearch($fileNumber, $propId);
         if ($reportPayload !== null) {
+            PropertyTimelineCount::remember($fileNumber, $propId, (int) $reportPayload['totalTransactions']);
+
             $viewData = [
                 'PageTitle' => 'Property Transaction Timeline',
                 'historyPayload' => $reportPayload,
@@ -449,6 +469,8 @@ class PropertySearchController extends Controller
             'weighted' => $weightedTxns->toArray(),
             'omitted' => $omittedTxns->toArray(),
         ];
+
+        PropertyTimelineCount::remember($fileNumber, $propId, (int) $historyPayload['totalTransactions']);
 
         $viewData = [
             'PageTitle' => 'Property Transaction Timeline',

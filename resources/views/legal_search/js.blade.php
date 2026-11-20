@@ -5121,9 +5121,31 @@ const executeSearchAjax = (filters, searchData) => {
       break;
     }
 
+    // ...and a DATED block never lands below a dealing that came after it (MLKN 2161: the 2019
+    // C of O sat under the 2020 Deed of Assignment; user, 2026-11-20). It stops above the first
+    // dealing or floating event dated after every dated row of the block; an undated block
+    // still reads last. Mirrors LegalSearchService::arrangeLifecycleFileRows().
+    let recertLastTs = null;
+    for (const r of recertBlock) {
+      const t = getTransactionTimestamp(r);
+      if (t !== null && (recertLastTs === null || t > recertLastTs)) recertLastTs = t;
+    }
+    let laterIndex = null;
+    if (recertLastTs !== null) {
+      for (let i = 0; i < beforeRecert.length; i++) {
+        const w = recordPriorityWeight(beforeRecert[i]);
+        if (w !== null && w > TIMELINE_WEIGHTS.OTHER_INSTRUMENTS) continue;
+        const t = getTransactionTimestamp(beforeRecert[i]);
+        if (t !== null && t > recertLastTs) { laterIndex = i; break; }
+      }
+    }
+
     if (recertBlock.length && recertTs !== null && commTs !== null && recertTs < commTs) {
       arrangedTransactions = [...beforeRecert];
       arrangedTransactions.splice(commIndex, 0, ...recertBlock);
+    } else if (recertBlock.length && laterIndex !== null) {
+      arrangedTransactions = [...beforeRecert];
+      arrangedTransactions.splice(laterIndex, 0, ...recertBlock);
     } else {
       arrangedTransactions = [...beforeRecert, ...recertBlock];
     }

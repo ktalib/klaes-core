@@ -1513,8 +1513,9 @@ class ProgrammesController extends Controller
 
             if ($fileType === 'primary') {
                 // Get primary application details
+                // mother_applications has no property_value column; selecting it failed every call.
                 $application = DB::connection('sqlsrv')->table('mother_applications')
-                    ->select('id', 'plot_size', 'NoOfUnits', 'property_value')
+                    ->select('id', 'plot_size', 'NoOfUnits')
                     ->where('id', $fileId)
                     ->first();
 
@@ -1525,8 +1526,9 @@ class ProgrammesController extends Controller
                     ->first();
             } else {
                 // Get unit application details
+                // A unit application is one unit; subapplications has no NoOfUnits / property_value.
                 $application = DB::connection('sqlsrv')->table('subapplications')
-                    ->select('id', 'plot_size', 'NoOfUnits', 'property_value')
+                    ->select('id', 'plot_size', DB::raw('1 as NoOfUnits'))
                     ->where('id', $fileId)
                     ->first();
 
@@ -1547,7 +1549,9 @@ class ProgrammesController extends Controller
             return response()->json([
                 'success' => true,
                 'application' => $application,
-                'betterment_bill' => $bettermentBill
+                'betterment_bill' => $bettermentBill,
+                // ST betterment is charged on the ST JSI's Recommended Site Measurement (user, 2026-11-20).
+                'recommended_site_area' => PhysicalPlanningBillSources::stRecommendedArea((int) $fileId, $fileType === 'primary' ? 'primary' : 'unit'),
             ]);
 
         } catch (\Exception $e) {

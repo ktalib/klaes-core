@@ -150,6 +150,12 @@ class SurveyPlanUpload extends SurveyModel
         4 => 'SG/DSG only',
     ];
 
+    /** The steps listed on a stage's box in the tracker (user, 2026-11-20). */
+    public const STAGE_STEPS = [
+        3 => ['Correct (if there is correction(s))', 'Produce Final Survey Plan', 'Upload'],
+        4 => ['Check/Download', 'Print', 'Sign', 'Upload'],
+    ];
+
     /** What the plan is waiting for, by `stage`. */
     public const STAGE_STATUS = [
         self::STAGE_UPLOADED => 'Awaiting check',

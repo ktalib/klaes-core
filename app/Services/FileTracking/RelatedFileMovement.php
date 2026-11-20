@@ -12,8 +12,11 @@ use Illuminate\Support\Facades\Log;
  * Mail/File Movement with Related Files (user, 2026-11-19: Land wanted two files moved "together in one
  * movement"). A file's related files are those on its indexing record, the ones entered under Land FC, the
  * related-file register, its Block and its KANGIS / Land counterparts. Each related file keeps its own
- * tracker and tracking ID, so each one's location stays true; the files sent together share one movement
- * group (MVG-…) stamped on each tracker's new log entry, and the register shows them as one movement.
+ * tracker and tracking ID, so each one's location stays true; the files sent together share ONE Log ID, the
+ * main file's (user, 2026-11-20: "one log ID to many tracking IDs"), stamped on each tracker's new log entry,
+ * and the register shows them as one movement. A file never recorded as related can be added at the movement
+ * (global file number selector); it is kept in file_movement_related_files and offered from then on.
+ * File Requests stay one file per request: related files are not offered there.
  *
  * A related file can go along when it is held at the sending office, or has no tracker yet (one is
  * created there first). A file anywhere else shows greyed with where it is.
@@ -47,13 +50,17 @@ class RelatedFileMovement
                 return $c;
             }, []);
 
+        // A not-indexed file added at a movement carries the title the officer entered.
+        $added = $this->addedTitles(array_column($numbers, 'file_number'));
+
         $out = [];
         foreach ($numbers as $key => $n) {
             $tracker = $this->tracker($n['file_number']);
             [$canMove, $where, $note, $heldHere] = $this->standing($tracker, $officeCode);
             $out[] = [
                 'file_number' => $n['file_number'],
-                'file_title'  => $titles[$key] ?? ($tracker?->file_title ?: null),
+                'file_title'  => $titles[$key] ?? ($tracker?->file_title ?: ($added[$key] ?? null)),
+                'indexed'     => isset($titles[$key]),
                 'sources'     => array_values(array_unique($n['sources'])),
                 'tracker_id'  => $tracker?->id,
                 'tracking_id' => $tracker?->tracking_id,
@@ -91,17 +98,19 @@ class RelatedFileMovement
             $trackerId = $c['tracker_id'];
             if (!$trackerId) {
                 // No tracker yet: log it in at this office first (user, 2026-11-19).
-                $created = $this->log->receive($officeCode, [
-                    'entry_type'  => $c['file_title'] !== null ? SecretariatFileLogService::ENTRY_FILE : SecretariatFileLogService::ENTRY_UNINDEXED,
+                $created = $this->log->receive($officeCode, array_filter([
+                    'entry_type'  => $c['indexed'] ? SecretariatFileLogService::ENTRY_FILE : SecretariatFileLogService::ENTRY_UNINDEXED,
                     'file_number' => $c['file_number'],
+                    'file_title'  => $c['indexed'] ? null : $c['file_title'],
                     'notes'       => 'Logged to move with related file ' . $main->file_number,
-                ], $user);
+                ]), $user);
                 $trackerId = $created['tracker']->id;
             }
             $trackers[] = $this->log->forward($officeCode, (int) $trackerId, ...$send);
         }
 
-        return $this->stampGroup($officeCode, $main, $trackers, $user, 'sent');
+        // Every related tracker got a new entry from forward(), so each takes the main file's Log ID.
+        return $this->stampGroup($officeCode, $main, $trackers, array_map(fn ($t) => (int) $t->id, array_slice($trackers, 1)), $user, 'sent');
     }
 
     /**
@@ -112,30 +121,45 @@ class RelatedFileMovement
     {
         $allowed = collect($this->candidates((string) $main->file_number, $officeCode))->keyBy(fn ($c) => self::key($c['file_number']));
         $trackers = [$main];
+        $fresh = [];
         foreach (array_unique(array_map('trim', $related)) as $number) {
             $c = $allowed->get(self::key($number));
             if (!$c) throw new \RuntimeException("{$number} is not a related file of {$main->file_number}.");
             if ($c['held_here']) throw new \RuntimeException("{$c['file_number']} is already held at your office.");
-            $trackers[] = $this->log->receive($officeCode, array_filter([
-                'entry_type'  => $c['file_title'] !== null ? SecretariatFileLogService::ENTRY_FILE : SecretariatFileLogService::ENTRY_UNINDEXED,
+            $got = $this->log->receive($officeCode, array_filter([
+                'entry_type'  => $c['indexed'] ? SecretariatFileLogService::ENTRY_FILE : SecretariatFileLogService::ENTRY_UNINDEXED,
                 'tracker_id'  => $c['tracker_id'],
                 'file_number' => $c['file_number'],
+                'file_title'  => $c['indexed'] ? null : $c['file_title'],
                 'notes'       => 'Received with related file ' . $main->file_number,
-            ]), $user)['tracker'];
+            ]), $user);
+            $trackers[] = $got['tracker'];
+            // Accepting a hand-over keeps that entry (and its Log ID); a new entry takes the main file's.
+            if (($got['action'] ?? '') !== 'accepted') $fresh[] = (int) $got['tracker']->id;
         }
 
-        return $this->stampGroup($officeCode, $main, $trackers, $user, 'received');
+        return $this->stampGroup($officeCode, $main, $trackers, $fresh, $user, 'received');
     }
 
-    /** One movement group on the newest log entry of each tracker. */
-    private function stampGroup(string $officeCode, FileTracker $main, array $trackers, \App\Models\User $user, string $how): array
+    /**
+     * One movement: the main file's Log ID (user, 2026-11-20: one Log ID to many tracking IDs) on the newest
+     * log entry of each tracker. $fresh = trackers whose newest entry was made by this movement; only those
+     * take the Log ID, so an accepted hand-over keeps its own.
+     */
+    private function stampGroup(string $officeCode, FileTracker $main, array $trackers, array $fresh, \App\Models\User $user, string $how): array
     {
-        $group ='MVG-' . now()->format('ymd') . '-' . strtoupper(substr(bin2hex(random_bytes(3)), 0, 5));
-        $members = array_map(fn ($t) => ['tracker_id' => (int) $t->id, 'file_number' => (string) $t->file_number, 'tracking_id' => (string) $t->tracking_id], $trackers);
+        $mainLog = FileTracker::lockForUpdate()->find($main->id)->movement_log ?: [];
+        $group = trim((string) (end($mainLog)['log_id'] ?? ''));
+        $stampMain = $group === '';
+        if ($stampMain) $group = 'LOG-' . now()->format('YmdHis') . '-' . str_pad((string) random_int(0, 999), 3, '0', STR_PAD_LEFT);
+        $members = array_map(fn ($t) => ['tracker_id' => (int) $t->id, 'file_number' => (string) $t->file_number, 'tracking_id' => (string) $t->tracking_id,
+            'file_title' => $t->file_title ?: null], $trackers);
         foreach ($trackers as $t) {
+            $isMain = (int) $t->id === (int) $main->id;
             $t = FileTracker::lockForUpdate()->find($t->id);
             $log = $t->movement_log ?: [];
             $i = count($log) - 1;
+            if (($isMain && $stampMain) || (!$isMain && in_array((int) $t->id, $fresh, true))) $log[$i]['log_id'] = $group;
             $log[$i]['movement_group'] = $group;
             $log[$i]['movement_group_files'] = $members;
             $log[$i]['movement_group_main'] = (string) $main->file_number;
@@ -233,7 +257,14 @@ class RelatedFileMovement
             foreach ($list($raw) as $n) $add($n, 'Land FC');
         }
 
-        // 4. Its Block, and its KANGIS / Land counterparts.
+        // 4. Added at a movement (file_movement_related_files), both directions.
+        foreach ($db->table('file_movement_related_files')->where('is_deleted', 0)
+            ->where(fn ($w) => $w->where('file_number', $fileNumber)->orWhere('related_file_number', $fileNumber))
+            ->get(['file_number', 'related_file_number']) as $r) {
+            $add(self::key($r->file_number) === $self ? $r->related_file_number : $r->file_number, 'Added at movement');
+        }
+
+        // 5. Its Block, and its KANGIS / Land counterparts.
         try {
             $block = app(BlockTrackingGroup::class)->forFileNumber($fileNumber);
             foreach ($block['files'] ?? [] as $f) $add($f['file_number'] ?? null, 'Block');
@@ -244,6 +275,68 @@ class RelatedFileMovement
         $indexing = \App\Models\FileIndexing::query()->where('file_number', $fileNumber)->orderByDesc('id')->first();
         foreach ($resolver->kangisContainerNumbers([$fileNumber])[$self] ?? [] as $n) $add($n, 'KANGIS file');
         foreach ($resolver->landFilesFor($fileNumber, $indexing) as $f) $add($f['file_number'] ?? null, 'Land file');
+
+        return $out;
+    }
+
+    /**
+     * Mail/File Movement: record $related as a related file of $fileNumber (user, 2026-11-20). The number comes
+     * from the global file number selector. An indexed file takes its title from indexing; a file that is not
+     * indexed needs the title typed. Already related (from any source): nothing is added.
+     *
+     * @return array{added:bool, file_number:string, file_title:?string, indexed:bool}
+     */
+    public function addRelated(string $fileNumber, string $related, ?string $title, string $officeCode, \App\Models\User $user): array
+    {
+        $fileNumber = trim($fileNumber);
+        $related = trim($related);
+        if ($related === '' || self::key($related) === self::key($fileNumber)) {
+            throw new \RuntimeException('Choose a different file number from the file being moved.');
+        }
+        $db = DB::connection('sqlsrv');
+        $indexedTitle = $db->table('file_indexings')
+            ->where(fn ($w) => $w->where('file_number', $related)->orWhere('temp_file_no', $related))
+            ->where(fn ($w) => $w->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->orderByDesc('id')->value('file_title');
+        $indexed = $indexedTitle !== null;
+        // Titles are names: spaces tidied, upper case as on the indexing records.
+        $title = $indexed ? trim((string) $indexedTitle) : mb_strtoupper(trim(preg_replace('/\s+/u', ' ', (string) $title)));
+        if (!$indexed && $title === '') {
+            throw new \RuntimeException("{$related} is not indexed: enter its file title.");
+        }
+
+        if (isset($this->relatedNumbers($fileNumber)[self::key($related)])) {
+            return ['added' => false, 'file_number' => $related, 'file_title' => $title ?: null, 'indexed' => $indexed];
+        }
+
+        $name = trim(($user->first_name ?? '') . ' ' . ($user->last_name ?? '')) ?: ($user->name ?? null);
+        $db->table('file_movement_related_files')->insert([
+            'file_number'         => mb_substr($fileNumber, 0, 150),
+            'related_file_number' => mb_substr($related, 0, 150),
+            'related_file_title'  => $title !== '' ? mb_substr($title, 0, 255) : null,
+            'related_indexed'     => $indexed ? 1 : 0,
+            'office_code'         => $officeCode ?: null,
+            'added_by'            => $user->id,
+            'added_by_name'       => $name,
+            'is_deleted'          => 0,
+            'created_at'          => now(),
+            'updated_at'          => now(),
+        ]);
+        Log::info('File Movement: related file added', ['file' => $fileNumber, 'related' => $related, 'indexed' => $indexed, 'office' => $officeCode, 'user_id' => $user->id]);
+
+        return ['added' => true, 'file_number' => $related, 'file_title' => $title ?: null, 'indexed' => $indexed];
+    }
+
+    /** Titles entered for files added at a movement, keyed by upper-cased number. */
+    private function addedTitles(array $numbers): array
+    {
+        if (!$numbers) return [];
+        $out = [];
+        foreach (DB::connection('sqlsrv')->table('file_movement_related_files')->where('is_deleted', 0)
+            ->whereIn('related_file_number', $numbers)->whereNotNull('related_file_title')->orderByDesc('id')
+            ->get(['related_file_number', 'related_file_title']) as $r) {
+            $out[self::key($r->related_file_number)] ??= $r->related_file_title;
+        }
 
         return $out;
     }

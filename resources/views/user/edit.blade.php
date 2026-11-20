@@ -906,7 +906,7 @@
                                 @include('user.partials.dfr-permissions-modal', [
                                     'mode' => 'edit',
                                     'dfrPerms' => $dfrPerms,
-                                    'frScb' => ($user->fr_permissions ?? '') === 'SCB',
+                                    'frDesk' => $user->fr_permissions ?? null,
                                 ])
                             </div>
 

@@ -734,6 +734,26 @@ class LegalSearchService
         // (no file_indexings row), so the title otherwise shows blank even though the name
         // exists on the fileNumber record and in the transactions.
         $resolvedFileTitle = trim((string) ($fileIndexingData->file_title ?? ''));
+
+        // A KANGIS number searched is run as its land file (resolveKangisCanonical above), so
+        // the record picked here can be the land file's. The title is still the searched
+        // file's own when it is indexed, as the printed report shows it: MLKN 2161 is "Risk
+        // Mitigation And Engineering Limited", not COM-2018-199's "Tamidan Nigeria Limited"
+        // (user, 2026-11-20). The rest of the card keeps the land file's record.
+        if (trim((string) $searchedFileNo) !== ''
+            && strcasecmp(trim((string) $searchedFileNo), trim((string) $fileNo)) !== 0
+            && strcasecmp(trim((string) $searchedFileNo), trim((string) ($fileIndexingData->file_number ?? ''))) !== 0) {
+            $searchedOwnTitle = $conn->table('file_indexings')
+                ->whereNull('deleted_at')
+                ->whereIn('file_number', $this->fileNumberVariants(trim((string) $searchedFileNo)))
+                ->whereNotNull('file_title')
+                ->where('file_title', '<>', '')
+                ->value('file_title');
+            if (trim((string) $searchedOwnTitle) !== '') {
+                $resolvedFileTitle = trim((string) $searchedOwnTitle);
+            }
+        }
+
         if ($resolvedFileTitle === '') {
             $baseNo = trim((string) preg_replace('/\s*\(\s*T\s*\)\s*$/i', '', (string) $fileNo));
             $titleCandidates = array_values(array_unique(array_filter([
@@ -10893,9 +10913,39 @@ class LegalSearchService
             break;
         }
 
+        // ...and a DATED block never lands below a dealing that came after it. MLKN 2161 (user,
+        // 2026-11-20): the 2019 C of O to Tamidan travelled with its undated recert to the foot
+        // of the band, under the 2020 Deed of Assignment in which Tamidan assigns the plot on.
+        // The block now stops above the first dealing or floating event dated after every
+        // dated row of the block. An undated block (a recert with no C of O) still reads last.
+        $recertLastTs = null;
+        foreach ($recertBlock as $r) {
+            $t = $ts($r);
+            if ($t !== null && ($recertLastTs === null || $t > $recertLastTs)) {
+                $recertLastTs = $t;
+            }
+        }
+        $laterIndex = null;
+        if ($recertLastTs !== null) {
+            foreach ($beforeRecert as $i => $r) {
+                $w = $weightOf($r);
+                if ($w !== null && $w > LegalSearchTimelineWeights::MAP[LegalSearchTimelineWeights::OTHER_INSTRUMENTS]) {
+                    continue;   // grants and commissioning rows keep their rank above the block
+                }
+                $t = $ts($r);
+                if ($t !== null && $t > $recertLastTs) {
+                    $laterIndex = $i;
+                    break;
+                }
+            }
+        }
+
         if (!empty($recertBlock) && $recertTs !== null && $commTs !== null && $recertTs < $commTs) {
             $transactions = $beforeRecert;
             array_splice($transactions, $commIndex, 0, $recertBlock);
+        } elseif (!empty($recertBlock) && $laterIndex !== null) {
+            $transactions = $beforeRecert;
+            array_splice($transactions, $laterIndex, 0, $recertBlock);
         } else {
             $transactions = array_merge($beforeRecert, $recertBlock);
         }

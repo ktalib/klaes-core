@@ -36,9 +36,16 @@ class SurveyPlanController extends Controller
         abort_unless(Plan::installed(), 404);
         $method = $r->query('method') === Plan::METHOD_DIGITAL ? Plan::METHOD_DIGITAL : Plan::METHOD_MANUAL;
         $mine = fn () => Plan::where('surveyor_portal_account_id', $this->me()->id);
+        // The four stages on the sidebar (user, 2026-11-19): Stage 2 = plans that have been checked; Stage 3 = checked
+        // plans waiting for this surveyor's final survey plan. Either lists both methods.
+        $stageView = in_array((int) $r->query('stage'), [2, 3], true) ? (int) $r->query('stage') : null;
+        $rows = $mine()->when($stageView === null, fn ($q) => $q->ofMethod($method))
+            ->when($stageView === 2, fn ($q) => $q->where('stage', '>=', Plan::STAGE_CORRECTION))
+            ->when($stageView === 3, fn ($q) => $q->where('stage', Plan::STAGE_CORRECTION));
 
         return view('surveyor_portal.survey_plans.index', [
-            'rows' => $mine()->ofMethod($method)->orderByDesc('id')->paginate(20)->withQueryString(),
+            'rows' => $rows->orderByDesc('id')->paginate(20)->withQueryString(),
+            'stageView' => $stageView,
             'method' => $method,
             'methodCounts' => [
                 Plan::METHOD_MANUAL => $mine()->ofMethod(Plan::METHOD_MANUAL)->count(),

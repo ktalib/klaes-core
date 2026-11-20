@@ -49,6 +49,10 @@ class PortalController extends Controller
                 'accepted'  => $base()->where('status', BeaconRequest::ACCEPTED)->count(),
             ],
             'latest' => $base()->orderByDesc('id')->limit(5)->get(),
+            // On the dashboard too, not only by email (user, 2026-11-20): the Beacon Issue Slips and the latest notes.
+            // Shown here without marking them read; the Notifications page does that.
+            'slips' => $base()->whereIn('status', [BeaconRequest::ISSUED, BeaconRequest::ACCEPTED])->orderByDesc('reviewed_at')->orderByDesc('id')->limit(5)->get(),
+            'notes' => Note::visibleTo($this->me())->orderByDesc('id')->limit(5)->get(),
         ]);
     }
 
@@ -66,11 +70,16 @@ class PortalController extends Controller
         ]);
     }
 
-    /** Beacon Register: the beacons this surveyor has used, with their coordinates and report. */
+    /**
+     * Beacon Register: every beacon issued to this surveyor, Pending until used; a used one shows its coordinates and
+     * report (user, 2026-11-19, replacing "used beacons only" of 2026-11-09). Filter: all / pending / used.
+     */
     public function beaconRegister(Request $r)
     {
         $search = mb_strtoupper(trim((string) $r->query('q', '')));
-        $rows = app(PortalSurveyorReports::class)->usedBeacons($this->me())
+        $state = in_array($r->query('state'), ['pending', 'used'], true) ? $r->query('state') : null;
+        $rows = app(PortalSurveyorReports::class)->registerBeacons($this->me())
+            ->filter(fn ($b) => $state === null || ($state === 'used') === (bool) $b->used)
             ->filter(fn ($b) => $search === '' || str_contains(mb_strtoupper(implode(' ', [
                 $b->beacon_no, $b->register?->request?->request_no, $b->portalReport?->report_ref, $b->location_details,
                 $b->portalReport?->plot_no, $b->portalReport?->district, $b->portalReport?->lga,
@@ -83,6 +92,7 @@ class PortalController extends Controller
         return view('surveyor_portal.beacon_register', [
             'rows' => $paged,
             'search' => $r->query('q', ''),
+            'state' => $state,
             'balance' => app(PortalSurveyorReports::class)->balance($this->me()),
         ]);
     }
@@ -96,35 +106,47 @@ class PortalController extends Controller
                 ->withInput($r->except('payment_evidence'));
         }
 
+        $public = $r->input('layout_type') === 'Government';
         $data = $r->validate([
             'request_type' => 'required|in:single,bulk',
+            'layout_type' => 'required|in:Private,Government',
             'job_no'      => 'required_if:request_type,single|nullable|string|max:40',
             'job_name'    => 'nullable|string|max:255',
-            'quantity'    => 'required|integer|min:1|max:' . BeaconRequests::MAX_QUANTITY,
+            'quantity'    => 'required|integer|min:1',   // no upper limit (user, 2026-11-19)
             'plot_no'     => 'nullable|string|max:100',
+            // TP No.: from the Beacon Type's layouts (Public or Private; user, 2026-11-20), or Other + specify.
+            'tp_no'       => ['nullable', 'string', 'max:100', Rule::in(array_merge(\App\Services\Survey\LayoutPlanNumbers::forType($r->input('layout_type'))->pluck('no')->all(), ['Other']))],
+            'tp_no_other' => ['nullable', 'string', 'max:100', Rule::requiredIf(fn () => $r->input('tp_no') === 'Other')],
             'district'    => ['required_if:request_type,single', 'nullable', 'string', 'max:255', Rule::in(array_merge(LookupController::options('districts'), ['Other']))],
             'district_other' => ['nullable', 'string', 'max:255', Rule::requiredIf(fn () => $r->input('district') === 'Other')],
             'lga'         => ['required_if:request_type,single', 'nullable', Rule::in(CompensationListReader::LGAS)],
             'latitude'    => 'nullable|numeric|between:-90,90|required_with:longitude',
             'longitude'   => 'nullable|numeric|between:-180,180|required_with:latitude',
             'remarks'     => 'nullable|string|max:2000',
-            'amount_paid' => 'required|numeric|gt:0|decimal:0,2|max:9999999999999.99',
-            'payment_date' => 'required|date|before_or_equal:today',
-            'payment_evidence' => 'required|file|mimes:jpg,jpeg,png,pdf|max:5120',
+            // Payment details: required for Private; optional and unchecked for Public (user, 2026-11-19).
+            'amount_paid' => $public ? 'nullable' : 'required|numeric|gt:0|decimal:0,2|max:9999999999999.99',
+            'payment_date' => $public ? 'nullable' : 'required|date|before_or_equal:today',
+            'payment_evidence' => $public ? 'nullable|file' : 'required|file|mimes:jpg,jpeg,png,pdf|max:5120',
         ], [
             'quantity.required' => 'Enter the number of beacons.',
             'job_no.required_if' => 'Choose the Job No for this survey.',
             'request_type.required' => 'Choose whether this is a Single or Bulk request.',
+            'layout_type.required' => 'Choose the beacon type: Private or Public.',
+            'layout_type.in' => 'Choose the beacon type: Private or Public.',
             'amount_paid.required' => 'Enter the amount paid to SURCON.',
             'amount_paid.decimal' => 'Enter an amount with no more than two decimal places.',
             'payment_date.required' => 'Enter the date the payment was made.',
             'payment_date.before_or_equal' => 'The payment date cannot be in the future.',
             'district.in' => 'Choose a district from the list, or select Other.',
+            'tp_no.in' => $public
+                ? 'Choose the TP No. from the Public layouts, or select Other.'
+                : 'Choose the TP No. from the Private layouts, or select Other.',
+            'tp_no_other.required' => 'Specify the TP No.',
             'district_other.required' => 'Specify the district.',
             'district.required_if' => 'Choose the district for a Single request.',
             'lga.required_if' => 'Choose the LGA for a Single request.',
         ]);
-        $data['layout_type'] = $this->me()->surveyor_type;
+        // The beacon type is chosen on the form (Private / Public), no longer taken from the account (user, 2026-11-19).
         // A Bulk request has no Job No: the beacons are used later, on different surveys (user, 2026-11-17).
         if ($data['request_type'] === 'bulk') {
             $data['job_no'] = null;
@@ -133,7 +155,16 @@ class PortalController extends Controller
         if ($data['job_no'] !== null && ! array_key_exists($data['job_no'], $this->requests->jobChoices($this->me()))) {
             throw \Illuminate\Validation\ValidationException::withMessages(['job_no' => 'Choose a Job No given to you.']);
         }
+        // CON-RES files take Private beacons only, as in the Beacon Register (user, 2026-11-19).
+        $jobFile = $data['job_no'] !== null ? ($this->requests->jobChoices($this->me())[$data['job_no']]['file_number'] ?? null) : null;
+        if ($data['layout_type'] === 'Government' && \App\Models\Survey\SurveyBeaconRegister::mustBePrivate($jobFile)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['layout_type' => "{$jobFile} is a CON-RES file: its beacons are Private, not Public."]);
+        }
 
+        if (($data['tp_no'] ?? null) === 'Other') {
+            $data['tp_no'] = trim(preg_replace('/\s+/', ' ', (string) $data['tp_no_other'])) ?: null;
+        }
+        unset($data['tp_no_other']);
         if (($data['district'] ?? null) === 'Other') {
             $data['district'] = trim(preg_replace('/[ \t]+/', ' ', (string) $data['district_other']));
         }
@@ -142,12 +173,17 @@ class PortalController extends Controller
         if ($data['request_type'] === 'bulk') {
             $data['latitude'] = $data['longitude'] = null;
         }
-        foreach (['job_name', 'plot_no', 'district', 'remarks'] as $k) {
+        foreach (['job_name', 'plot_no', 'tp_no', 'district', 'remarks'] as $k) {
             $data[$k] = trim(preg_replace('/[ \t]+/', ' ', (string) ($data[$k] ?? ''))) ?: null;
         }
 
-        $paymentEvidence = $data['payment_evidence'];
+        $paymentEvidence = $data['payment_evidence'] ?? null;
         unset($data['payment_evidence']);
+        // Optional on a Public request: what was typed is kept only if it reads as an amount / a date.
+        if ($public) {
+            $data['amount_paid'] = is_numeric($data['amount_paid'] ?? null) ? round((float) $data['amount_paid'], 2) : null;
+            $data['payment_date'] = filled($data['payment_date'] ?? null) && strtotime((string) $data['payment_date']) ? date('Y-m-d', strtotime((string) $data['payment_date'])) : null;
+        }
         $request = $this->requests->fromPortal($this->me(), $data, $paymentEvidence);
 
         return redirect()->route('surveyor-portal.requests.show', $request)->with('status', "Request {$request->request_no} has gone to the Surveyor General.");
@@ -162,7 +198,8 @@ class PortalController extends Controller
 
     public function show(BeaconRequest $request)
     {
-        return view('surveyor_portal.requests.show', ['request' => $this->mine($request)->load('lines.numbers')]);
+        // Issued numbers show as ranges, one per register line (user, 2026-11-19), so the numbers themselves are not loaded.
+        return view('surveyor_portal.requests.show', ['request' => $this->mine($request)->load('lines')]);
     }
 
     public function accept(BeaconRequest $request)
@@ -177,7 +214,7 @@ class PortalController extends Controller
         $this->mine($request);
         abort_unless(in_array($request->status, [BeaconRequest::ISSUED, BeaconRequest::ACCEPTED], true), 404);
 
-        return view('surveyor_portal.requests.slip', ['request' => $request->load('lines.numbers')]);
+        return view('surveyor_portal.requests.slip', ['request' => $request->load('lines')]);
     }
 
     public function notifications()

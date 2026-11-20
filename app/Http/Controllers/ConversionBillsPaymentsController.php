@@ -466,6 +466,50 @@ class ConversionBillsPaymentsController extends Controller
         ]);
     }
 
+    /**
+     * Edit the amount of a generated SLTR / Conversion / Master JSI betterment bill
+     * (user, 2026-11-20: no reason asked). Refused once the bill has a receipt or is paid.
+     */
+    public function updateAmount(Request $request, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'amount' => 'required|numeric|min:0.01|max:999999999999',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'message' => 'Enter an amount greater than 0.', 'errors' => $validator->errors()], 422);
+        }
+
+        $bill = DB::connection('sqlsrv')
+            ->table('billing')
+            ->where('ID', $id)
+            ->first();
+
+        if (!$bill || !PhysicalPlanningBillSources::keyForBillingSource($bill->source ?? null)) {
+            return response()->json(['success' => false, 'message' => 'Bill not found'], 404);
+        }
+
+        if (!empty($bill->Betterment_receipt) || in_array(strtolower((string) $bill->Payment_Status), ['paid', 'partial'], true)) {
+            return response()->json(['success' => false, 'message' => 'This bill already has a payment recorded, so its amount cannot be edited.'], 422);
+        }
+
+        $amount = round((float) $request->amount, 2);
+
+        DB::connection('sqlsrv')
+            ->table('billing')
+            ->where('ID', $bill->ID)
+            ->update([
+                'Betterment_Charges' => (string) $amount,
+                'updated_at' => now(),
+            ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Bill amount updated.',
+            'bill' => DB::connection('sqlsrv')->table('billing')->where('ID', $bill->ID)->first(),
+        ]);
+    }
+
     /* ------------------------------------------------------------------ */
     /*  2. PAYMENTS                                                       */
     /* ------------------------------------------------------------------ */

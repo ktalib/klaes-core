@@ -41,10 +41,19 @@ class SurveyPlanStages
         return $u && $plan->source !== 'portal' && $plan->created_by && (int) $plan->created_by === (int) $u->id;
     }
 
-    /** Stage 2: the plan's unit (or Survey - Records, or a Super Admin), never the uploader (Kunle, 2026-11-18). */
+    /**
+     * A Super Admin may check or sign a plan they uploaded themselves (user, 2026-11-19: admins upload test plans).
+     * The page shows an "Admin override" badge when this is used; everyone else is still kept off their own plan.
+     */
+    public static function isAdminOverride(?User $u, Plan $plan): bool
+    {
+        return self::isOwnPlan($u, $plan) && $u->isSuperAdmin();
+    }
+
+    /** Stage 2: the plan's unit (or Survey - Records, or a Super Admin), never the uploader (Kunle, 2026-11-18) unless a Super Admin. */
     public static function isChecker(?User $u, Plan $plan): bool
     {
-        if (! $u || self::isOwnPlan($u, $plan)) return false;
+        if (! $u || (self::isOwnPlan($u, $plan) && ! $u->isSuperAdmin())) return false;
         $role = Plan::UNIT_ROLES[$plan->unit] ?? null;
 
         return ($role && $u->canDo($role, 'view')) || $u->canDo('Survey - Records', 'view') || $u->isSuperAdmin();
@@ -53,7 +62,7 @@ class SurveyPlanStages
     /** Stage 4: the SG or DSG (or a Super Admin); with a plan, never its uploader. */
     public static function isSigner(?User $u, ?Plan $plan = null): bool
     {
-        if (! $u || ($plan && self::isOwnPlan($u, $plan))) return false;
+        if (! $u || ($plan && self::isOwnPlan($u, $plan) && ! $u->isSuperAdmin())) return false;
         foreach (Plan::SIGNING_ROLES as $role) {
             if ($u->canDo($role, 'view')) return true;
         }

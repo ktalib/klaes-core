@@ -1177,6 +1177,7 @@ class DigitalFileRequestController extends Controller
                 'resolved_status'   => $resolved['status'] ?? null,
                 'current_location'  => $resolved['current_location'] ?? null,
                 'source'            => FileSearchRequest::SOURCE_DFR,
+                'search_desk'       => FileSearchRequest::deskForFile($req->file_no),
                 'receiving_officer' => $req->receiving_officer,
                 'is_ofs'            => $isOfs,
                 'ofs_rank'          => $ofsRank,
@@ -1191,15 +1192,12 @@ class DigitalFileRequestController extends Controller
     }
 
     /**
-     * Notify every SCB Monitor (fr_permissions = 'SCB') about a new File Search Request.
+     * Notify the monitors of the request's desk (fr_permissions = 'SCB' / 'ARCHIVE').
      */
     private function notifyScbMonitors(FileSearchRequest $fr, string $requesterName): void
     {
-        $monitors = User::where('fr_permissions', 'SCB')
-            ->where(function ($q) {
-                $q->whereNull('is_active')->orWhere('is_active', 1);
-            })
-            ->get(['id']);
+        // Only the monitors of the request's desk (Archive or SCB).
+        $monitors = FileSearchRequest::monitorsFor($fr->deskOrDefault())->get(['id']);
 
         $title = "File Search Request: {$fr->request_no}";
         $body  = "{$requesterName} raised a DFR for file {$fr->file_number}. Please physically locate the file and confirm Found / Not Found.";

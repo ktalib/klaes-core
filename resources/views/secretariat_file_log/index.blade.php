@@ -34,6 +34,7 @@
             receive: @js(route('secretariat-file-log.receive')),
             forward: @js(route('secretariat-file-log.forward')),
             related: @js(route('secretariat-file-log.related')),
+            relatedAdd: @js(route('secretariat-file-log.related.add')),
         },
         userId: @js(auth()->id()),
         canChooseOffice: @js($canChooseOffice),
@@ -621,18 +622,25 @@
                             </div>
                         </div>
                         {{-- Related Files (user, 2026-11-19): ticked files go in the same movement, each on its own tracker. --}}
-                        <div x-show="send.relatedLoading || send.related.length" class="bg-white border border-orange-200 rounded-lg p-3">
+                        <div x-show="send.row" class="bg-white border border-orange-200 rounded-lg p-3">
                             <div class="flex items-center justify-between gap-2 mb-2">
                                 <div class="text-xs font-semibold text-gray-700 flex items-center gap-1.5">
                                     <i data-lucide="files" class="w-4 h-4 text-orange-600"></i> Related Files — send together
                                     <span class="text-gray-400 font-normal" x-show="!send.relatedLoading" x-text="'(' + send.related.length + ')'"></span>
                                 </div>
+                                <div class="flex items-center gap-3">
                                 <label x-show="relatedMovable().length > 1" class="text-xs text-gray-600 flex items-center gap-1.5 cursor-pointer">
                                     <input type="checkbox" :checked="send.relatedPicked.length && send.relatedPicked.length === relatedMovable().length"
                                            @change="toggleAllRelated($event.target.checked)"> Select all
                                 </label>
+                                <button type="button" class="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded border border-indigo-300 text-indigo-700 bg-white hover:bg-indigo-50 disabled:opacity-50"
+                                        :disabled="busy" @click="addRelatedFile('send')" title="A related file going with it that is not listed: pick it with the file number selector">
+                                    <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add related file
+                                </button>
+                                </div>
                             </div>
                             <div x-show="send.relatedLoading" class="text-xs text-gray-400">Looking for related files…</div>
+                            <div x-show="!send.relatedLoading && !send.related.length" class="text-xs text-gray-400">No related files recorded. Use Add related file if one goes with it.</div>
                             <div class="divide-y divide-gray-100 max-h-56 overflow-y-auto">
                                 <template x-for="f in send.related" :key="'rel-' + f.file_number">
                                     <label class="flex items-start gap-2 py-1.5 text-sm" :class="f.can_move ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'">
@@ -1182,7 +1190,7 @@
                         </div>
 
                         {{-- Related Files (user, 2026-11-19): ticked files move with this one, each on its own tracker, in one movement. --}}
-                        <div x-show="manual.entry_type !== 'non_file' && (manual.relatedLoading || manual.related.length)" class="border rounded-lg p-3"
+                        <div x-show="manual.entry_type !== 'non_file' && manual.file_number" class="border rounded-lg p-3"
                              :class="mode === 'out' ? 'border-orange-200 bg-orange-50' : 'border-green-200 bg-green-50'">
                             <div class="flex items-center justify-between gap-2 mb-2">
                                 <div class="text-xs font-semibold text-gray-700 flex items-center gap-1.5">
@@ -1190,12 +1198,19 @@
                                     <span x-text="mode === 'out' ? 'Related Files — send together' : 'Related Files — received together'"></span>
                                     <span class="text-gray-400 font-normal" x-show="!manual.relatedLoading" x-text="'(' + manual.related.length + ')'"></span>
                                 </div>
+                                <div class="flex items-center gap-3">
                                 <label x-show="manual.related.filter(f => manualRelatedOk(f)).length > 1" class="text-xs text-gray-600 flex items-center gap-1.5 cursor-pointer">
                                     <input type="checkbox" :checked="manual.relatedPicked.length && manual.relatedPicked.length === manual.related.filter(f => manualRelatedOk(f)).length"
                                            @change="toggleAllManualRelated($event.target.checked)"> Select all
                                 </label>
+                                <button type="button" class="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded border border-indigo-300 text-indigo-700 bg-white hover:bg-indigo-50 disabled:opacity-50"
+                                        :disabled="busy" @click="addRelatedFile('manual')" title="A related file going with it that is not listed: pick it with the file number selector">
+                                    <i data-lucide="plus" class="w-3.5 h-3.5"></i> Add related file
+                                </button>
+                                </div>
                             </div>
                             <div x-show="manual.relatedLoading" class="text-xs text-gray-400">Looking for related files…</div>
+                            <div x-show="!manual.relatedLoading && !manual.related.length" class="text-xs text-gray-400">No related files recorded. Use Add related file if one goes with it.</div>
                             <div class="divide-y divide-gray-100 max-h-56 overflow-y-auto bg-white rounded">
                                 <template x-for="f in manual.related" :key="'mrel-' + f.file_number">
                                     <label class="flex items-start gap-2 px-2 py-1.5 text-sm" :class="manualRelatedOk(f) ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'">
@@ -1384,7 +1399,7 @@
                                             </div>
                                             {{-- Sent together with related files: one movement (user, 2026-11-19). --}}
                                             <div x-show="row.moved_with && row.moved_with.length" class="text-xs mt-0.5 whitespace-normal" style="max-width: 14rem">
-                                                <span class="px-1.5 rounded font-semibold" style="background:#ffedd5;color:#9a3412;" :title="row.movement_group"
+                                                <span class="px-1.5 rounded font-semibold" style="background:#ffedd5;color:#9a3412;" :title="'Log ID ' + row.movement_group"
                                                       x-text="'+ ' + (row.moved_with || []).length + ' related: ' + (row.moved_with || []).join(', ')"></span>
                                             </div>
                                             {{-- Log ID (this movement), wrapped: it is longer than the file number. --}}

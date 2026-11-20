@@ -1039,6 +1039,18 @@ class FileLocationResolver
             }
         }
 
+        // Which monitor searches for this file: an archive-range number goes to the
+        // Archive Monitor, everything else to the SCB Monitor (user, 2026-11-20; see
+        // FileSearchRequest::deskForFile). The action names that monitor.
+        $merged['search_desk'] = (($this->matchRange($fileNumber)['zone'] ?? null) === 'archive') ? 'ARCHIVE' : 'SCB';
+        if ($merged['search_desk'] === 'ARCHIVE' && is_string($merged['next_action'])) {
+            $merged['next_action'] = str_replace(
+                ['SCB Monitor', 'Awaiting SCB feedback'],
+                ['Archive Monitor', 'Awaiting Archive Monitor feedback'],
+                $merged['next_action']
+            );
+        }
+
         return $merged;
     }
 

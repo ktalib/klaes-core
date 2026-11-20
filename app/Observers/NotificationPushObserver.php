@@ -38,10 +38,11 @@ class NotificationPushObserver
 
         app()->terminating(function () use ($push, $userId, $id, $type, $title, $body) {
             try {
-                // The app shows File Request notifications to SCB Monitors only.
+                // The app shows File Request notifications to the monitors (SCB or
+                // Archive) only; each is notified for their own desk alone.
                 if ($type === 'file_search_request') {
                     $user = User::find($userId);
-                    if (!$user || !($user->isSuperAdmin() || ($user->fr_permissions ?? '') === 'SCB')) {
+                    if (!$user || !($user->isSuperAdmin() || $user->isFileSearchMonitor())) {
                         return;
                     }
                 }

@@ -24,7 +24,7 @@
         <div class="sv-group"><i class="fas fa-user"></i><span>Application</span></div>
         {{-- The land file, from the file number selector (never typed); the QR carries its tracking ID (user, 2026-11-18). --}}
         {{-- Name of Applicant comes from the picked file's title (user, 2026-11-19). --}}
-        @include('survey_module.partials._file_picker', ['id' => 'ap', 'name' => 'file_number', 'value' => null, 'label' => 'File Number', 'fill' => ['title' => 'apApplicant']])
+        @include('survey_module.partials._file_picker', ['id' => 'ap', 'name' => 'file_number', 'value' => null, 'label' => 'File Number', 'fill' => ['title' => 'apApplicant', 'plot' => 'apPlotNo']])
         <div class="form-group"><label>Serial No. (Code sur C of B)</label><input type="text" name="serial_no" maxlength="120"></div>
         {{-- Purpose: the four land uses, or Other with the purpose typed (user, 2026-11-17). --}}
         <div class="form-group">
@@ -47,7 +47,7 @@
         <div class="form-group" style="grid-column: span 2;"><label>Address</label><input type="text" name="address" maxlength="300"></div>
 
         <div class="sv-group"><i class="fas fa-map-marker-alt"></i><span>Plot and plan</span></div>
-        <div class="form-group"><label>Plot No.</label><input type="text" name="plot_no" maxlength="120"></div>
+        <div class="form-group"><label>Plot No.</label><input type="text" name="plot_no" id="apPlotNo" maxlength="120" placeholder="From the file, or type it"></div>
         <div class="form-group" style="grid-column: span 2;"><label>Location</label><input type="text" name="location" maxlength="300"></div>
         <div class="form-group"><label>Map Sheet</label><input type="text" name="map_sheet" maxlength="120"></div>
         <div class="form-group">
@@ -200,8 +200,9 @@
         if (window.svFilePicker) {
             window.svFilePicker.reset('ap');
             var apNo = (d.file_number || '').trim();
-            if (apNo !== '' && (d.applicant || '').trim() === '') window.svFilePicker.apply('ap', apNo);
-            else apLockApplicant(apNo !== '');
+            // Blank applicant or plot: fill them from the file; whatever was saved stays (keep).
+            if (apNo !== '' && ((d.applicant || '').trim() === '' || (d.plot_no || '').trim() === '')) window.svFilePicker.apply('ap', apNo, true);
+            apLockApplicant(apNo !== '' && (d.applicant || '').trim() !== '');
         }
         // Same as Surveyed by: ticked unless a different name is already saved.
         var dv = form.querySelector('[name="drawn_by"]').value.trim().toLowerCase(), sv = surveyedName().toLowerCase();

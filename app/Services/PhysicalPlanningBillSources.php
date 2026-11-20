@@ -152,6 +152,36 @@ class PhysicalPlanningBillSources
         return null;
     }
 
+    /**
+     * The Recommended Site Measurement on the ST JSI of a primary (mother) application or a unit
+     * (sub) application; null when no ST JSI has one. ST betterment is charged on it (user, 2026-11-20).
+     */
+    public static function stRecommendedArea(int $applicationId, string $fileType): ?float
+    {
+        $query = DB::connection('sqlsrv')->table('joint_site_inspection_reports')
+            ->select('recommended_site_area', 'recommended_site_length', 'recommended_site_width')
+            // Conversion JSIs share this table; their application_id is not an ST application.
+            ->where(function ($q) {
+                $q->whereNull('source')->orWhere('source', '<>', 'Conversion Applications');
+            })
+            ->orderByDesc('id');
+
+        if ($fileType === 'primary') {
+            $query->where('application_id', $applicationId)->whereNull('sub_application_id');
+        } else {
+            $query->where('sub_application_id', $applicationId);
+        }
+
+        foreach ($query->get() as $report) {
+            $area = self::recommendedArea($report);
+            if ($area !== null) {
+                return $area;
+            }
+        }
+
+        return null;
+    }
+
     public function report(string $key, int $id): ?object
     {
         return $this->reports($key)->where('jsi.id', $id)->first();

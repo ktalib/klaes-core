@@ -212,23 +212,17 @@ class ConversionBettermentService
     }
 
     /**
-     * The land-use fee plus the existing-structure charge (L x B x H x 7.5) of one inspection
-     * report: what Calculate shows and what Generate saves, so the estimate equals the bill.
+     * The land-use fee of one inspection report: what Calculate shows and what Generate saves,
+     * so the estimate equals the bill. The existing-structure charge (L x B x H x 7.5) is no
+     * longer added (user, 2026-11-19): the bill is the land-use fee on the Recommended area only.
      */
     public function calculateForReport(string $category, float $totalArea, ?int $jsiReportId, ?string $reportTable): array
     {
         $calc = $this->calculate($category, $totalArea);
 
-        $existingStructureMeta = $jsiReportId
-            ? $this->resolveExistingStructureCharge($jsiReportId, $reportTable)
-            : $this->existingStructureFromEntries(null);
         $calc['base_total_fee'] = (float) $calc['total_fee'];
-        $calc['existing_structure_rate'] = self::EXISTING_STRUCTURE_RATE;
-        $calc['has_existing_structure'] = $existingStructureMeta['has_existing_structure'];
-        $calc['existing_structure_dimensions'] = $existingStructureMeta['dimensions'];
-        $calc['existing_structure_volume'] = $existingStructureMeta['volume'];
-        $calc['existing_structure_charge'] = $existingStructureMeta['charge'];
-        $calc['total_fee'] = (float) $calc['total_fee'] + $existingStructureMeta['charge'];
+        $calc['has_existing_structure'] = false;
+        $calc['existing_structure_charge'] = 0.0;
 
         return $calc;
     }

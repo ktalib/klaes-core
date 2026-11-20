@@ -1167,7 +1167,9 @@
                             date: bill.receipt_date || bill.created_at,
                             receipt_number: bill.Betterment_receipt || '',
                             type: 'betterment',
-                            unitType: ''
+                            unitType: '',
+                            // Amount can be edited after generating, until a payment is recorded (user, 2026-11-20).
+                            editAmount: !bill.Betterment_receipt && ['paid', 'partial'].indexOf(String(bill.Payment_Status || '').toLowerCase()) === -1
                         });
                     });
                     container.html(html);
@@ -1330,6 +1332,10 @@
                                                             <i data-lucide="printer" class="w-3 h-3 mr-1"></i>
                                                             Print
                                                         </button>
+                                                        ${data.editAmount ? `<button type="button" onclick="editBettermentBillAmount('${data.id}', ${parseFloat(data.total) || 0})" class="flex items-center px-2 py-1 text-xs border border-amber-300 text-amber-700 rounded bg-white hover:bg-amber-50 transition-colors">
+                                                            <i data-lucide="pencil" class="w-3 h-3 mr-1"></i>
+                                                            Edit Amount
+                                                        </button>` : ''}
                                                     </div>
                                                 </div>
                                             `;
@@ -1429,8 +1435,10 @@
         // Generate Betterment Bill Form
         function getBettermentBillForm() {
             // Get application data for the current file
-            var landSize = '1,200'; // Default value
-            var unitsCount = '12'; // Default value
+            // Filled by fetchApplicationDetails: the area is the ST JSI's Recommended Site
+            // Measurement (user, 2026-11-20), never a default.
+            var landSize = '';
+            var unitsCount = '';
             var landUse = 'Residential'; // Default value
 
             // Try to get actual values from the current application
@@ -1484,23 +1492,26 @@
                                                                     <div class="grid grid-cols-2 gap-4">
                                                                         <div class="space-y-2">
                                                                             <label for="betterment-land-size" class="text-xs font-medium block">
-                                                                                Total Land Size (m²)
+                                                                                Recommended Site Measurement (m²) <span class="text-red-500">*</span>
                                                                             </label>
                                                                             <input id="betterment-land-size" name="land_size" type="text" value="${landSize}"
+                                                                                placeholder="Auto-filled from the ST JSI"
                                                                                 class="w-full p-2 border border-gray-300 rounded-md text-sm bg-gray-50" readonly>
+                                                                            <p id="betterment-area-missing" class="text-xs text-red-600 hidden">The Recommended Site Measurement is missing on this ST JSI. Complete the JSI before raising the betterment bill.</p>
                                                                         </div>
                                                                         <div class="space-y-2">
                                                                             <label for="betterment-area-per-unit" class="text-xs font-medium block">
                                                                                 Area per Unit (m²)
                                                                             </label>
-                                                                            <input id="betterment-area-per-unit" name="area_per_unit" type="text" value="100"
+                                                                            <input id="betterment-area-per-unit" name="area_per_unit" type="text" value=""
                                                                                 class="w-full p-2 border border-gray-300 rounded-md text-sm bg-gray-50" readonly>
                                                                         </div>
                                                                     </div>
 
                                                                     <div class="bg-gray-50 p-3 rounded-md">
                                                                         <h4 class="text-xs font-medium">New Calculation Formula</h4>
-                                                                        <p class="text-xs text-gray-500">Total Fee = Number of Units × (Base Fee + (Area per Unit - Threshold) × Rate)</p>
+                                                                        <p class="text-xs text-gray-500">Area per Unit = Recommended Site Measurement ÷ Number of Units</p>
+                                                                        <p class="text-xs text-gray-500">Total Fee = Number of Units × (Base Fee + max(0, (Area per Unit − Threshold) × Rate))</p>
                                                                         <p class="text-xs text-gray-400 mt-1">Rates vary by land use: Industrial/Commercial (₦35,000 base, ₦5/m²), Residential (₦15,000 base, ₦1/m²), etc.</p>
                                                                     </div>
 
@@ -1565,7 +1576,7 @@
             // (PP, 2026-11-19), the Existing area for Master JSI.
             var billAreaBasis = (metrics && metrics.bill_area_basis) || 'existing';
             var billAreaLabel = billAreaBasis === 'recommended'
-                ? 'Recommended Site Measurement Area Covered (m²)'
+                ? 'Recommended Site Measurement (m²)'
                 : 'Existing Site Measurement Area Covered (m²)';
             currentApplication.billAreaLabel = billAreaLabel;
             var resolvedExistingSiteArea = parseFloat(String(
@@ -1622,10 +1633,12 @@
                 }).end().html();
             }
 
-            // Extension (user, 2026-11-19): shown for reference; the bill stays on the existing area.
+            // Extension (user, 2026-11-19): never charged. Hidden "for now" (user, 2026-11-19);
+            // set showExtensionOnBill = true to bring the reference box back.
+            var showExtensionOnBill = false;
             var extensionAreaValue = metrics ? parseFloat(metrics.extension_site_area) : NaN;
             var extensionField = '';
-            if (metrics && metrics.has_extension === true) {
+            if (showExtensionOnBill && metrics && metrics.has_extension === true) {
                 extensionField = `
                                         <div class="space-y-2">
                                             <label for="conv-extension-area" class="text-xs font-medium block">
@@ -1674,15 +1687,18 @@
                                         </div>
                                     </div>
 
-                                    <!-- Category and Area Inputs -->
+                                    <!-- Area and Category Inputs. The existing-structure charge is no longer
+                                         billed (user, 2026-11-19), so the area takes its place. -->
                                     <div class="grid grid-cols-2 gap-4">
                                         <div class="space-y-2">
-                                            <label for="conv-existing-structure-total" class="text-xs font-medium block">
-                                                Existing Structure Total (NGN)
+                                            <label for="conv-area" class="text-xs font-medium block">
+                                                ${billAreaLabel} <span class="text-red-500">*</span>
                                             </label>
-                                            <input id="conv-existing-structure-total" type="text"
-                                                value="₦${Number(resolvedExistingStructureTotal || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}"
-                                                class="w-full p-2 border border-gray-300 rounded-md text-sm bg-gray-50" readonly>
+                                            <input id="conv-area" name="area" type="number" min="0" step="0.01"
+                                                value="${resolvedExistingSiteArea || ''}"
+                                                placeholder="Area is auto-filled from JSI"
+                                                class="w-full p-2 border border-gray-300 rounded-md text-sm bg-gray-50" readonly required>
+                                            ${billAreaMissing ? '<p class="text-xs text-red-600">The Recommended Site Measurement area is missing on this JSI. Complete the JSI before raising the betterment bill.</p>' : ''}
                                         </div>
                                         <div class="space-y-2">
                                             <label for="conv-category" class="text-xs font-medium block">
@@ -1695,28 +1711,15 @@
                                         </div>
                                     </div>
 
-                                    <div class="grid grid-cols-1 gap-4">
-                                        <div class="space-y-2">
-                                            <label for="conv-area" class="text-xs font-medium block">
-                                                ${billAreaLabel} <span class="text-red-500">*</span>
-                                            </label>
-                                            <input id="conv-area" name="area" type="number" min="0" step="0.01"
-                                                value="${resolvedExistingSiteArea || ''}"
-                                                placeholder="Area is auto-filled from JSI"
-                                                class="w-full p-2 border border-gray-300 rounded-md text-sm bg-gray-50" readonly required>
-                                            ${billAreaMissing ? '<p class="text-xs text-red-600">The Recommended Site Measurement area is missing on this JSI. Complete the JSI before raising the betterment bill.</p>' : ''}
-                                        </div>
-                                        ${extensionField}
-                                    </div>
+                                    ${extensionField ? '<div class="grid grid-cols-1 gap-4">' + extensionField + '</div>' : ''}
 
                                     <!-- Rate info panel -->
                                     <div id="conv-rate-info" class="bg-gray-50 p-3 rounded-md hidden">
                                         <h4 class="text-xs font-medium mb-1">Rate Details</h4>
-                                        <p class="text-xs text-gray-600">Existing Structure Total: <strong id="conv-info-existing-structure">₦${Number(resolvedExistingStructureTotal || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></p>
                                         <p class="text-xs text-gray-600">Base Fee: <strong id="conv-info-base-fee">—</strong></p>
                                         <p class="text-xs text-gray-600">Base Area: <strong id="conv-info-base-area">—</strong></p>
                                         <p class="text-xs text-gray-600">Rate per extra m²: <strong id="conv-info-rate">₦5.00</strong></p>
-                                        <p class="text-xs text-gray-400 mt-1">Formula: Total Fee = Base Fee + max(0, (Total Area − Base Area) × Rate) + Existing Structure Total</p>
+                                        <p class="text-xs text-gray-400 mt-1">Formula: Total Fee = Base Fee + max(0, (${billAreaLabel.replace(' (m²)', '')} − Base Area) × Rate)</p>
                                     </div>
 
                                     <!-- Calculation result & action buttons -->
@@ -1935,8 +1938,13 @@
         $(document).on('click', '#calculate-betterment-btn', function () {
             var landUse = $('#betterment-land-use').val() || 'Residential';
             var unitsCount = parseInt($('#betterment-units-count').val()) || 1;
-            var totalLandSize = parseFloat($('#betterment-land-size').val().replace(/,/g, '')) || 1200;
-            var areaPerUnit = parseFloat($('#betterment-area-per-unit').val()) || (totalLandSize / unitsCount);
+            // The ST JSI's Recommended Site Measurement shared across the units (user, 2026-11-20).
+            var totalLandSize = parseFloat(String($('#betterment-land-size').val() || '').replace(/,/g, ''));
+            if (!(totalLandSize > 0)) {
+                Swal.fire({ icon: 'warning', title: 'Recommended Site Measurement missing', text: 'The Recommended Site Measurement is missing on this ST JSI. Complete the JSI before raising the betterment bill.', confirmButtonColor: '#3b82f6' });
+                return;
+            }
+            var areaPerUnit = totalLandSize / unitsCount;
 
             // Show loading
             Swal.fire({
@@ -2060,6 +2068,9 @@
             var billData = {
                 application_id: currentApplication.fileId,
                 betterment_charges: calculationData.bettermentAmount,
+                // The server refuses the bill while the ST JSI has no Recommended Site Measurement.
+                area_basis: 'st_recommended',
+                file_type: currentApplication.fileType,
                 ref_id: `BB-${currentApplication.fileId}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`,
                 Sectional_Title_File_No: currentApplication.fileno,
                 _token: $('meta[name="csrf-token"]').attr('content')
@@ -2720,8 +2731,6 @@
                     $('#conv-rate-info').addClass('hidden');
                     return;
                 }
-                var structureTotal = Number(currentApplication.existingStructureTotal || 0);
-                $('#conv-info-existing-structure').text('₦' + structureTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
                 $('#conv-info-base-fee').text('₦' + parseFloat($opt.data('base-fee')).toLocaleString());
                 $('#conv-info-base-area').text(parseFloat($opt.data('base-area')).toLocaleString() + ' m²');
                 $('#conv-info-rate').text('₦' + parseFloat($opt.data('rate')).toFixed(2));
@@ -2962,12 +2971,64 @@
                                 <i data-lucide="printer" class="w-4 h-4 mr-2"></i>
                                 Print Bill
                             </button>
+                            <button type="button" onclick="editBettermentBillAmount('${bill.ID || bill.id}', ${parseFloat(calc.total_fee) || 0})" class="flex items-center px-4 py-2 border border-amber-400 text-amber-700 bg-white rounded-md hover:bg-amber-50">
+                                <i data-lucide="pencil" class="w-4 h-4 mr-2"></i>
+                                Edit Amount
+                            </button>
                         </div>
                     </div>
                 `;
             }
 
             // Print conversion bill
+            // Edit a generated SLTR / Conversion / Master JSI betterment bill's amount (user, 2026-11-20).
+            // The server refuses once a payment is recorded; the bills are then reloaded.
+            window.editBettermentBillAmount = function (billId, currentAmount) {
+                Swal.fire({
+                    title: 'Edit Bill Amount',
+                    html: '<p class="text-sm text-gray-600 mb-2">Current amount: <strong>₦' + Number(currentAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 }) + '</strong></p>',
+                    input: 'number',
+                    inputValue: currentAmount || '',
+                    inputLabel: 'New amount (₦)',
+                    inputAttributes: { min: '0.01', step: '0.01' },
+                    showCancelButton: true,
+                    confirmButtonText: 'Save Amount',
+                    confirmButtonColor: '#10b981',
+                    inputValidator: function (value) {
+                        if (!(parseFloat(value) > 0)) return 'Enter an amount greater than 0.';
+                    },
+                    showLoaderOnConfirm: true,
+                    preConfirm: function (value) {
+                        return $.ajax({
+                            url: '{{ url("physical-planning/conversion/bills") }}/' + encodeURIComponent(billId) + '/amount',
+                            method: 'POST',
+                            data: { amount: value, _token: $('meta[name="csrf-token"]').attr('content') },
+                            dataType: 'json'
+                        }).catch(function (xhr) {
+                            Swal.showValidationMessage((xhr.responseJSON && xhr.responseJSON.message) || 'Could not update the amount.');
+                        });
+                    },
+                    allowOutsideClick: function () { return !Swal.isLoading(); }
+                }).then(function (result) {
+                    if (!result.isConfirmed || !result.value || !result.value.success) return;
+                    Swal.fire({ icon: 'success', title: 'Amount Updated', text: 'The bill amount is now ₦' + parseFloat(result.value.bill.Betterment_Charges).toLocaleString('en-US', { minimumFractionDigits: 2 }) + '.', timer: 1800, showConfirmButton: false });
+                    // The page's bill list was loaded with the page: put the saved bill into it
+                    // (it may also be a bill generated after the page loaded) before redrawing.
+                    if (typeof allBillsData !== 'undefined' && Array.isArray(allBillsData.betterment)) {
+                        var saved = result.value.bill;
+                        var index = allBillsData.betterment.findIndex(function (b) { return String(b.ID || b.id) === String(saved.ID); });
+                        if (index >= 0) {
+                            allBillsData.betterment[index] = Object.assign({}, allBillsData.betterment[index], saved);
+                        } else {
+                            allBillsData.betterment.push(saved);
+                        }
+                    }
+                    if (typeof loadBillsForFile === 'function' && currentApplication && currentApplication.fileId) {
+                        loadBillsForFile(currentApplication.fileId, currentApplication.fileType, currentApplication.fileno, currentApplication.owner, currentApplication.unitType, currentApplication.existingSiteArea, currentApplication.existingStructureTotal, currentApplication.applicationId);
+                    }
+                });
+            };
+
             function printConversionBill() {
                 var printContents = document.getElementById('conv-receipt-container').innerHTML;
                 var printWindow = window.open('', '_blank', 'width=800,height=600');

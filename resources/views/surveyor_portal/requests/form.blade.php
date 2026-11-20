@@ -12,7 +12,10 @@
         /* Tailwind's preflight shrinks Leaflet's tiles and markers. */
         #brqMap img { max-width: none !important; max-height: none !important; }
         #brqMap .leaflet-control-attribution { font-size: 9px; }
-        .ks-district-select + .select2-container { width: 100% !important; }
+        .ks-district-select + .select2-container, .ks-tp-select + .select2-container { width: 100% !important; }
+        .ks-tp-select + .select2-container .select2-selection--single { height: 42px; border: 1px solid #B8BEC5; border-radius: 8px; }
+        .ks-tp-select + .select2-container .select2-selection__rendered { line-height: 40px; padding-left: 12px; color: var(--ks-ink); font-size: 14px; }
+        .ks-tp-select + .select2-container .select2-selection__arrow { height: 40px; }
         .ks-district-select + .select2-container .select2-selection--single { height: 42px; border: 1px solid #B8BEC5; border-radius: 8px; }
         .ks-district-select + .select2-container .select2-selection__rendered { line-height: 40px; padding-left: 12px; color: var(--ks-ink); font-size: 14px; }
         .ks-district-select + .select2-container .select2-selection__arrow { height: 40px; }
@@ -30,6 +33,11 @@
         .ks-request-type-option svg { margin-bottom:13px; color:var(--ks-blue); }
         .ks-request-type-option strong { font-size:15px; }
         .ks-request-type-option span { margin-top:5px; color:var(--ks-soft); font-size:12px; line-height:1.45; }
+        /* Beacon type in the same pop-up (user, 2026-11-19): Single/Bulk and Private/Public picked at once. */
+        .ks-dialog-step { display:flex; align-items:center; gap:8px; margin-top:18px; font-size:12px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; color:var(--ks-soft); }
+        .ks-dialog-step b { display:inline-flex; width:20px; height:20px; align-items:center; justify-content:center; border-radius:999px; background:var(--ks-blue); color:#fff; font-size:11px; }
+        .ks-request-type-options.ks-beacon-options .ks-request-type-option { min-height:96px; }
+        .ks-dialog-done { display:flex; justify-content:flex-end; margin-top:18px; }
         .ks-balance { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px 24px; margin-bottom:16px; padding:16px 20px; border-left:4px solid var(--ks-green); }
         .ks-balance.blocked { border-left-color:#E0A100; background:#FFFBEB; }
         .ks-balance-figures { display:flex; gap:28px; }
@@ -69,10 +77,7 @@
     <form method="POST" action="{{ route('surveyor-portal.requests.store') }}" class="ks-card p-6 space-y-4" enctype="multipart/form-data">
         @csrf
         @error('request')<div class="ks-flash bad" role="alert">{{ $message }}</div>@enderror
-        <div>
-            <span class="ks-label">Beacon Type</span>
-            <div class="ks-input" style="background:#F1F3F5;">{{ $me->type_label }}</div>
-        </div>
+        {{-- The fixed "Beacon Type" (the account's type) is gone: the type is chosen below the Request Type (2026-11-19). --}}
         <div class="grid sm:grid-cols-2 gap-4">
             <div>
                 <span class="ks-label">Company</span>
@@ -107,7 +112,7 @@
             @php($requestType = old('request_type'))
             <input type="hidden" id="request_type" name="request_type" value="{{ $requestType }}">
             <button type="button" class="ks-request-type-trigger" id="requestTypeOpen" aria-haspopup="dialog" aria-controls="requestTypeDialog" aria-describedby="requestTypeHelp" aria-required="true">
-                <span id="requestTypeValue">{{ $requestType === 'single' ? 'Single request' : ($requestType === 'bulk' ? 'Bulk request' : 'Choose Single or Bulk…') }}</span>
+                <span id="requestTypeValue">{{ $requestType === 'single' ? 'Single request' : ($requestType === 'bulk' ? 'Bulk request' : 'Choose Single or Bulk…') }}{{ $requestType ? ' · ' . (old('layout_type', 'Private') === 'Government' ? 'Public' : 'Private') : '' }}</span>
                 <i data-lucide="chevron-down" class="w-4 h-4" aria-hidden="true"></i>
             </button>
             <dialog class="ks-request-type-dialog" id="requestTypeDialog" aria-labelledby="requestTypeDialogTitle" aria-describedby="requestTypeDialogDescription">
@@ -119,7 +124,8 @@
                         </div>
                         <button type="button" class="ks-btn ks-btn-light" id="requestTypeClose" aria-label="Close request type selection" style="padding:7px;"><i data-lucide="x" class="w-4 h-4"></i></button>
                     </div>
-                    <div class="ks-request-type-options">
+                    <div class="ks-dialog-step"><b>1</b> Request type</div>
+                    <div class="ks-request-type-options" style="margin-top:8px;">
                         <button type="button" class="ks-request-type-option {{ $requestType === 'single' ? 'selected' : '' }}" data-request-type="single" aria-pressed="{{ $requestType === 'single' ? 'true' : 'false' }}">
                             <i data-lucide="map-pin" class="w-5 h-5" aria-hidden="true"></i>
                             <strong>Single</strong>
@@ -131,27 +137,54 @@
                             <span>For multiple sites. Location details are optional.</span>
                         </button>
                     </div>
+                    @php($dlgBeacon = old('layout_type', 'Private'))
+                    <div class="ks-dialog-step"><b>2</b> Beacon type</div>
+                    <div class="ks-request-type-options ks-beacon-options" style="margin-top:8px;">
+                        <button type="button" class="ks-request-type-option {{ $dlgBeacon === 'Private' ? 'selected' : '' }}" data-beacon-type="Private" aria-pressed="{{ $dlgBeacon === 'Private' ? 'true' : 'false' }}">
+                            <i data-lucide="lock" class="w-5 h-5" aria-hidden="true"></i>
+                            <strong>Private</strong>
+                            <span>For a private layout. CON-RES files take Private only.</span>
+                        </button>
+                        <button type="button" class="ks-request-type-option {{ $dlgBeacon === 'Government' ? 'selected' : '' }}" data-beacon-type="Government" aria-pressed="{{ $dlgBeacon === 'Government' ? 'true' : 'false' }}">
+                            <i data-lucide="landmark" class="w-5 h-5" aria-hidden="true"></i>
+                            <strong>Public</strong>
+                            <span>For a government layout.</span>
+                        </button>
+                    </div>
+                    <div class="ks-dialog-done"><button type="button" class="ks-btn ks-btn-primary" id="requestTypeDone">Done</button></div>
                 </div>
             </dialog>
             @error('request_type')<p class="ks-error" role="alert">{{ $message }}</p>@enderror
             <p class="ks-help" id="requestTypeHelp">For a Single request, provide the district and LGA. Location is optional for Bulk requests because the beacons may be used at different sites.</p>
         </div>
+        {{-- Beacon Type (user, 2026-11-19): Private or Public; requests were Private only before. CON-RES files stay Private. --}}
+        <div>
+            <label class="ks-label" for="layout_type">Beacon Type <span class="ks-req">*</span></label>
+            @php($beaconType = old('layout_type', 'Private'))
+            <select class="ks-input" id="layout_type" name="layout_type" required>
+                @foreach (\App\Models\Survey\SurveyBeaconRegister::LAYOUT_TYPES as $btValue => $btLabel)
+                    <option value="{{ $btValue }}" @selected($beaconType === $btValue)>{{ $btLabel }}</option>
+                @endforeach
+            </select>
+            @error('layout_type')<p class="ks-error" role="alert">{{ $message }}</p>@enderror
+            <p class="ks-help">Private for a private layout, Public for a government layout. A CON-RES file takes Private beacons only.</p>
+        </div>
         <div>
             <label class="ks-label" for="quantity">Number of Beacons <span class="ks-req">*</span></label>
-            <input class="ks-input" id="quantity" type="number" name="quantity" min="1" max="{{ \App\Services\Survey\BeaconRequests::MAX_QUANTITY }}" value="{{ old('quantity') }}" required>
+            <input class="ks-input" id="quantity" type="number" name="quantity" min="1" value="{{ old('quantity') }}" required>
         </div>
         </div>
         <div>
-            <label class="ks-label" for="payment_evidence">SURCON Payment Evidence <span class="ks-req">*</span></label>
+            <label class="ks-label" for="payment_evidence">SURCON Payment Evidence <span class="ks-req ks-pay-req">*</span> <span class="ks-pay-opt" style="font-weight:500;color:var(--ks-soft);">(optional for Public)</span></label>
             <p class="ks-help" style="margin-bottom:6px;">Payment for requested beacons is made to the State’s surveyors body (SURCON). Enter the payment amount and date, then upload your payment receipt or transfer confirmation. PDF, JPG or PNG; maximum 5 MB.</p>
             <div class="grid sm:grid-cols-2 gap-4" style="margin-bottom:12px;">
                 <div>
-                    <label class="ks-label" for="amount_paid">Amount Paid (₦) <span class="ks-req">*</span></label>
+                    <label class="ks-label" for="amount_paid">Amount Paid (₦) <span class="ks-req ks-pay-req">*</span> <span class="ks-pay-opt" style="font-weight:500;color:var(--ks-soft);">(optional for Public)</span></label>
                     <input class="ks-input" id="amount_paid" type="number" name="amount_paid" min="0.01" max="9999999999999.99" step="0.01" value="{{ old('amount_paid') }}" required>
                     @error('amount_paid')<p class="ks-error">{{ $message }}</p>@enderror
                 </div>
                 <div>
-                    <label class="ks-label" for="payment_date">Date Paid <span class="ks-req">*</span></label>
+                    <label class="ks-label" for="payment_date">Date Paid <span class="ks-req ks-pay-req">*</span> <span class="ks-pay-opt" style="font-weight:500;color:var(--ks-soft);">(optional for Public)</span></label>
                     <input class="ks-input" id="payment_date" type="date" name="payment_date" max="{{ now()->toDateString() }}" value="{{ old('payment_date') }}" required>
                     @error('payment_date')<p class="ks-error">{{ $message }}</p>@enderror
                 </div>
@@ -159,10 +192,26 @@
             <input class="ks-input" id="payment_evidence" type="file" name="payment_evidence" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required>
             @error('payment_evidence')<p class="ks-error">{{ $message }}</p>@enderror
         </div>
-        <div class="grid sm:grid-cols-3 gap-4">
+        <div class="grid sm:grid-cols-4 gap-4">
             <div>
                 <label class="ks-label" for="plot_no">Plot No.</label>
                 <input class="ks-input" id="plot_no" name="plot_no" value="{{ old('plot_no') }}" maxlength="100">
+            </div>
+            {{-- TP No. (user, 2026-11-19), or Other + specify. The list follows the Beacon Type (user, 2026-11-20):
+                 Public loads the Public Layout Plans, Private every Private Layout. --}}
+            @php($tpLists = ['Government' => \App\Services\Survey\LayoutPlanNumbers::public()->pluck('no')->all(), 'Private' => \App\Services\Survey\LayoutPlanNumbers::private()->pluck('no')->all()])
+            @php($tpChoices = $tpLists[old('layout_type', 'Private')] ?? $tpLists['Private'])
+            <div>
+                <label class="ks-label" for="tp_no">TP No.</label>
+                <select class="ks-input ks-tp-select" id="tp_no" name="tp_no" data-lists='@json($tpLists)'>
+                    <option value="">Search or select TP No.…</option>
+                    @foreach ($tpChoices as $tp)<option value="{{ $tp }}" @selected(old('tp_no') === $tp)>{{ $tp }}</option>@endforeach
+                    <option value="Other" @selected(old('tp_no') === 'Other')>Other (specify)</option>
+                </select>
+                <input class="ks-input" id="tp_no_other" name="tp_no_other" value="{{ old('tp_no_other') }}" maxlength="100" placeholder="Specify TP No. *"
+                       style="margin-top:6px;{{ old('tp_no') === 'Other' ? '' : 'display:none;' }}" @if (old('tp_no') === 'Other') required @endif>
+                @error('tp_no')<p class="ks-error">{{ $message }}</p>@enderror
+                @error('tp_no_other')<p class="ks-error">{{ $message }}</p>@enderror
             </div>
             <div>
                 <label class="ks-label" for="district">District <span class="ks-req" data-single-required>*</span></label>
@@ -220,6 +269,39 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+<script>
+// TP No.: searchable list; Other opens the required specify box (development standard 6).
+(function () {
+    var sel = document.getElementById('tp_no'), other = document.getElementById('tp_no_other');
+    if (!sel || !other) return;
+    function sync() { var on = sel.value === 'Other'; other.style.display = on ? '' : 'none'; other.required = on; if (!on) other.value = ''; }
+    if (window.jQuery && jQuery.fn.select2) {
+        jQuery(sel).select2({ width: '100%', placeholder: 'Search or select TP No.…', allowClear: true }).on('change', sync);
+    } else {
+        sel.addEventListener('change', sync);
+    }
+
+    // The list follows the Beacon Type (user, 2026-11-20): Public layouts or Private layouts.
+    // A TP No. from the other list is cleared; Other and its typed value stay.
+    var lists = {};
+    try { lists = JSON.parse(sel.dataset.lists || '{}'); } catch (e) {}
+    var shownType = (document.getElementById('layout_type') || {}).value || 'Private';
+    window.ksTpForType = function () {
+        var type = (document.getElementById('layout_type') || {}).value || 'Private';
+        if (type === shownType) return;
+        shownType = type;
+        var keep = sel.value, nos = lists[type] || [];
+        while (sel.options.length) sel.remove(0);
+        sel.add(new Option('Search or select TP No.…', ''));
+        nos.forEach(function (no) { sel.add(new Option(no, no)); });
+        sel.add(new Option('Other (specify)', 'Other'));
+        sel.value = (keep === 'Other' || nos.indexOf(keep) !== -1) ? keep : '';
+        if (window.jQuery) jQuery(sel).trigger('change'); else sync();
+    };
+    var beacon = document.getElementById('layout_type');
+    if (beacon) beacon.addEventListener('change', window.ksTpForType);
+})();
+</script>
 <script>
 // Job No: fill plot, district and LGA from the job; clear what the previous job filled (rule 5).
 (function () {
@@ -290,20 +372,64 @@
         requestTypeDialog.addEventListener('click', function (event) {
             if (event.target === requestTypeDialog) requestTypeDialog.close();
         });
+        var beaconSelect = document.getElementById('layout_type');
+        // Payment details: required for Private, optional (no checks) for Public (user, 2026-11-19).
+        function syncPayment() {
+            var pub = beaconSelect && beaconSelect.value === 'Government';
+            ['amount_paid', 'payment_date', 'payment_evidence'].forEach(function (id) {
+                var el = document.getElementById(id);
+                if (!el) return;
+                el.required = !pub;
+                if (id === 'amount_paid') { if (pub) { el.removeAttribute('min'); el.removeAttribute('max'); el.removeAttribute('step'); } else { el.min = '0.01'; el.max = '9999999999999.99'; el.step = '0.01'; } }
+                if (id === 'payment_date') { if (pub) el.removeAttribute('max'); else el.max = @json(now()->toDateString()); }
+            });
+            document.querySelectorAll('.ks-pay-req').forEach(function (s) { s.style.display = pub ? 'none' : ''; });
+        }
+        if (beaconSelect) { beaconSelect.addEventListener('change', syncPayment); syncPayment(); }
+        // The button reads both choices: "Single request · Private".
+        function showChoice() {
+            var rt = requestType.value, bt = beaconSelect ? beaconSelect.value : 'Private';
+            requestTypeValue.textContent = rt
+                ? (rt === 'single' ? 'Single request' : 'Bulk request') + ' · ' + (bt === 'Government' ? 'Public' : 'Private')
+                : 'Choose Single or Bulk…';
+        }
+        function mark(attr, option) {
+            requestTypeDialog.querySelectorAll('[' + attr + ']').forEach(function (choice) {
+                var selected = choice === option;
+                choice.classList.toggle('selected', selected);
+                choice.setAttribute('aria-pressed', selected ? 'true' : 'false');
+            });
+        }
         requestTypeDialog.querySelectorAll('[data-request-type]').forEach(function (option) {
             option.addEventListener('click', function () {
-                var value = option.dataset.requestType;
-                requestType.value = value;
-                requestTypeValue.textContent = value === 'single' ? 'Single request' : 'Bulk request';
-                requestTypeDialog.querySelectorAll('[data-request-type]').forEach(function (choice) {
-                    var selected = choice === option;
-                    choice.classList.toggle('selected', selected);
-                    choice.setAttribute('aria-pressed', selected ? 'true' : 'false');
-                });
+                requestType.value = option.dataset.requestType;
+                mark('data-request-type', option);
                 syncRequestLocation();
-                requestTypeDialog.close();
-                requestTypeOpen.focus();
+                showChoice();
             });
+        });
+        requestTypeDialog.querySelectorAll('[data-beacon-type]').forEach(function (option) {
+            option.addEventListener('click', function () {
+                if (beaconSelect) beaconSelect.value = option.dataset.beaconType;
+                mark('data-beacon-type', option);
+                showChoice();
+                syncPayment();
+                if (window.ksTpForType) window.ksTpForType();
+            });
+        });
+        // The form's Beacon Type dropdown and the pop-up stay in step.
+        if (beaconSelect) beaconSelect.addEventListener('change', function () {
+            mark('data-beacon-type', requestTypeDialog.querySelector('[data-beacon-type="' + beaconSelect.value + '"]'));
+            showChoice();
+        });
+        document.getElementById('requestTypeDone').addEventListener('click', function () {
+            if (!requestType.value) {
+                var first = requestTypeDialog.querySelector('[data-request-type]');
+                if (first) first.focus();
+                return;
+            }
+            requestTypeDialog.close();
+            requestTypeOpen.focus();
         });
         @if ($errors->has('request_type'))
             requestTypeDialog.showModal();

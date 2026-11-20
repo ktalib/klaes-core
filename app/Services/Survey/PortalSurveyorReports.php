@@ -311,6 +311,22 @@ class PortalSurveyorReports
             ->each(fn ($b) => $b->setRelation('draftReport', $pickedOn[$this->key($b->beacon_no)] ?? null));
     }
 
+    /**
+     * The Beacon Register's rows (user, 2026-11-19): every issued beacon, Pending until it is used; a used one carries
+     * the report it is on, so its row fills in (X, Y, Z, plot, district, LGA) in the same place.
+     */
+    public function registerBeacons(SurveyorPortalAccount $a): Collection
+    {
+        $reports = CR::where('surveyor_portal_account_id', $a->id)->get()->keyBy('id');
+        $onReport = Coord::whereIn('survey_change_report_id', $reports->keys())->get(['beacon_id', 'survey_change_report_id'])
+            ->keyBy(fn ($c) => $this->key($c->beacon_id));
+
+        return $this->issuedBeacons($a)->each(function ($b) use ($onReport, $reports) {
+            $c = $b->used ? $onReport->get($this->key($b->beacon_no)) : null;
+            $b->setRelation('portalReport', $c ? $reports->get($c->survey_change_report_id) : null);
+        });
+    }
+
     /** Used beacons for the Beacon Register: beacon, its request, and the report it is on. */
     public function usedBeacons(SurveyorPortalAccount $a): Collection
     {

@@ -12,7 +12,7 @@
   $isList = $unit || $listScope;
   $PageTitle = match (true) {
       $listScope === 'signing' => 'Signing and Upload (Survey Plan)',
-      $listScope === 'portal' => 'Uploaded Survey (KN-MLPP-SG Portal)',
+      $listScope === 'portal' => 'Uploaded Survey Plan (KN-MLPP-SG Portal)',
       (bool) $unit => 'Uploaded Survey Plan',
       default => 'Survey Plan Management',
   };
@@ -162,7 +162,7 @@
                                      class="fixed z-50 w-56 rounded-lg border border-gray-200 bg-white shadow-lg py-1">
                                     {{-- One way in (Kunle, 2026-11-18): Open Stages; the map, the plan file, the plotted data and the
                                          traverse all open from the stages page. Application Plan stays here. --}}
-                                    <a href="{{ route('survey-module.survey-plans.show', $row) }}" class="{{ $svItem }}" @click="open = false">
+                                    <a href="{{ route('survey-module.survey-plans.show', array_filter(['plan' => $row->id, 'from' => in_array($scope, ['gkn', 'ev', 'portal', 'signing'], true) ? $scope : null])) }}" class="{{ $svItem }}" @click="open = false">
                                         <i data-lucide="layers" class="w-4 h-4 text-gray-500"></i> Open Stages
                                     </a>
                                     @if (\App\Models\Survey\SurveyApplicationPlan::installed())

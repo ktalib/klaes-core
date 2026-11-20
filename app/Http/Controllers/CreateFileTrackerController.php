@@ -3133,6 +3133,8 @@ HTML;
             'can_send_fr'      => (bool) ($result['can_send_fr'] ?? false),
             'can_log'          => (bool) ($result['can_log'] ?? false),
             'is_blind'         => (bool) ($result['is_blind'] ?? false),
+            // Which monitor a request for this file goes to: 'ARCHIVE' | 'SCB'.
+            'search_desk'      => $result['search_desk'] ?? 'SCB',
             // Flag set when this file number exists in the missing_files table.
             // When true, the "Send Blind Request to SCB Monitor" button changes to
             // "Send Blind Request to the Original Registry" and saves without SCB.
@@ -3324,7 +3326,8 @@ HTML;
                 return response()->json([
                     'success'   => false,
                     'duplicate' => true,
-                    'message'   => 'This file has already been requested and sent to SCB.',
+                    'message'   => 'This file has already been requested and sent to '
+                        . ($existing->deskOrDefault() === FileSearchRequest::DESK_ARCHIVE ? 'the Archive Monitor.' : 'SCB.'),
                     'existing'  => $this->frDuplicatePayload($existing),
                 ], 200);
             }
@@ -3363,6 +3366,7 @@ HTML;
                     'front_desk_acted_at' => now(),
                     'front_desk_acted_by' => $user->id ?? null,
                     'resolved_status'   => FileLocationResolver::STATUS_REFER,
+                    'search_desk'       => FileSearchRequest::deskForFile($request->file_number),
                     'current_location'  => $request->current_location,
                     'receiving_officer' => $receivingOfficer,
                     'requester_office'  => $request->input('requester_office'),
@@ -3399,6 +3403,8 @@ HTML;
                 'requester_user_id' => $user->id ?? null,
                 'status'            => FileSearchRequest::STATUS_PENDING,
                 'resolved_status'   => $request->input('resolved_status', FileLocationResolver::STATUS_IN_POOL),
+                // Archive-range files go to the Archive Monitor, the rest to SCB.
+                'search_desk'       => FileSearchRequest::deskForFile($request->file_number),
                 'current_location'  => $request->current_location,
                 'receiving_officer' => $receivingOfficer,
                 'requester_office'  => $request->input('requester_office'),
@@ -3432,8 +3438,10 @@ HTML;
 
             return response()->json([
                 'success' => true,
-                'data'    => ['request_no' => $fr->request_no, 'id' => $fr->id],
-                'message' => 'File Request sent to SCB Monitors.',
+                'data'    => ['request_no' => $fr->request_no, 'id' => $fr->id, 'search_desk' => $fr->search_desk],
+                'message' => $fr->search_desk === FileSearchRequest::DESK_ARCHIVE
+                    ? 'File Request sent to the Archive Monitor.'
+                    : 'File Request sent to SCB Monitors.',
             ], 201);
         } catch (Exception $e) {
             Log::error('sendFileRequest failed', ['error' => $e->getMessage()]);
@@ -3485,6 +3493,7 @@ HTML;
             'created_by'           => $createdBy ?: '—',
             'status'               => $fr->status,
             'requested_at'         => optional($fr->created_at)->format('Y-m-d g:i A'),
+            'search_desk'          => $fr->deskOrDefault(),
         ];
     }
 
@@ -3525,17 +3534,14 @@ HTML;
     }
 
     /**
-     * Notify every SCB Monitor (in-app + email) about a new File Request.
+     * Notify the monitors of the request's desk (in-app; email is off): the Archive
+     * Monitor for an archive-range file, the SCB Monitor for everything else.
      */
     protected function notifyScbMonitors(FileSearchRequest $fr, string $requesterName): void
     {
-        // SCB Monitors are users flagged with fr_permissions = 'SCB'
+        // Monitors are users flagged with fr_permissions = 'SCB' / 'ARCHIVE'
         // (set via the Digital File Request Permissions section on the user form).
-        $monitors = User::where('fr_permissions', 'SCB')
-            ->where(function ($q) {
-                $q->whereNull('is_active')->orWhere('is_active', 1);
-            })
-            ->get();
+        $monitors = FileSearchRequest::monitorsFor($fr->deskOrDefault())->get();
 
         foreach ($monitors as $monitor) {
             try {

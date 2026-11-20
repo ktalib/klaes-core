@@ -161,12 +161,21 @@ class SurveyorPortalNotifier
         });
     }
 
-    public function requestIssued(SurveyBeaconRequest $q): void
+    public function requestIssued(SurveyBeaconRequest $q, ?string $slipEmail = null): void
     {
-        $this->afterCommit(function () use ($q) {
+        $this->afterCommit(function () use ($q, $slipEmail) {
             if ($q->account) {
                 $this->toAccount($q->account, "Beacons ready: {$q->request_no}", "{$q->issued_numbers}. Open the request to accept them and print your slip.",
                     route('surveyor-portal.requests.show', $q), SmsSetting::KEY_SURVEY_BEACON_READY, ['Ref' => $q->request_no], 'brq-ready:' . $q->id);
+                // The Beacon Issue Slip by email (user, 2026-11-19). A failed send is logged; the issue stands.
+                $email = trim((string) $q->account->email) ?: trim((string) $slipEmail);
+                if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                    try {
+                        \Illuminate\Support\Facades\Mail::to($email)->send(new \App\Mail\BeaconIssueSlip($q, route('surveyor-portal.requests.slip', $q)));
+                    } catch (\Throwable $e) {
+                        \Illuminate\Support\Facades\Log::warning('Beacon issue slip email failed', ['request' => $q->request_no, 'email' => $email, 'error' => $e->getMessage()]);
+                    }
+                }
             } elseif ($q->created_by) {
                 $this->bell->create((int) $q->created_by, 'survey_beacon_request', "Beacons issued: {$q->request_no}", (string) $q->issued_numbers,
                     ['open_path' => $this->jobPath($q)], ['module' => 'cadastral']);

@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Schema;
 /**
  * Survey job numbers and Instruction-to-Surveyor numbers.
  *
- * Job numbers are SUV-JOB-<year>-<serial> (CR 11112026-2; SRV-JOB- before): one series shared
+ * Job numbers are SURV-JOB-<year>-<serial> (CR 11112026-2; SRV-JOB- before): one series shared
  * by Cadastral survey jobs and Survey's public Computation Files (both are the
  * "Job No" a surveyor quotes on a beacon request), so the next serial is the
  * highest across both tables.
@@ -24,7 +24,7 @@ class SurveyJobNumberGenerator
 {
     private const CONN = 'sqlsrv';
 
-    /** Next survey job number, e.g. "SUV-JOB-2026-001". */
+    /** Next survey job number, e.g. "SURV-JOB-2026-001". */
     public function nextJobNumber(): string
     {
         // Configurable Entries → Cadastral, falling back to the config file.
@@ -73,7 +73,7 @@ class SurveyJobNumberGenerator
     {
         $year = date('Y');
 
-        // The stem is everything before the serial, so "SUV-JOB-2026-" — matching
+        // The stem is everything before the serial, so "SURV-JOB-2026-" — matching
         // on it keeps last year's numbers out of this year's pool.
         $stem = str_replace(['{year}', '{serial}'], [$year, ''], $format);
 

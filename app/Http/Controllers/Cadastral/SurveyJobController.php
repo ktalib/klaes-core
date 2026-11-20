@@ -280,7 +280,7 @@ class SurveyJobController extends Controller
     public function requestBeacons(Request $r, CadastralSurveyJob $surveyJob)
     {
         $data = $r->validate([
-            'quantity' => 'required|integer|min:1|max:' . BeaconRequests::MAX_QUANTITY,
+            'quantity' => 'required|integer|min:1',   // no upper limit (user, 2026-11-19)
             'remarks'  => 'nullable|string|max:2000',
         ], ['quantity.required' => 'Enter the number of beacons.']);
 

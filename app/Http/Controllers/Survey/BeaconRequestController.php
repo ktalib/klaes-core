@@ -74,6 +74,17 @@ class BeaconRequestController extends Controller
         ]);
     }
 
+    /** The ranges an issue would give, for the Issue pop-up (user, 2026-11-19). Nothing is taken. */
+    public function issuePreview(Request $r, SurveyBeaconRequest $request)
+    {
+        $this->authorizeSg();
+        try {
+            return response()->json($this->requests->preview($request, $r->only(['letters', 'start', 'company_choice', 'company_other'])));
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json(['ranges' => [], 'total' => 0, 'short' => 0, 'message' => collect($e->errors())->flatten()->first()]);
+        }
+    }
+
     public function issue(Request $r, SurveyBeaconRequest $request)
     {
         $this->authorizeSg();
@@ -83,7 +94,9 @@ class BeaconRequestController extends Controller
             'start'          => 'nullable|integer|min:1|max:9999',
             'company_choice' => 'nullable|string|max:30',
             'company_other'  => 'nullable|string|max:255',
-        ], ['issue_date.required' => 'Enter the issue date.']);
+            // Asked for only when the surveyor's account has no email (user, 2026-11-20); optional.
+            'slip_email'     => 'nullable|email|max:150',
+        ], ['issue_date.required' => 'Enter the issue date.', 'slip_email.email' => 'Enter a valid email address, or leave it blank.']);
 
         $done = $this->requests->issue($request, $data);
 
@@ -437,11 +450,21 @@ class BeaconRequestController extends Controller
         $term = trim((string) $r->query('q', ''));
         $status = (string) $r->query('status', '');
 
-        return SurveyBeaconRequest::query()->with('lines:id,survey_beacon_request_id')
+        return SurveyBeaconRequest::query()->with(['lines:id,survey_beacon_request_id', 'account:id,name,email'])
             ->when($term !== '', fn ($q) => $q->where(fn ($w) => $w->where('request_no', 'like', "%$term%")->orWhere('company_name', 'like', "%$term%")
                 ->orWhere('surveyor_name', 'like', "%$term%")->orWhere('job_name', 'like', "%$term%")->orWhere('job_no', 'like', "%$term%")->orWhere('issued_numbers', 'like', "%$term%")))
             ->when($tab === 'requests' && $status !== '', fn ($q) => $q->where('status', $status))
-            ->orderByRaw("CASE WHEN status = 'Submitted' THEN 0 ELSE 1 END")->orderByDesc('id');
+            // Not issued / Issued tabs (user, 2026-11-19), each newest first.
+            ->when($tab === 'requests', fn ($q) => self::requestState($r) === 'issued'
+                ? $q->where('status', '<>', SurveyBeaconRequest::SUBMITTED)
+                : $q->where('status', SurveyBeaconRequest::SUBMITTED))
+            ->orderByDesc('id');
+    }
+
+    /** Which requests tab is open: 'waiting' (not issued, the default) or 'issued' (issued, accepted or rejected). */
+    public static function requestState(Request $r): string
+    {
+        return $r->query('state') === 'issued' ? 'issued' : 'waiting';
     }
 
     /** The Registrations tab's filters and order, shared with Export Records. */
@@ -520,10 +543,10 @@ class BeaconRequestController extends Controller
 
         return $this->exportRecords($r, fn () => $this->requestsQuery($r), [
             'request_no' => 'Request No.', 'date' => 'Date', 'from' => 'From', 'type' => 'Type', 'company' => 'Company', 'surveyor' => "Surveyor's Name", 'job_no' => 'Job No.', 'job' => 'Job', 'beacons' => 'Beacons',
-            'plot_no' => 'Plot No.', 'district' => 'District', 'lga' => 'LGA', 'location' => 'Location', 'latitude' => 'Latitude', 'longitude' => 'Longitude', 'status' => 'Status', 'issued' => 'Issued Numbers',
+            'plot_no' => 'Plot No.', 'tp_no' => 'TP No.', 'district' => 'District', 'lga' => 'LGA', 'location' => 'Location', 'latitude' => 'Latitude', 'longitude' => 'Longitude', 'status' => 'Status', 'issued' => 'Issued Numbers',
         ], fn ($q) => [
             'request_no' => $q->request_no, 'date' => $this->exportDate($q->created_at, 'd/m/Y'), 'from' => $q->source_label, 'type' => $q->type_label, 'company' => $q->company_name,
-            'surveyor' => $q->surveyor_name, 'job_no' => $q->job_no, 'job' => $q->job_name, 'beacons' => $q->quantity, 'plot_no' => $q->plot_no, 'district' => $q->district,
+            'surveyor' => $q->surveyor_name, 'job_no' => $q->job_no, 'job' => $q->job_name, 'beacons' => $q->quantity, 'plot_no' => $q->plot_no, 'tp_no' => $q->tp_no, 'district' => $q->district,
             'lga' => $q->lga ? mb_strtoupper($q->lga) : null, 'location' => $q->location, 'latitude' => $q->latitude, 'longitude' => $q->longitude, 'status' => $q->status, 'issued' => $q->issued_numbers,
         ]);
     }

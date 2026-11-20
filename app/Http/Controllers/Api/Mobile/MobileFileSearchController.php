@@ -257,6 +257,8 @@ class MobileFileSearchController extends Controller
                 'can_send_fr'      => (bool) ($result['can_send_fr'] ?? false),
                 'can_log'          => (bool) ($result['can_log'] ?? false),
                 'is_blind'         => (bool) ($result['is_blind'] ?? false),
+                // Which monitor a request for this file goes to: 'ARCHIVE' | 'SCB'.
+                'search_desk'      => $result['search_desk'] ?? 'SCB',
                 // Flag set when this file number exists in the missing_files table.
                 // When true, the "Send Blind Request to SCB Monitor" button changes to
                 // "Send Blind Request to the Original Registry" and saves without SCB.
@@ -397,13 +399,14 @@ class MobileFileSearchController extends Controller
     public function index(Request $request): JsonResponse
     {
         if (!$this->isScbMonitor($request)) {
-            return response()->json(['success' => false, 'message' => 'Not authorized — SCB Monitors only.'], 403);
+            return response()->json(['success' => false, 'message' => 'Not authorized — File Request monitors only.'], 403);
         }
 
         $userId  = $request->user()->id;
         $isAdmin = $this->isAdmin($request);
 
         $base = FileSearchRequest::open()
+            ->where(fn ($q) => $this->deskScope($q, $request))
             ->when(! $isAdmin, function ($q) use ($userId) {
                 $q->where(function ($q2) use ($userId) {
                     $q2->whereNull('assigned_monitor_id')
@@ -423,7 +426,7 @@ class MobileFileSearchController extends Controller
             ->orderByDesc('priority')
             ->orderByDesc('id')
             ->limit(100)
-            ->get(['id', 'request_no', 'file_number', 'file_title', 'current_location', 'status', 'resolved_status', 'source', 'requester_user_id', 'receiving_officer', 'requester_office', 'requester_department', 'is_ofs', 'ofs_rank', 'priority', 'created_at', 'request_purpose_name', 'expected_return_date']);
+            ->get(['id', 'request_no', 'file_number', 'file_title', 'current_location', 'status', 'resolved_status', 'source', 'requester_user_id', 'receiving_officer', 'requester_office', 'requester_department', 'is_ofs', 'ofs_rank', 'priority', 'created_at', 'request_purpose_name', 'expected_return_date', 'search_desk']);
 
         // KANGIS file each land file is kept inside, so the monitor searches the
         // right folder. One batch lookup for the whole inbox.
@@ -459,7 +462,7 @@ class MobileFileSearchController extends Controller
             'success' => true,
             'data'    => $data,
             'total'   => $total,
-            'today'   => $this->todaySummary($userId, $isAdmin),
+            'today'   => $this->todaySummary($userId, $isAdmin, $request),
         ]);
     }
 
@@ -470,12 +473,13 @@ class MobileFileSearchController extends Controller
      * morning counts; Awaiting is what was *raised today* with no response yet.
      * The three always sum to the header total.
      */
-    private function todaySummary(int $userId, bool $isAdmin): array
+    private function todaySummary(int $userId, bool $isAdmin, Request $request): array
     {
         $today = now()->toDateString();
 
-        // Same visibility rule as the inbox: assigned to this monitor or broadcast.
-        $scope = function ($q) use ($userId, $isAdmin) {
+        // Same visibility rule as the inbox: this monitor's desk, assigned to them or broadcast.
+        $scope = function ($q) use ($userId, $isAdmin, $request) {
+            $this->deskScope($q, $request);
             if ($isAdmin) return;
             $q->where(function ($q2) use ($userId) {
                 $q2->whereNull('assigned_monitor_id')
@@ -515,7 +519,7 @@ class MobileFileSearchController extends Controller
     public function log(Request $request): JsonResponse
     {
         if (!$this->isScbMonitor($request)) {
-            return response()->json(['success' => false, 'message' => 'Not authorized — SCB Monitors only.'], 403);
+            return response()->json(['success' => false, 'message' => 'Not authorized — File Request monitors only.'], 403);
         }
 
         $userId  = $request->user()->id;
@@ -525,6 +529,7 @@ class MobileFileSearchController extends Controller
                 'requester:id,first_name,last_name',
                 'responder:id,first_name,last_name',
             ])
+            ->where(fn ($q) => $this->deskScope($q, $request))
             ->when(! $isAdmin, function ($q) use ($userId) {
                 $q->where(function ($q2) use ($userId) {
                     $q2->whereNull('assigned_monitor_id')
@@ -626,7 +631,7 @@ class MobileFileSearchController extends Controller
         $requests = FileSearchRequest::where('requester_user_id', $userId)
             ->orderByDesc('id')
             ->limit(100)
-            ->get(['id', 'request_no', 'file_number', 'file_title', 'current_location', 'status', 'resolved_status', 'source', 'is_ofs', 'ofs_rank', 'feedback_note', 'responded_at', 'created_at']);
+            ->get(['id', 'request_no', 'file_number', 'file_title', 'current_location', 'status', 'resolved_status', 'source', 'is_ofs', 'ofs_rank', 'feedback_note', 'responded_at', 'created_at', 'search_desk']);
 
         // Latest file_tracker per requested file, to surface a logged-out outcome.
         $fileNumbers = $requests->pluck('file_number')->filter()->unique()->values();
@@ -700,8 +705,12 @@ class MobileFileSearchController extends Controller
      */
     protected function requestTypeMeta(FileSearchRequest $fr): array
     {
+        // Which monitor it went to — Archive or Registry (SCB) — coloured on the cards.
+        $desk = $fr->deskOrDefault();
+        $deskMeta = ['search_desk' => $desk, 'desk_label' => FileSearchRequest::deskLabel($desk)];
+
         if ($fr->source === FileSearchRequest::SOURCE_DFR) {
-            return ['request_type' => 'DFR', 'is_blind' => false, 'is_dfr' => true];
+            return ['request_type' => 'DFR', 'is_blind' => false, 'is_dfr' => true] + $deskMeta;
         }
 
         $isBlind = in_array($fr->resolved_status, [
@@ -715,13 +724,29 @@ class MobileFileSearchController extends Controller
             'request_type' => $isBlind ? 'Blind Request' : 'Open Request',
             'is_blind'     => $isBlind,
             'is_dfr'       => false,
-        ];
+        ] + $deskMeta;
     }
 
-    /** A user is an SCB Monitor when users.fr_permissions = 'SCB' (Super Admins included). */
+    /**
+     * A File Request monitor: users.fr_permissions = 'SCB' or 'ARCHIVE' (Super Admins
+     * included). The name is kept from when SCB was the only desk.
+     */
     protected function isScbMonitor(Request $request): bool
     {
-        return $this->isAdmin($request) || ($request->user()->fr_permissions ?? '') === 'SCB';
+        return $this->isAdmin($request) || (bool) $request->user()->isFileSearchMonitor();
+    }
+
+    /**
+     * Limit a request query to the user's own desk: the SCB Monitor never sees Archive
+     * requests and the Archive Monitor never sees SCB ones. Super Admins see both.
+     */
+    protected function deskScope($query, Request $request)
+    {
+        if ($this->isAdmin($request)) {
+            return $query;
+        }
+
+        return $query->forDesk($request->user()->fileSearchDesk() ?? FileSearchRequest::DESK_SCB);
     }
 
     /** Super Admins see every File Search Request, not just those assigned/broadcast to them. */
@@ -738,7 +763,7 @@ class MobileFileSearchController extends Controller
     public function respond(Request $request, int $id, FileLocationResolver $resolver): JsonResponse
     {
         if (!$this->isScbMonitor($request)) {
-            return response()->json(['success' => false, 'message' => 'Not authorized — SCB Monitors only.'], 403);
+            return response()->json(['success' => false, 'message' => 'Not authorized — File Request monitors only.'], 403);
         }
 
         $validated = $request->validate([
@@ -751,7 +776,7 @@ class MobileFileSearchController extends Controller
             'not_found_type' => 'required_if:result,not_found|nullable|in:missing,pending',
         ]);
 
-        $fr = FileSearchRequest::find($id);
+        $fr = $this->deskScope(FileSearchRequest::query(), $request)->find($id);
         if (!$fr) {
             return response()->json(['success' => false, 'message' => 'File Request not found.'], 404);
         }
@@ -861,7 +886,8 @@ class MobileFileSearchController extends Controller
                 $fr->requester_user_id,
                 'file_search_request',
                 "File Request {$fr->request_no}: " . ($found ? 'Found' : 'Not Found' . ($notFoundType ? " ({$notFoundType})" : '')),
-                "File {$fr->file_number} was marked " . ($found ? 'FOUND' : 'NOT FOUND' . ($notFoundType ? " — {$notFoundType}" : '')) . ' by the SCB Monitor.'
+                "File {$fr->file_number} was marked " . ($found ? 'FOUND' : 'NOT FOUND' . ($notFoundType ? " — {$notFoundType}" : '')) . ' by the '
+                    . ($fr->deskOrDefault() === FileSearchRequest::DESK_ARCHIVE ? 'Archive' : 'SCB') . ' Monitor.'
                     . (!empty($validated['note']) ? " Note: {$validated['note']}" : ''),
                 ['request_id' => $fr->id, 'request_no' => $fr->request_no, 'file_number' => $fr->file_number],
                 ['module' => 'file_search_request']

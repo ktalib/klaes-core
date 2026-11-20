@@ -33,12 +33,12 @@ return [
     /*
     | Survey job numbers.
     |
-    | SUV-JOB-<year>-<serial>, e.g. SUV-JOB-2026-001 (CR 11112026-2; was SRV-JOB-, 4 digits), one series shared with
+    | SURV-JOB-<year>-<serial>, e.g. SURV-JOB-2026-001 (CR 11112026-2; was SRV-JOB-, then SUV-JOB- until 2026-11-19), one series shared with
     | Survey's public Computation Files. Editable in Configurable Entries ->
     | Cadastral, whose saved value wins over this one.
     */
     'job_number' => [
-        'format'         => 'SUV-JOB-{year}-{serial}',
+        'format'         => 'SURV-JOB-{year}-{serial}',   // SURV (user, 2026-11-19; was SUV)
         'serial_pad'     => 3,
         'is_placeholder' => false,
     ],

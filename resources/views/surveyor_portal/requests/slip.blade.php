@@ -1,7 +1,9 @@
 @php
     use App\Models\Survey\SurveyBeaconRegister as Register;
 
-    $numbers = $request->lines->flatMap(fn ($line) => $line->numbers)->map(fn ($n) => Register::display($n->beacon_no))->values();
+    // Ranges, one per register line (user, 2026-11-19), with their counts.
+    $ranges = $request->lines->map(fn ($line) => ['range' => $line->issued_range, 'count' => Register::parseRange($line->beacon_from, $line->beacon_to)['count'] ?? 1]);
+    $total = $ranges->sum('count');
     $issued = optional($request->lines->first()?->issue_date ?? $request->reviewed_at)->format('d/m/Y');
 @endphp
 <!DOCTYPE html>
@@ -35,16 +37,20 @@
     </div>
     <table>
         <tr><td class="label">Request No.</td><td>{{ $request->request_no }}</td><td class="label">Date Issued</td><td>{{ $issued }}</td></tr>
-        <tr><td class="label">Type</td><td>{{ $request->type_label }}</td><td class="label">Number of Beacons</td><td>{{ $numbers->count() }}</td></tr>
+        <tr><td class="label">Type</td><td>{{ $request->type_label }}</td><td class="label">Number of Beacons</td><td>{{ number_format($total) }}</td></tr>
         <tr><td class="label">Company</td><td>{{ $request->company_name ?: '—' }}</td><td class="label">Surveyor's Name</td><td>{{ $request->surveyor_name }}</td></tr>
         <tr><td class="label">Job No.</td><td>{{ $request->job_no ?: '—' }}</td><td class="label">Name of Survey</td><td>{{ $request->job_name ?: '—' }}</td></tr>
-        <tr><td class="label">Plot No.</td><td>{{ $request->plot_no ?: '—' }}</td><td class="label">District</td><td>{{ $request->district ?: '—' }}</td></tr>
+        <tr><td class="label">Plot No.</td><td>{{ $request->plot_no ?: '—' }}</td><td class="label">TP No.</td><td>{{ $request->tp_no ?: '—' }}</td></tr>
+        <tr><td class="label">District</td><td>{{ $request->district ?: '—' }}</td><td class="label"></td><td></td></tr>
         <tr><td class="label">LGA</td><td>{{ $request->lga ? mb_strtoupper($request->lga) : '—' }}</td><td class="label">Location</td><td>{{ $request->location ?: '—' }}</td></tr>
     </table>
     <strong>Beacon Numbers</strong>
-    <div class="numbers" style="margin-top:6px;">
-        @foreach ($numbers as $no)<span>{{ $no }}</span>@endforeach
-    </div>
+    <table style="margin-top:6px;">
+        <tr><td class="label">S/N</td><td class="label">Beacon Numbers</td><td class="label">Count</td></tr>
+        @foreach ($ranges as $r)
+            <tr><td>{{ $loop->iteration }}</td><td style="font-weight:600;">{{ $r['range'] }}</td><td>{{ number_format($r['count']) }}</td></tr>
+        @endforeach
+    </table>
     <div class="sign">
         <div>Surveyor General</div>
         <div>Received by</div>

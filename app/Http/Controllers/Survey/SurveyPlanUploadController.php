@@ -298,6 +298,14 @@ class SurveyPlanUploadController extends Controller
      * Save the Application Plan pop-up (user, 2026-11-17), then open the printout. Text is tidied per field
      * (development standard 3): names capitalised word by word, numbers and references kept as typed.
      */
+    /** The plan page's parameters, keeping the list it was opened from (?from=..., user 2026-11-19). */
+    private function showParams(Plan $plan): array
+    {
+        $from = request('from');
+
+        return array_filter(['plan' => $plan->id, 'from' => in_array($from, ['gkn', 'ev', 'portal', 'signing'], true) ? $from : null]);
+    }
+
     public function saveApplicationPlan(Request $r, Plan $plan)
     {
         $AP = \App\Models\Survey\SurveyApplicationPlan::class;
@@ -407,7 +415,7 @@ class SurveyPlanUploadController extends Controller
         $stages->check($plan, Auth::user(), (string) $r->input('check_result'), (string) $r->input('check_location'), $r->input('note'),
             (array) $r->input('markups', []), $r->file('correction_file'));
 
-        return redirect()->route('survey-module.survey-plans.show', $plan)->with('success', "{$plan->upload_ref} checked and sent back to {$plan->uploaded_by_name} for the final survey plan.");
+        return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', "{$plan->upload_ref} checked and sent back to {$plan->uploaded_by_name} for the final survey plan.");
     }
 
     /** The old "No corrections" button: now the same check, without corrections. */
@@ -427,7 +435,7 @@ class SurveyPlanUploadController extends Controller
         $note = collect([$how, trim((string) $r->input('note')) ?: null])->filter()->implode('. ');
         $stages->uploadFinal($plan, $r->file('final_file'), Auth::user(), null, $note ?: null);
 
-        return redirect()->route('survey-module.survey-plans.show', $plan)->with('success', "Final survey plan {$plan->upload_ref} sent to the SG/DSG.");
+        return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', "Final survey plan {$plan->upload_ref} sent to the SG/DSG.");
     }
 
     public function sign(Request $r, Plan $plan, Stages $stages)
@@ -437,7 +445,7 @@ class SurveyPlanUploadController extends Controller
             ['signed_file.required' => 'Upload the signed copy.', 'signing_method.required' => 'Choose Digital or Manual.']);
         $stages->sign($plan, Auth::user(), (string) $r->input('signing_method'), $r->file('signed_file'), $r->input('note'));
 
-        return redirect()->route('survey-module.survey-plans.show', $plan)->with('success', "{$plan->upload_ref} is signed.");
+        return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', "{$plan->upload_ref} is signed.");
     }
 
     /** A stage file (correction, final, signed). */

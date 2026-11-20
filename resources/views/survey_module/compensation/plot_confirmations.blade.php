@@ -45,7 +45,7 @@
 @endphp
 <form method="POST" id="pcOldForm" class="farmer-entry-form {{ $oldOpen ? 'open' : '' }}"
       action="{{ $editOld ? route('survey-module.compensation.plot-confirmations.old.update', $editOld) : route('survey-module.compensation.plot-confirmations.old.store') }}"
-      data-sv-modal="{{ $editOld ? 'Edit Old Register Entry' : 'Record Plot Showing (Old Register)' }}">
+      data-sv-modal="{{ $editOld ? 'Edit Old Register Entry' : 'Old Plot Showing Register' }}">
     @csrf
     @if ($editOld) @method('PUT') @endif
     <input type="hidden" name="_form" value="old">
@@ -124,7 +124,7 @@
     $pcSaveCheck = route('survey-module.compensation.plot-confirmations.checks.store');
 @endphp
 <form method="POST" action="{{ $pcPane === 'check' ? $pcSaveCheck : $pcSaveShowing }}" enctype="multipart/form-data"
-      id="pcShowForm" class="farmer-entry-form {{ $pcOpen ? 'open' : '' }}" data-sv-modal="{{ $pcPane === 'check' ? 'Ground Check' : 'Record Plot Showing' }}" data-sv-modal-size="lg" data-sv-modal-static
+      id="pcShowForm" class="farmer-entry-form {{ $pcOpen ? 'open' : '' }}" data-sv-modal="{{ $pcPane === 'check' ? 'Ground Check' : 'New Plot Showing' }}" data-sv-modal-size="lg" data-sv-modal-static
       data-search="{{ route('survey-module.compensation.plot-confirmations.op-search') }}"
       data-plots="{{ route('survey-module.compensation.plot-confirmations.tp-plots') }}"
       data-save-showing="{{ $pcSaveShowing }}" data-save-check="{{ $pcSaveCheck }}">
@@ -348,7 +348,7 @@
 
     <div class="form-actions">
         <div class="left"><button type="button" class="btn btn-secondary" onclick="document.getElementById('pcShowForm').classList.remove('open')"><i class="fas fa-times"></i> Close</button></div>
-        <div class="right"><button type="submit" class="btn btn-success"><i class="fas fa-check"></i> <span id="pcSaveLabel">{{ $pcPane === 'check' ? 'Save Ground Check' : 'Save Showing' }}</span></button></div>
+        <div class="right"><button type="submit" class="btn btn-success"><i class="fas fa-check"></i> <span id="pcSaveLabel">{{ $pcPane === 'check' ? 'Save Ground Check' : 'Save Plot Showing' }}</span></button></div>
     </div>
 </form>
 
@@ -505,8 +505,8 @@ function pcFormTab(pane) {
     document.getElementById('pcAgainst').disabled = !check;
     form.querySelectorAll('[data-pc-on]').forEach(function (el) { el.style.display = el.dataset.pcOn === pane ? '' : 'none'; });
     var head = form.closest('.sv-modal') && form.closest('.sv-modal').querySelector('h4');
-    if (head) head.textContent = check ? 'Ground Check' : 'Record Plot Showing';
-    document.getElementById('pcSaveLabel').textContent = check ? 'Save Ground Check' : 'Save Showing';
+    if (head) head.textContent = check ? 'Ground Check' : 'New Plot Showing';
+    document.getElementById('pcSaveLabel').textContent = check ? 'Save Ground Check' : 'Save Plot Showing';
 }
 // Old register: "Requester is the allottee" copies the Allottee into Requester's Name and locks it.
 (function () {
@@ -1110,12 +1110,14 @@ document.addEventListener('DOMContentLoaded', function () {
             <button type="button" class="btn btn-primary" style="width:100%;justify-content:center;" aria-haspopup="true" :aria-expanded="open" @click.stop="open = !open">
                 <i class="fas fa-plus"></i> Record Plot Showing <i class="fas fa-chevron-down" style="font-size:11px;margin-left:4px;"></i>
             </button>
-            <div x-show="open" x-cloak @click.outside="open = false" role="menu" class="absolute right-0 z-50 w-48 mt-1 rounded-lg border border-gray-200 bg-white shadow-lg py-1">
-                <button type="button" role="menuitem" class="{{ $svItem }}" @click.stop="open = false; pcEntry('new', 'show')"><i class="fas fa-plus" style="width:16px;color:var(--gray-500);"></i> New</button>
-                <button type="button" role="menuitem" class="{{ $svItem }}" @click.stop="open = false; pcEntry('old')"><i class="fas fa-book" style="width:16px;color:var(--gray-500);"></i> Old Register</button>
+            {{-- Each choice says what it records (user, 2026-11-20: "What is the difference between New and Ground Check?"). --}}
+            <div x-show="open" x-cloak @click.outside="open = false" role="menu" class="absolute right-0 z-50 w-72 mt-1 rounded-lg border border-gray-200 bg-white shadow-lg py-1">
+                <button type="button" role="menuitem" class="{{ $svItem }}" style="align-items:flex-start;" @click.stop="open = false; pcEntry('new', 'show')"><i class="fas fa-plus" style="width:16px;margin-top:3px;color:var(--gray-500);"></i> <span><span style="display:block;font-weight:600;">New Plot Showing</span><span style="display:block;font-size:12px;color:var(--gray-500);">Show a plot to the allottee or a requester.</span></span></button>
+                <button type="button" role="menuitem" class="{{ $svItem }}" style="align-items:flex-start;" @click.stop="open = false; pcEntry('old')"><i class="fas fa-book" style="width:16px;margin-top:3px;color:var(--gray-500);"></i> <span><span style="display:block;font-weight:600;">Old Plot Showing Register</span><span style="display:block;font-size:12px;color:var(--gray-500);">Enter a showing from the old book.</span></span></button>
             </div>
         </div>
-        <button type="button" class="btn" style="justify-content:center;background:#b45309;border-color:#b45309;color:#fff;" onclick="pcEntry('new', 'check')"><i class="fas fa-map-marked-alt"></i> Ground Check</button>
+        <button type="button" class="btn" style="justify-content:center;background:#b45309;border-color:#b45309;color:#fff;" title="Confirm a plot already shown: beacons and layout on the ground." onclick="pcEntry('new', 'check')"><i class="fas fa-map-marked-alt"></i> Ground Check</button>
+        <p style="margin:-4px 0 0;font-size:12px;color:var(--gray-500);text-align:center;">Confirm a plot already shown:<br>beacons and layout on the ground.</p>
     </div>
 </div>
 @endif

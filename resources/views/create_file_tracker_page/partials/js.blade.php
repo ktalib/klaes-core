@@ -4453,7 +4453,10 @@
             // The opening "In Archive" / "In Pool Office" line written at indexing from
             // the registry range (FileRangeTrackingService). It IS the home row, so the
             // hard-coded one below must not be drawn on top of it.
-            isRangeHome: Boolean(log._range_home)
+            isRangeHome: Boolean(log._range_home),
+            // Sent / received together with related files under one Log ID (File Movement, 2026-11-20).
+            movementGroup: log.movement_group || null,
+            movementGroupFiles: Array.isArray(log.movement_group_files) ? log.movement_group_files : []
         };
     }
 
@@ -8558,6 +8561,52 @@
             </div>`;
     }
 
+    // "Moved Together" on the tracking sheet (user, 2026-11-20): each movement this file made with its related
+    // files, under the one Log ID they share; every file keeps its own tracking ID.
+    function relatedMovementSheetHtml(tracker) {
+        const entries = [...(tracker.priorLogEntries || []), ...(tracker.logEntries || [])].filter(e => e && e.movementGroup);
+        const seen = new Set();
+        const own = String(tracker.fileNo || tracker.fileNumber || tracker.file_number || '').trim().toUpperCase();
+        const cell = (v) => escapeHtml(v == null || String(v).trim() === '' ? '-' : String(v));
+        const td = 'border:1px solid #d1d5db; padding:0.2rem 0.3rem; vertical-align:top;';
+        const rows = [];
+        entries.forEach((e) => {
+            if (seen.has(e.movementGroup)) return;
+            seen.add(e.movementGroup);
+            const others = (e.movementGroupFiles || []).filter(m => String(m.file_number || '').trim().toUpperCase() !== own);
+            if (!others.length) return;
+            const sent = (e.status || '') === 'pending_acceptance' || e.receivingOfficeName !== e.officeName;
+            const when = [e.logInDate || (e.createdAt ? new Date(e.createdAt).toLocaleDateString() : ''), e.logInTime || ''].filter(Boolean).join(' @ ');
+            const files = others.map(m => `<div><strong>${cell(m.file_number)}</strong>${m.file_title ? ' &mdash; ' + cell(m.file_title) : ''}`
+                + `<span style="color:#6b7280;"> &middot; ${cell(m.tracking_id)}</span></div>`).join('');
+            rows.push(`<tr>
+                <td style="${td} text-align:center;">${rows.length + 1}</td>
+                <td style="${td} font-family:monospace;">${cell(e.movementGroup)}</td>
+                <td style="${td}">${cell(when)}</td>
+                <td style="${td}">${cell(e.receivingOfficeName || e.officeName)}</td>
+                <td style="${td}">${files}</td>
+            </tr>`);
+        });
+        if (!rows.length) return '';
+        return `
+            <div class="section related-move-section" style="page-break-inside: avoid;">
+                <div class="section-title" style="border-left-color:#ea580c;">Moved Together (Related Files)</div>
+                <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+                    <thead>
+                        <tr style="background:#fff7ed;">
+                            <th style="${td} width:2.2rem;">S/N</th>
+                            <th style="${td}">Log ID</th>
+                            <th style="${td}">Date &amp; Time</th>
+                            <th style="${td}">Office</th>
+                            <th style="${td}">Files moved with this file (Tracking ID)</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rows.join('')}</tbody>
+                </table>
+                <div style="font-size:0.68rem; color:#6b7280; margin-top:0.2rem;">One Log ID for the movement; each file is tracked on its own Tracking ID and sheet.</div>
+            </div>`;
+    }
+
     // Print tracker details - routes to KANGIS landscape version for ?url=kangis and ?url=new_kangis, otherwise uses general portrait format
     function printFileTrackerDetails(tracker, options = {}) {
         const urlView = new URLSearchParams(window.location.search).get('url');
@@ -8931,6 +8980,7 @@
                         ` : ''}
 
                         ${blockGroupSheetHtml(tracker.blockGroup)}
+                        ${relatedMovementSheetHtml(tracker)}
 
                         <div class="section table-section">
                             <div class="section-title">Movement History</div>
