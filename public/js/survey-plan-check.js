@@ -60,7 +60,8 @@ window.addEventListener('load', function () {
   maplibregl.addProtocol('pmtiles', protocol.tile);
   const empty = { type: 'FeatureCollection', features: [] };
   const OUR = ['register', 'register-label', 'links', 'poly-fill', 'sv-line', 'sides', 'sv', 'sv-label', 'ref', 'ref-label',
-    'drawn-fill', 'drawn-line', 'drawn-point', 'drawn-label', 'draft-line', 'draft-point', 'snap', 'plain', 'grid-halo', 'grid-line'];
+    'drawn-fill', 'drawn-line', 'drawn-point', 'drawn-label', 'draft-line', 'draft-point', 'snap', 'plain', 'grid-halo', 'grid-line',
+    'dims', 'gfx-fill', 'gfx-line', 'gfx-text', 'sel-line', 'sel-pt'];
   let map = null, mapReady = false;
   // Kano imagery held on our own server (F:\GIS Data), cut into tiles by resources/gis/make_tiles.py (Kunle, 2026-11-15).
   // Each is its own layer in the Layers panel, above the online basemap and under everything else; off at first.
@@ -89,7 +90,7 @@ window.addEventListener('load', function () {
       map.addSource('satellite', { type: 'raster', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], tileSize: 256, maxzoom: 19, attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics' });
       const firstLabel = map.getStyle().layers.find(l => l.type === 'symbol')?.id;
       map.addLayer({ id: 'satellite', type: 'raster', source: 'satellite' }, firstLabel);
-      ['register', 'ref', 'sv', 'svline', 'poly', 'sides', 'links', 'drawn', 'draft', 'snap', 'grid'].forEach(id => map.addSource(id, { type: 'geojson', data: empty }));
+      ['register', 'ref', 'sv', 'svline', 'poly', 'sides', 'links', 'drawn', 'draft', 'snap', 'grid', 'dims', 'gfx', 'sel'].forEach(id => map.addSource(id, { type: 'geojson', data: empty }));
       // Plain backdrop + coordinate grid for plotting without a basemap (Kunle, 2026-11-14).
       map.addLayer({ id: 'plain', type: 'background', layout: { visibility: 'none' }, paint: { 'background-color': '#f8fafc' } }, map.getStyle().layers[0]?.id);
       map.addLayer({ id: 'grid-halo', type: 'line', source: 'grid', paint: { 'line-color': '#fff', 'line-width': 3.4, 'line-opacity': 0.85 } });
@@ -116,6 +117,21 @@ window.addEventListener('load', function () {
       map.addLayer({ id: 'drawn-point', type: 'circle', source: 'drawn', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#16a34a', 'circle-radius': 6, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
       map.addLayer({ id: 'drawn-label', type: 'symbol', source: 'drawn', layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-offset': [0, -1.2], 'text-anchor': 'bottom', 'text-allow-overlap': true },
         paint: { 'text-color': '#fff', 'text-halo-color': '#166534', 'text-halo-width': 1.5 } });
+      // Sizes (CR 201102026 item 1c): side lengths along each side and the area inside, growing with the scale.
+      map.addLayer({ id: 'dims', type: 'symbol', source: 'dims', minzoom: 13, layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Medium'],
+        'text-size': ['interpolate', ['linear'], ['zoom'], 13, 8, 16, 11, 19, 15, 21, 18], 'text-rotate': ['get', 'rot'], 'text-rotation-alignment': 'map',
+        'text-offset': ['case', ['==', ['get', 't'], 'side'], ['literal', [0, -0.75]], ['literal', [0, 0]]], 'text-allow-overlap': true },
+        paint: { 'text-color': ['case', ['==', ['get', 't'], 'area'], '#b91c1c', '#7f1d1d'], 'text-halo-color': '#fff', 'text-halo-width': 1.6 } });
+      // Map Graphics (CR 201102026 item 1g): cosmetic text, arrows, boxes and north arrows, sized to the map scale.
+      map.addLayer({ id: 'gfx-fill', type: 'fill', source: 'gfx', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': ['coalesce', ['get', 'fill'], 'rgba(0,0,0,0)'] } });
+      map.addLayer({ id: 'gfx-line', type: 'line', source: 'gfx', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#111827', 'line-width': 2 } });
+      // Size doubles with each zoom level from the size it was placed at; MapLibre refuses 255 px and over, so each stop is capped.
+      const scaled = base => ['interpolate', ['exponential', 2], ['zoom'], ...[...Array(13).keys()].flatMap(i => [i * 2, ['min', 240, ['*', base, ['^', 2, ['-', i * 2, ['get', 'z0']]]]]])];
+      map.addLayer({ id: 'gfx-text', type: 'symbol', source: 'gfx', filter: ['==', ['geometry-type'], 'Point'], layout: { 'text-field': ['get', 'text'], 'text-font': ['Noto Sans Medium'],
+        'text-size': scaled(['get', 'size']), 'text-allow-overlap': true, 'text-ignore-placement': true },
+        paint: { 'text-color': '#111827', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } });
+      map.addLayer({ id: 'sel-line', type: 'line', source: 'sel', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#00e5ff', 'line-width': 4, 'line-dasharray': [1.5, 1] } });
+      map.addLayer({ id: 'sel-pt', type: 'circle', source: 'sel', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 11, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#00e5ff', 'circle-stroke-width': 3 } });
       map.addLayer({ id: 'draft-line', type: 'line', source: 'draft', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#facc15', 'line-width': 2, 'line-dasharray': [2, 1.5] } });
       map.addLayer({ id: 'draft-point', type: 'circle', source: 'draft', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#facc15', 'circle-radius': 4, 'circle-stroke-color': '#111', 'circle-stroke-width': 1 } });
       map.addLayer({ id: 'snap', type: 'circle', source: 'snap', paint: { 'circle-radius': 9, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-width': 2.5,
@@ -756,12 +772,13 @@ window.addEventListener('load', function () {
     if (!map) return;
     if (draft.length) cancelDraft();
     tool = tool === t ? null : t;
-    root.querySelectorAll('#spc-tools [data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
-    map.getCanvas().style.cursor = tool ? 'crosshair' : '';
-    if (tool) map.doubleClickZoom.disable(); else map.doubleClickZoom.enable();
+    if (tool !== 'select') selectShape(null);
+    root.querySelectorAll('#spc-tools [data-tool], #spc-gfx [data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
+    map.getCanvas().style.cursor = tool === 'select' ? 'default' : tool ? 'crosshair' : '';
+    if (tool && tool !== 'select') map.doubleClickZoom.disable(); else map.doubleClickZoom.enable();
     info();
   }
-  root.querySelectorAll('#spc-tools [data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+  root.querySelectorAll('#spc-tools [data-tool], #spc-gfx [data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
   function snapCandidates() {
     const pts = [], segs = [], bb = map.getBounds().toArray(), inView = c => c[0] >= bb[0][0] && c[0] <= bb[1][0] && c[1] >= bb[0][1] && c[1] <= bb[1][1];
     REG.forEach(r => { const c = [r.lon, r.lat]; if (inView(c)) pts.push(c); });
@@ -795,7 +812,9 @@ window.addEventListener('load', function () {
     return best;
   }
   function renderDraft() {
-    const feats = [], path = hover ? [...draft, hover.c] : draft;
+    const feats = [];
+    let path = hover ? [...draft, hover.c] : draft;
+    if (tool === 'g-box' && path.length === 2) path = [...boxOf(path[0], path[1]), path[0]];
     if (path.length >= 2) feats.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: tool === 'polygon' && path.length >= 3 ? [...path, path[0]] : path }, properties: {} });
     draft.forEach(c => feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: c }, properties: {} }));
     map.getSource('draft').setData({ type: 'FeatureCollection', features: feats });
@@ -805,8 +824,11 @@ window.addEventListener('load', function () {
     const el = $('drawinfo');
     if (!tool) { el.hidden = true; return; }
     const path = hover ? [...draft, hover.c] : draft;
-    let t = { point: 'Click to add a point.', line: 'Click to add points; double-click or Enter to finish.', polygon: 'Click the corners; double-click, Enter or click the first corner to close.' }[tool];
-    if (tool !== 'point' && path.length >= 2) {
+    let t = { point: 'Click to add a point.', line: 'Click to add points; double-click or Enter to finish.', polygon: 'Click the corners; double-click, Enter or click the first corner to close.',
+      select: selected ? `Selected: ${selected.name}. Press Delete or the bin to remove it; Esc to let go.` : 'Click a drawn shape or a graphic to select it.',
+      'g-text': 'Map Graphics: click where the text goes, then type it.', 'g-arrow': 'Map Graphics: click where the arrow starts, then where it points.',
+      'g-box': 'Map Graphics: click one corner of the box, then the opposite corner.', 'g-north': 'Map Graphics: click where the north arrow goes.' }[tool];
+    if (['line', 'polygon'].includes(tool) && path.length >= 2) {
       t = `Length ${fmt(lengthOf(path), 2)} m · last side ${fmt(metres(path[path.length - 2], path[path.length - 1]), 2)} m`;
       if (tool === 'polygon' && path.length >= 3) t += ` · area ${fmt(areaOf(path), 2)} m² (${fmt(areaOf(path) / 10000, 4)} ha)`;
     }
@@ -816,6 +838,8 @@ window.addEventListener('load', function () {
   function finishDraft() {
     if (tool === 'line' && draft.length >= 2) addDrawn('line', draft);
     else if (tool === 'polygon' && draft.length >= 3) addDrawn('polygon', draft);
+    else if (tool === 'g-arrow' && draft.length >= 2) addGfx({ type: 'arrow', coords: draft.slice(0, 2) });
+    else if (tool === 'g-box' && draft.length >= 2) addGfx({ type: 'box', coords: boxOf(draft[0], draft[1]) });
     draft = []; hover = null; renderDraft(); info();
   }
   function cancelDraft() { draft = []; hover = null; renderDraft(); info(); }
@@ -824,14 +848,15 @@ window.addEventListener('load', function () {
     if (!mapReady) return;
     const code = gridCode();
     map.getSource('drawn').setData({ type: 'FeatureCollection', features: DRAWN.map(f => {
-      const c0 = f.type === 'point' ? f.coords[0] : null, props = { name: f.name, label: f.name, kind: 'D' };
+      const c0 = f.type === 'point' ? f.coords[0] : null, props = { name: f.name, label: f.name, kind: 'D', set: 'd', fid: f.id };
       if (c0) { const [x, y] = toXY(code, c0[0], c0[1]); Object.assign(props, { lon: c0[0], lat: c0[1], x, y, grid: GRID_NAME[code] }); }
       return { type: 'Feature', geometry: f.type === 'point' ? { type: 'Point', coordinates: c0 } : f.type === 'line' ? { type: 'LineString', coordinates: f.coords }
         : { type: 'Polygon', coordinates: [[...f.coords, f.coords[0]]] }, properties: props };
     }) });
+    renderDims(); renderSel();
     const box = $('feats');
     if (!box) return;
-    if (!DRAWN.length) { box.className = 'spc-note'; box.style.display = ''; box.textContent = 'Shapes drawn with the map tools appear here.'; return; }
+    if (!DRAWN.length && !GFX.length) { box.className = 'spc-note'; box.style.display = ''; box.textContent = 'Shapes drawn with the map tools appear here.'; return; }
     box.className = ''; box.style.display = 'grid'; box.style.gap = '6px';
     box.innerHTML = DRAWN.map(f => {
       const meta = f.type === 'point' ? (() => { const [x, y] = toXY(code, f.coords[0][0], f.coords[0][1]); return `X ${fmt(x)} · Y ${fmt(y)}`; })()
@@ -842,22 +867,125 @@ window.addEventListener('load', function () {
         + `<span class="meta">${esc(NAMES[f.type])}: ${meta}</span></div>`;
     }).join('');
     box.querySelectorAll('[data-name]').forEach(i => i.onchange = () => { const f = DRAWN.find(d => d.id == i.dataset.name); f.name = i.value.trim() || f.name; renderDrawn(); });
-    box.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { DRAWN.splice(DRAWN.findIndex(d => d.id == b.dataset.del), 1); renderDrawn(); });
+    box.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { DRAWN.splice(DRAWN.findIndex(d => d.id == b.dataset.del), 1); if (selected && selected.set === 'd' && selected.id == b.dataset.del) selectShape(null); renderDrawn(); });
+    if (GFX.length) box.insertAdjacentHTML('beforeend', GFX.map(g => `<div class="spc-feat"><span><b>${esc(g.name)}</b></span><span><button type="button" class="spc-ib" data-gdel="${g.id}" title="Delete" aria-label="Delete"><i class="fas fa-xmark"></i></button></span><span class="meta">Map Graphics · for looks only, not sent with the plan</span></div>`).join(''));
+    box.querySelectorAll('[data-gdel]').forEach(b => b.onclick = () => { selectShape({ set: 'g', id: +b.dataset.gdel }); deleteSelected(); });
     box.querySelectorAll('[data-zoom]').forEach(b => b.onclick = () => { const f = DRAWN.find(d => d.id == b.dataset.zoom), bb = new maplibregl.LngLatBounds(); f.coords.forEach(c => bb.extend(c)); map.fitBounds(bb, { padding: 80, maxZoom: 19.75, duration: 500 }); });
   }
   function wireDrawing() {
-    map.on('mousemove', e => { if (!tool) return; hover = snapAt(e.point) || { c: [e.lngLat.lng, e.lngLat.lat], kind: null }; renderDraft(); info(); });
+    map.on('mousemove', e => { if (!tool || tool === 'select') return; hover = snapAt(e.point) || { c: [e.lngLat.lng, e.lngLat.lat], kind: null }; renderDraft(); info(); });
     map.on('click', e => {
       if (!tool) return;
+      if (tool === 'select') { pickAt(e.point); return; }
       const s = snapAt(e.point), c = s ? s.c : [e.lngLat.lng, e.lngLat.lat];
       if (tool === 'point') { addDrawn('point', [c]); return; }
+      if (tool === 'g-text') {
+        const text = (window.prompt('Text to show on the map (Map Graphics), e.g. FARMLAND or ACCESS ROAD:', '') || '').trim();
+        if (text) addGfx({ type: 'text', coords: [c], text: text.slice(0, 120) });
+        return;
+      }
+      if (tool === 'g-north') { addGfx({ type: 'north', coords: [c] }); return; }
+      if ((tool === 'g-arrow' || tool === 'g-box') && draft.length === 1) { draft.push(c); finishDraft(); return; }
       if (tool === 'polygon' && draft.length >= 3) { const p0 = map.project(draft[0]); if (Math.hypot(p0.x - e.point.x, p0.y - e.point.y) <= SNAP_PX) { finishDraft(); return; } }
       const last = draft[draft.length - 1];
       if (!last || last[0] !== c[0] || last[1] !== c[1]) draft.push(c);
       renderDraft(); info();
     });
-    map.on('dblclick', e => { if (tool && tool !== 'point') { e.preventDefault(); finishDraft(); } });
+    map.on('dblclick', e => { if (tool && ['line', 'polygon'].includes(tool)) { e.preventDefault(); finishDraft(); } });
+    map.on('move', scaleTag); scaleTag();
   }
+
+  /* ---------- select and delete, sizes, Map Graphics (CR 201102026 items 1b, 1c, 1g) ---------- */
+  const GFX = [];   // cosmetic only: never sent with the plan, never exported
+  const GNAMES = { text: 'Text', arrow: 'Arrow', box: 'Box', north: 'North arrow' };
+  let gseq = 0, selected = null;   // selected: { set: 'd' | 'g', id, name }
+  const mPerDeg = 111320;
+  const offset = (c, dx, dy) => [c[0] + dx / (mPerDeg * Math.cos(c[1] * Math.PI / 180)), c[1] + dy / mPerDeg];
+  const toM = (o, c) => [(c[0] - o[0]) * mPerDeg * Math.cos(o[1] * Math.PI / 180), (c[1] - o[1]) * mPerDeg];
+  const mPerPx = (lat, z) => 40075016.686 * Math.cos(lat * Math.PI / 180) / (512 * Math.pow(2, z));
+  function boxOf(a, b) { return [a, [b[0], a[1]], b, [a[0], b[1]]]; }
+  function addGfx(g) {
+    gseq++;
+    GFX.push(Object.assign({ id: gseq, z0: map.getZoom(), name: `${GNAMES[g.type]} ${gseq}` }, g, g.text ? { name: `Text: ${g.text}` } : {}));
+    renderGfx(); renderDrawn();
+  }
+  function gfxFeatures() {
+    const out = [];
+    GFX.forEach(g => {
+      const p = { set: 'g', fid: g.id, name: g.name, z0: g.z0 };
+      if (g.type === 'text') out.push({ type: 'Feature', geometry: { type: 'Point', coordinates: g.coords[0] }, properties: { ...p, text: g.text, size: 14 } });
+      else if (g.type === 'box') out.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[...g.coords, g.coords[0]]] }, properties: p });
+      else if (g.type === 'arrow') {
+        const [a, b] = g.coords, v = toM(a, b), len = Math.hypot(v[0], v[1]) || 1, head = Math.min(len * 0.3, 18 * mPerPx(b[1], g.z0));
+        const ux = v[0] / len, uy = v[1] / len, side = (ang) => { const cs = Math.cos(ang), sn = Math.sin(ang); return offset(b, -head * (ux * cs - uy * sn), -head * (ux * sn + uy * cs)); };
+        out.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [a, b] }, properties: p });
+        out.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: [side(0.45), b, side(-0.45)] }, properties: p });
+      } else if (g.type === 'north') {
+        // As on a printed plan: a tall arrow, one half filled, with N above it.
+        const c = g.coords[0], h = 56 * mPerPx(c[1], g.z0), w = h * 0.22, tip = offset(c, 0, h), l = offset(c, -w, 0), r = offset(c, w, 0);
+        out.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[tip, l, c, tip]] }, properties: { ...p, fill: '#111827' } });
+        out.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[tip, c, r, tip]] }, properties: { ...p, fill: '#ffffff' } });
+        out.push({ type: 'Feature', geometry: { type: 'Point', coordinates: offset(c, 0, h * 1.22) }, properties: { ...p, text: 'N', size: 16 } });
+      }
+    });
+    return out;
+  }
+  function renderGfx() { if (mapReady) map.getSource('gfx').setData({ type: 'FeatureCollection', features: gfxFeatures() }); renderSel(); }
+  // Sizes: each side's length at its middle, turned along the side, and the area inside a parcel.
+  function renderDims() {
+    if (!mapReady) return;
+    const feats = [];
+    if ($('dimsOn')?.checked !== false) DRAWN.filter(f => f.type !== 'point').forEach(f => {
+      const ring = f.type === 'polygon' ? [...f.coords, f.coords[0]] : f.coords;
+      for (let i = 1; i < ring.length; i++) {
+        const a = ring[i - 1], b = ring[i], d = metres(a, b);
+        if (d < 0.01) continue;
+        const v = toM(a, b);
+        let rot = 90 - Math.atan2(v[1], v[0]) * 180 / Math.PI - 90;
+        if (rot > 90) rot -= 180; if (rot < -90) rot += 180;
+        feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }, properties: { t: 'side', rot, label: fmt(d, 2) + 'm' } });
+      }
+      if (f.type === 'polygon' && f.coords.length >= 3) {
+        const n = f.coords.length, cx = f.coords.reduce((s, c) => s + c[0], 0) / n, cy = f.coords.reduce((s, c) => s + c[1], 0) / n, a = areaOf(f.coords);
+        feats.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [cx, cy] }, properties: { t: 'area', rot: 0, label: `${fmt(a / 10000, 4)}ha\n${fmt(a, 2)} m²` } });
+      }
+    });
+    map.getSource('dims').setData({ type: 'FeatureCollection', features: feats });
+  }
+  if ($('dimsOn')) $('dimsOn').onchange = renderDims;
+  // The map scale at the centre, as on a printed plan (1 : 1,000).
+  function scaleTag() {
+    const el = $('scaleTag'); if (!el || !map) return;
+    const sc = mPerPx(map.getCenter().lat, map.getZoom()) / 0.0002645833;
+    const nice = sc >= 1000 ? Math.round(sc / 50) * 50 : Math.round(sc / 5) * 5;
+    el.textContent = 'Scale 1 : ' + nice.toLocaleString('en-GB');
+  }
+  function pickAt(pt) {
+    const layers = ['gfx-text', 'gfx-line', 'gfx-fill', 'drawn-point', 'drawn-line', 'drawn-fill'].filter(id => map.getLayer(id));
+    const hit = map.queryRenderedFeatures([[pt.x - 5, pt.y - 5], [pt.x + 5, pt.y + 5]], { layers }).find(f => f.properties && f.properties.set);
+    selectShape(hit ? { set: hit.properties.set, id: +hit.properties.fid } : null);
+  }
+  function selectShape(s) {
+    const item = s ? (s.set === 'g' ? GFX : DRAWN).find(x => x.id === s.id) : null;
+    selected = item ? { set: s.set, id: item.id, name: item.name } : null;
+    if ($('delSel')) $('delSel').disabled = !selected;
+    renderSel(); if (map) info();
+  }
+  function renderSel() {
+    if (!mapReady) return;
+    let feats = [];
+    if (selected && selected.set === 'd') feats = (srcData('drawn')?.features || []).filter(f => f.properties.fid === selected.id);
+    if (selected && selected.set === 'g') feats = gfxFeatures().filter(f => f.properties.fid === selected.id).map(f => f.geometry.type === 'Polygon' ? { ...f, geometry: { type: 'LineString', coordinates: f.geometry.coordinates[0] } } : f);
+    map.getSource('sel').setData({ type: 'FeatureCollection', features: feats });
+  }
+  function deleteSelected() {
+    if (!selected) return;
+    const list = selected.set === 'g' ? GFX : DRAWN, i = list.findIndex(x => x.id === selected.id);
+    if (i >= 0) list.splice(i, 1);
+    selected = null; if ($('delSel')) $('delSel').disabled = true;
+    renderGfx(); renderDrawn(); info();
+  }
+  if ($('delSel')) $('delSel').onclick = deleteSelected;
 
   // Full screen, as on the correction board: the same map over the whole window; Esc closes it.
   function setFull(on) {
@@ -871,6 +999,8 @@ window.addEventListener('load', function () {
   $('mapFit').onclick = () => { refresh(); fitAll(); };
   document.addEventListener('keydown', e => {
     const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+    if (selected && !inField && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); deleteSelected(); return; }
+    if (tool === 'select' && !inField && e.key === 'Escape') { if (selected) selectShape(null); else setTool(tool); return; }
     if (tool && !inField) {
       if (e.key === 'Enter') { e.preventDefault(); finishDraft(); return; }
       if (e.key === 'Escape') { if (draft.length) cancelDraft(); else setTool(tool); return; }
@@ -1282,6 +1412,8 @@ window.addEventListener('load', function () {
     feats: () => { const s = srcData(POLY ? 'poly' : 'svline'); return s && s.geometry ? [{ ...s, properties: { kind: POLY ? 'parcel' : 'line', points: placedOf(SV).length } }] : []; } });
   ent({ key: 'drawn', name: 'Drawn shapes', kind: 'poly', sw: ['#16a34a', 'poly'], ids: ['drawn-fill', 'drawn-line', 'drawn-point'], labels: ['drawn-label'], group: 'plan',
     feats: () => (srcData('drawn')?.features || []) });
+  ent({ key: 'gfx', name: 'Map graphics', kind: 'poly', sw: ['#111827', 'line'], ids: ['gfx-fill', 'gfx-line'], labels: ['gfx-text'], group: 'plan',
+    feats: () => (srcData('gfx')?.features || []) });
   ent({ key: 'reg', name: 'Beacon Register', kind: 'pt', sw: ['#2563eb', 'pt'], ids: ['register'], labels: ['register-label'], group: 'ref',
     feats: () => REG.map(b => { const [x, y] = toXY(gridCode(), b.lon, b.lat); return ptFeat({ ...b, x, y }, { kind: b.kind === 'C' ? 'control point' : 'beacon', plan_no: b.plan_no || '', district: b.district || '' }); }) });
   if (GIS_URL) GIS.forEach(g => ent({ key: 'gis-' + g.key, gis: g.key, name: g.name, note: g.note, kind: g.sw[1], sw: g.sw, group: 'ref', on: false,
@@ -1296,7 +1428,7 @@ window.addEventListener('load', function () {
   const byKind = keys => keys.sort((a, b) => KIND_RANK[ENTRY[a].kind] - KIND_RANK[ENTRY[b].kind]);
   let groupSeq = 0;
   const GROUPS = [
-    { id: 'plan', name: 'This plan', on: true, open: true, keys: byKind(['ref', 'sv', 'links', 'bnd', 'drawn']) },
+    { id: 'plan', name: 'This plan', on: true, open: true, keys: byKind(['ref', 'sv', 'links', 'bnd', 'drawn', 'gfx']) },
     { id: 'added', name: 'Added layers', on: true, open: true, keys: [], empty: 'None. Use Add layer: shapefile, GeoJSON, KML or a Geodatabase.' },
     { id: 'ref', name: 'Reference layers', on: true, open: true, keys: byKind(Object.keys(ENTRY).filter(k => ENTRY[k].group === 'ref')) },
   ];
@@ -1657,7 +1789,7 @@ window.addEventListener('load', function () {
   let markT = 0;
   const srcData = id => map && map.getSource(id) ? map.getSource(id)._spcData : null;
   function tocApply() {
-    ['links', 'poly', 'svline', 'drawn', 'ref', 'sv'].forEach(id => { const s = map.getSource(id); if (!s || s._spcWrapped) return; const set = s.setData.bind(s); s.setData = d => { s._spcData = d; clearTimeout(markT); markT = setTimeout(markEmpty, 50); return set(d); }; s._spcWrapped = true; });
+    ['links', 'poly', 'svline', 'drawn', 'ref', 'sv', 'gfx'].forEach(id => { const s = map.getSource(id); if (!s || s._spcWrapped) return; const set = s.setData.bind(s); s.setData = d => { s._spcData = d; clearTimeout(markT); markT = setTimeout(markEmpty, 50); return set(d); }; s._spcWrapped = true; });
     Object.values(ENTRY).forEach(e => applyVis(e)); applyOrder(); renderToc();
   }
 
@@ -1970,7 +2102,7 @@ window.addEventListener('load', function () {
     clearBody(svBody); addRow(svBody); POLY = false;
     setPicked($('trStartB'), $('trStartOther'), ''); $('trStartX').value = ''; $('trStartY').value = '';
     resetLines();
-    DRAWN.length = 0; renderDrawn();
+    DRAWN.length = 0; GFX.length = 0; selectShape(null); renderGfx(); renderDrawn();
     refresh();
     topMsg('Reset: the card is blank again.');
   };
@@ -1982,10 +2114,23 @@ window.addEventListener('load', function () {
   if (form) form.addEventListener('submit', e => {
     if (brgMode()) computeTraverse(); else refresh();
     const pts = SV.filter(o => o.lon !== undefined && !o.bad), box = $('plotInputs');
+    // Digitized by hand (CR 201102026 item 1a): fewer than three beacons entered, but the plot drawn on the map with the
+    // Polygon (or Line) tool. Its corners are sent as the beacons, X1 first; no reference beacon or beacon minimum.
+    const dig = pts.length < 3 ? ([...DRAWN].reverse().find(f => f.type === 'polygon') || [...DRAWN].reverse().find(f => f.type === 'line')) : null;
+    if (dig) {
+      const code = gridCode(), hidD = (name, value) => { const i = document.createElement('input'); i.type = 'hidden'; i.name = name; i.value = value; box.appendChild(i); };
+      box.innerHTML = '';
+      const xy = dig.coords.map(c => toXY(code, c[0], c[1]));
+      xy.forEach(([x, y], i) => { hidD(`beacons[${i}][beacon_no]`, 'X' + (i + 1)); hidD(`beacons[${i}][x]`, x.toFixed(3)); hidD(`beacons[${i}][y]`, y.toFixed(3)); hidD(`beacons[${i}][source]`, 'digitized'); });
+      hidD('digitized', '1');
+      const area = dig.type === 'polygon' ? Math.abs(xy.reduce((s, p, i) => { const n = xy[(i + 1) % xy.length]; return s + p[0] * n[1] - n[0] * p[1]; }, 0) / 2) : null;
+      hidD('plot', JSON.stringify({ mode: 'digitized', closed: dig.type === 'polygon', lines: [], closing_error: null, area }));
+      return;
+    }
     if (pts.length < 3 || SV.some(o => o.bad)) {
       e.preventDefault();
       const v = brgMode() ? $('trVerdict') : $('refVerdict').parentElement.hidden ? null : $('refVerdict');
-      topMsg(pts.length < 3 ? 'Plot the plan first: at least three beacons.' : 'Check the beacons marked in red before sending.');
+      topMsg(pts.length < 3 ? 'Plot the plan first: at least three beacons, or digitize it on the map with the Polygon tool.' : 'Check the beacons marked in red before sending.');
       (v && !v.hidden ? v : $(brgMode() ? 'svBrg' : 'svXY')).scrollIntoView({ block: 'center', behavior: 'smooth' });
       return;
     }

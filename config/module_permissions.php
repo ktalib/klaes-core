@@ -264,8 +264,10 @@ return [
     'alternatives' => [
         'survey-printlabel.*'                    => ['Print File Labels', 'Survey - Digital Archive'],
         'survey-module.gkn.*'                    => ['Survey - GKN'],
-        'survey-module.survey-plans.*'           => ['Survey - GKN', 'Survey - Examination/Verification', 'Survey - Public Survey', 'Survey - SG'],
-        'survey-module.workflow.uploaded-plans'  => ['Survey - Examination/Verification'],
+        'survey-module.survey-plans.*'           => ['Survey - GKN', 'Survey - Examination/Verification', 'Survey - Public Survey', 'Survey - SG', 'Survey - Head of GKN Unit', 'Survey - Head of Examination/Verification'],
+        // Checking & Passing (Survey Plan): the unit heads (user, 2026-11-21); the controller lets only them in.
+        'survey-module.gkn.uploaded-plans'       => ['Survey - Head of GKN Unit'],
+        'survey-module.workflow.uploaded-plans'  => ['Survey - Examination/Verification', 'Survey - Head of Examination/Verification'],
         'survey-module.records.surveyors.*'      => ['Survey - GKN'],
         'survey-module.workflow.register-file.*' => ['Survey - Examination/Verification'],
         'survey-module.workflow.boundary-disputes.*' => ['Survey - Examination/Verification'],

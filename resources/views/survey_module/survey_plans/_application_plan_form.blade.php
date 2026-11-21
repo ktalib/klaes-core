@@ -49,7 +49,18 @@
         <div class="sv-group"><i class="fas fa-map-marker-alt"></i><span>Plot and plan</span></div>
         <div class="form-group"><label>Plot No.</label><input type="text" name="plot_no" id="apPlotNo" maxlength="120" placeholder="From the file, or type it"></div>
         <div class="form-group" style="grid-column: span 2;"><label>Location</label><input type="text" name="location" maxlength="300"></div>
-        <div class="form-group"><label>Map Sheet</label><input type="text" name="map_sheet" maxlength="120"></div>
+        {{-- Map Sheet: dropdowns of the upload form's sheet lists, Metric and Imperial (user, 2026-11-21). Saved and
+             printed together as one entry, "A1 / 35SE", as before. --}}
+        <div class="form-group"><label>Map Sheet (Metric)</label>
+            <select name="ap_sheet_metric" class="sv-searchable" data-placeholder="Search sheet…">
+                <option value="">— Select sheet —</option>
+                @foreach (\App\Services\Survey\MapSheets::METRIC as $c)<option value="{{ $c }}">{{ $c }}</option>@endforeach
+            </select></div>
+        <div class="form-group"><label>Map Sheet (Imperial)</label>
+            <select name="ap_sheet_imperial" class="sv-searchable" data-placeholder="Search sheet…">
+                <option value="">— Select sheet —</option>
+                @foreach (\App\Services\Survey\MapSheets::IMPERIAL as $c => $n)<option value="{{ $c }}">{{ $c }} · {{ $n }}</option>@endforeach
+            </select></div>
         <div class="form-group">
             <label>Scale</label>
             <select name="scale">
@@ -181,6 +192,7 @@
         document.getElementById('apRef').textContent = btn.getAttribute('data-ap-ref') || '';
         form.querySelectorAll('input[name], select[name]').forEach(function (el) {
             if (el.name === '_token' || /_other$/.test(el.name)) return;
+            if (/^ap_sheet_/.test(el.name)) return;
             var val = d[el.name] !== undefined && d[el.name] !== null ? String(d[el.name]) : '';
             if (el.hasAttribute('data-ap-other')) {
                 // A saved value that is not on the list shows as Other, with it in the specify box.
@@ -193,6 +205,18 @@
                 el.value = val;
             }
         });
+        // Map Sheet: the saved "A1 / 35SE" goes back into its two dropdowns; a part on neither list is dropped.
+        var sheetSel = function (name) { return form.querySelector('[name="' + name + '"]'); };
+        ['ap_sheet_metric', 'ap_sheet_imperial'].forEach(function (n) { sheetSel(n).value = ''; });
+        String(d.map_sheet || '').split('/').forEach(function (part) {
+            var code = part.trim().toUpperCase();
+            if (code === '') return;
+            ['ap_sheet_metric', 'ap_sheet_imperial'].forEach(function (n) {
+                var sel = sheetSel(n);
+                if (Array.prototype.some.call(sel.options, function (o) { return o.value === code; })) sel.value = code;
+            });
+        });
+        if (window.jQuery) jQuery(form).find('[name^="ap_sheet_"]').trigger('change.select2');
         lies();
         others();
         // The applicant follows the plan's file number: its title from the records, locked (user, 2026-11-19).
@@ -216,9 +240,11 @@
         var d = {};
         form.querySelectorAll('input[name], select[name]').forEach(function (el) {
             if (el.name === '_token' || /_other$/.test(el.name)) return;
+            if (/^ap_sheet_/.test(el.name)) return;
             d[el.name] = el.disabled ? '' : el.value;
             if (el.hasAttribute('data-ap-other') && el.value === OTHER) d[el.name] = form.querySelector('[name="' + el.name + '_other"]').value.trim();
         });
+        d.map_sheet = ['ap_sheet_metric', 'ap_sheet_imperial'].map(function (n) { return form.querySelector('[name="' + n + '"]').value; }).filter(Boolean).join(' / ');
         current.setAttribute('data-ap', JSON.stringify(d));
         setTimeout(function () { form.classList.remove('open'); }, 50);
     });

@@ -230,11 +230,26 @@
       </div>
       <div class="tb" id="spc-tools">
         <span class="grip" aria-hidden="true"></span>
+        {{-- Select + Delete (CR 201102026 item 1b): pick a drawn shape or graphic on the map, then Delete. --}}
+        <button type="button" class="mb" data-tool="select" title="Select a shape or graphic on the map; then Delete removes it" aria-label="Select"><i class="fas fa-arrow-pointer"></i></button>
         <button type="button" class="mb" data-tool="point" title="Add a point" aria-label="Add a point"><i class="fas fa-location-dot"></i></button>
         <button type="button" class="mb" data-tool="line" title="Draw a line" aria-label="Draw a line"><i class="fas fa-bezier-curve"></i></button>
         <button type="button" class="mb" data-tool="polygon" title="Mark out a parcel" aria-label="Mark out a parcel"><i class="fas fa-draw-polygon"></i></button>
         <span class="sep" aria-hidden="true"></span>
         <label class="mb tg" title="Snap to beacons and lines"><input type="checkbox" id="spc-snap" checked><i class="fas fa-magnet"></i><span class="sr">Snap</span></label>
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" class="mb" id="spc-delSel" title="Delete the selected shape or graphic (Delete key)" aria-label="Delete selected" disabled><i class="fas fa-trash-can"></i></button>
+        {{-- Sizes (CR 201102026 item 1c): side lengths and areas on the drawn shapes, sized to the map scale. --}}
+        <label class="mb tg" title="Sizes: side lengths and areas on the drawn shapes, sized to the map scale"><input type="checkbox" id="spc-dimsOn" checked><i class="fas fa-ruler-combined"></i><span class="sr">Sizes</span></label>
+      </div>
+      {{-- Map Graphics (CR 201102026 item 1g): notes for looks only (text such as FARMLAND or ROAD, arrows, boxes, a north
+           arrow), as on a printed plan. Not part of the plotting: never sent with the plan, never exported. --}}
+      <div class="tb" id="spc-gfx" role="group" aria-label="Map graphics">
+        <span class="grip" aria-hidden="true"></span>
+        <button type="button" class="mb" data-tool="g-text" title="Map Graphics · Text: click where it goes, then type it" aria-label="Graphic text"><i class="fas fa-font"></i></button>
+        <button type="button" class="mb" data-tool="g-arrow" title="Map Graphics · Arrow: click the start, then the end" aria-label="Graphic arrow"><i class="fas fa-arrow-right-long"></i></button>
+        <button type="button" class="mb" data-tool="g-box" title="Map Graphics · Box: click one corner, then the opposite one" aria-label="Graphic box"><i class="fas fa-vector-square"></i></button>
+        <button type="button" class="mb" data-tool="g-north" title="Map Graphics · North arrow: click where it goes" aria-label="Graphic north arrow"><i class="fas fa-location-arrow" style="transform:rotate(-45deg)"></i></button>
       </div>
     </div>
     <div class="spc-mapbar" role="toolbar" aria-label="Map tools">
@@ -257,6 +272,7 @@
         <button type="button" class="mb" id="spc-sideBtn" title="Put the coordinate system and the beacons beside the map, for more room"><i class="fas fa-table-columns"></i> Entry beside map</button></div>
       <input type="file" id="spc-lyrFile" accept=".zip,.shp,.dbf,.prj,.cpg,.geojson,.json,.kml" multiple hidden>
       <span class="grow"></span>
+      <span class="gridtag" id="spc-scaleTag" title="The map scale at the centre of the map"></span>
       <span class="gridtag" id="spc-gridtag"></span>
       <button type="button" class="full" id="spc-mapFull" title="Full screen"><i class="fas fa-up-right-and-down-left-from-center"></i> <span>Full screen</span></button>
     </div>
@@ -331,7 +347,7 @@
 @if ($spcReview)
 <style>
   /* Review: what the checker does not need is hidden; the system and reference are as uploaded (read only). */
-  .spc-review .spc-topbar-btns, .spc-review .spc-guides, .spc-review .spc-sv-sec, .spc-review #spc-tools,
+  .spc-review .spc-topbar-btns, .spc-review .spc-guides, .spc-review .spc-sv-sec, .spc-review #spc-tools, .spc-review #spc-gfx,
   .spc-review #spc-addLayerBtn, .spc-review #spc-sideBtn, .spc-review .spc-scan-grp, .spc-review #spc-refRows .spc-del,
   .spc-review #spc-refRows .hint, .spc-review > .spc-entry-home .spc-note { display: none !important; }
   .spc-review .spc-sys { pointer-events: none; }

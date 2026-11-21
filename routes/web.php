@@ -2262,3 +2262,9 @@ Route::get('/preview-parcel-templates', function (\Illuminate\Http\Request $requ
 
     return view('deeds.parcel_update.templates.preview', compact('templates', 'type'));
 });
+
+// KLAES-CORE Survey Desktop: installers and latest.json from storage/app/desktop-releases, public, for the app's
+// updater (user, 2026-11-20). /downloads/desktop on its own is the newest installer.
+Route::get('/downloads/desktop/{file}', [\App\Http\Controllers\Api\Desktop\DesktopDownloadController::class, 'file'])
+    ->where('file', \App\Http\Controllers\Api\Desktop\DesktopDownloadController::FILES)->name('desktop-downloads.file');
+Route::get('/downloads/desktop', [\App\Http\Controllers\Api\Desktop\DesktopDownloadController::class, 'latest'])->name('desktop-downloads.latest');

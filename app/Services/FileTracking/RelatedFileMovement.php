@@ -23,6 +23,8 @@ use Illuminate\Support\Facades\Log;
  */
 class RelatedFileMovement
 {
+    private const COMING_HERE = 'On its way to your office.';
+
     public function __construct(private SecretariatFileLogService $log)
     {
     }
@@ -68,6 +70,8 @@ class RelatedFileMovement
                 'can_move'    => $canMove,
                 // Receiving (Log a file manually): any related file not already held here can be logged in with it.
                 'held_here'   => $heldHere,
+                // Sent on to this office and waiting for receipt: ticked first when the main file is received.
+                'coming_here' => $note === self::COMING_HERE,
                 'note'        => $note,
             ];
         }
@@ -354,7 +358,7 @@ class RelatedFileMovement
             return [true, $name, 'Held at your office.', true];
         }
         if ($status === 'pending_acceptance') {
-            return [false, $name, $at === $officeCode ? 'On its way to your office.' : 'In transit to ' . $name . '.', false];
+            return [false, $name, $at === $officeCode ? self::COMING_HERE : 'In transit to ' . $name . '.', false];
         }
         if (strtoupper((string) $tracker->status) === FileTracker::STATUS_COMPLETED) {
             return [false, $name, 'Last at ' . ($name ?: 'another office') . ' (movement closed).', false];

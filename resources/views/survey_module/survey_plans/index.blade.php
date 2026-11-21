@@ -79,6 +79,7 @@
 @endunless
 
 @include('survey_module.survey_plans._application_plan_form')
+@include('survey_module.survey_plans._public_plan_form')
 
 <style>
     .spm-tabs { display: flex; gap: 4px; border-bottom: 2px solid #e5e7eb; margin: 4px 0 12px; flex-wrap: wrap; }
@@ -170,6 +171,15 @@
                                             data-ap-ref="{{ $row->upload_ref }}" data-ap-save="{{ route('survey-module.survey-plans.application-plan.save', $row) }}"
                                             data-ap="{{ json_encode(\App\Models\Survey\SurveyApplicationPlan::entriesFor($row)) }}">
                                         <i data-lucide="file-badge" class="w-4 h-4 text-gray-500"></i> Application Plan
+                                    </button>
+                                    @endif
+                                    {{-- Public Plan (user, 2026-11-21): plans sent to GKN are public; printed in the GURJIYA / BIGGIE 1 format. --}}
+                                    @if ($row->unit === \App\Models\Survey\SurveyPlanUpload::UNIT_GKN && \App\Models\Survey\SurveyPublicPlan::installed())
+                                    <button type="button" class="{{ $svItem }} w-full text-left" @click="open = false; spOpenPublicPlan($el)"
+                                            data-pp-ref="{{ $row->upload_ref }}" data-pp-save="{{ route('survey-module.survey-plans.public-plan.save', $row) }}"
+                                            data-pp-beacons="{{ json_encode($row->referenceBeacons->pluck('beacon_no')->map(fn ($b) => (string) $b)->values()) }}"
+                                            data-pp="{{ json_encode(\App\Models\Survey\SurveyPublicPlan::entriesFor($row)) }}">
+                                        <i data-lucide="map" class="w-4 h-4 text-gray-500"></i> Public Plan
                                     </button>
                                     @endif
                                 </div>

@@ -84,6 +84,9 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         // The Ministry's Application Plan form filled from the upload, the parcel on the map in its frame (user, 2026-11-17).
         Route::get('/{plan}/application-plan', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'applicationPlan'])->whereNumber('plan')->name('application-plan');
         Route::post('/{plan}/application-plan', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'saveApplicationPlan'])->whereNumber('plan')->name('application-plan.save');
+        // The public (GKN) plan in the Ministry samples' format, GURJIYA / BIGGIE 1 (user, 2026-11-21).
+        Route::get('/{plan}/public-plan', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'publicPlan'])->whereNumber('plan')->name('public-plan');
+        Route::post('/{plan}/public-plan', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'savePublicPlan'])->whereNumber('plan')->name('public-plan.save');
         Route::get('/portal', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'portalPlans'])->name('portal');
         Route::get('/{plan}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'show'])->whereNumber('plan')->name('show');
         Route::post('/{plan}/corrections', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'corrections'])->whereNumber('plan')->name('corrections');
@@ -266,6 +269,10 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
 
     /* ---------------------------------- GKN ---------------------------------- */
     Route::prefix('gkn')->name('gkn.')->group(function () {
+        // Register File (user, 2026-11-21): accept a file into the department, then send it to a unit.
+        Route::get('/register-file', [\App\Http\Controllers\Survey\GknRegisterFileController::class, 'index'])->name('register-file.index');
+        Route::post('/register-file', [\App\Http\Controllers\Survey\GknRegisterFileController::class, 'store'])->name('register-file.store');
+        Route::post('/register-file/{file}/send', [\App\Http\Controllers\Survey\GknRegisterFileController::class, 'send'])->whereNumber('file')->name('register-file.send');
         // Plot Showing Register, Resettlement + Direct Allocation, with the actions (CR 03112026 item 1).
         Route::get('/plot-showing', [PlotConfirmationController::class, 'gkn'])->name('plot-showing');
         Route::get('/plot-showing/export', [PlotConfirmationController::class, 'gknExport'])->name('plot-showing.export');
@@ -554,6 +561,8 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
     /* ---------------------------------- Tools ---------------------------------- */
     Route::prefix('tools')->name('tools.')->group(function () {
         Route::get('/gis', [DashboardController::class, 'gis'])->name('gis');
+        // Geo-informatics > Digital Map (CR 201102026 item 1h): the Digital Plotting map as a tool; nothing is saved.
+        Route::get('/digital-map', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'digitalMap'])->name('digital-map');
 
         Route::get('/plot-allocation', [PlotAllocationController::class, 'index'])->name('plot-allocation');
         Route::post('/plot-allocation', [PlotAllocationController::class, 'store'])->name('plot-allocation.store');

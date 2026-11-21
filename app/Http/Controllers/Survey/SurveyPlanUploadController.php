@@ -32,13 +32,18 @@ class SurveyPlanUploadController extends Controller
         return $this->page($r, null);
     }
 
+    // Checking & Passing (Survey Plan): the head of each unit only (user, 2026-11-21).
     public function gkn(Request $r)
     {
+        abort_unless(Plan::isUnitHead(Auth::user(), Plan::UNIT_GKN), 403, 'Checking & Passing is for the Head of GKN Unit.');
+
         return $this->page($r, Plan::UNIT_GKN);
     }
 
     public function examination(Request $r)
     {
+        abort_unless(Plan::isUnitHead(Auth::user(), Plan::UNIT_EV), 403, 'Checking & Passing is for the Head of Examination/Verification.');
+
         return $this->page($r, Plan::UNIT_EV);
     }
 
@@ -75,6 +80,7 @@ class SurveyPlanUploadController extends Controller
             ],
             'rows'      => $this->listQuery($r, $unit, $scope)
                 ->when(\App\Models\Survey\SurveyApplicationPlan::installed(), fn ($q) => $q->with('applicationPlan'))
+                ->when(\App\Models\Survey\SurveyPublicPlan::installed(), fn ($q) => $q->with(['publicPlan', 'referenceBeacons']))
                 ->with('files')   // the row menu's plotted data (2026-11-18)
                 ->paginate(25)->withQueryString(),
             'term'      => trim((string) $r->query('q', '')),
@@ -186,6 +192,12 @@ class SurveyPlanUploadController extends Controller
      * ------------------------------------------------------------------------------------------------ */
 
     /** Survey Plan Check, blank: the coordinate system and reference coordinate entered by hand (user, 2026-11-12). */
+    /** Geo-informatics > Digital Map (CR 201102026 item 1h): the Digital Plotting map on its own, as a tool. */
+    public function digitalMap()
+    {
+        return view('survey_module.survey_plans.digital_map');
+    }
+
     public function check()
     {
         return view('survey_module.survey_plans.check', ['plan' => null, 'prefill' => null]);
@@ -210,7 +222,8 @@ class SurveyPlanUploadController extends Controller
                 'others' => $beacons->map($row)->values()->all(),
                 'closed' => ! empty($pd['closed']),
                 'note'   => 'Digital plotting <b>' . e($plan->upload_ref) . '</b> (' . e($plan->plan_type) . ($place !== '' ? ', ' . e($place) : '') . '): '
-                    . $beacons->count() . ' beacons as plotted' . (($pd['mode'] ?? '') === 'brg' ? ' by bearing and distance' : '') . ', in traverse order.',
+                    . $beacons->count() . (($pd['mode'] ?? '') === 'digitized' ? ' corners digitized by hand on the map (no beacon numbers).'
+                        : ' beacons as plotted' . (($pd['mode'] ?? '') === 'brg' ? ' by bearing and distance' : '') . ', in traverse order.'),
             ]]);
         }
         $note = 'Filled in from upload <b>' . e($plan->upload_ref) . '</b> (' . e($plan->plan_type) . ($place !== '' ? ', ' . e($place) : '') . ')'
@@ -279,6 +292,91 @@ class SurveyPlanUploadController extends Controller
         ]);
     }
 
+    /**
+     * The public (GKN) plan, printed in the format of the Ministry's samples (user, 2026-11-21): GURJIYA for a single
+     * plot, BIGGIE 1 for a layout. The Application Plan stays the private one.
+     */
+    public function publicPlan(Plan $plan)
+    {
+        abort_unless(\App\Models\Survey\SurveyPublicPlan::installed(), 404);
+        $plan->load('referenceBeacons');
+
+        return view('survey_module.survey_plans.public_plan', [
+            'pp' => \App\Models\Survey\SurveyPublicPlan::entriesFor($plan),
+            'beacons' => $plan->referenceBeacons
+                ->map(fn ($b) => ['no' => (string) $b->beacon_no, 'e' => $b->coord_x, 'n' => $b->coord_y])->all(),
+            'coordSystemLabel' => $plan->coord_system_label ?: Plan::COORD_SYSTEMS['26332'],
+            'planRef' => $plan->upload_ref,
+        ]);
+    }
+
+    public function savePublicPlan(Request $r, Plan $plan)
+    {
+        $PP = \App\Models\Survey\SurveyPublicPlan::class;
+        $AP = \App\Models\Survey\SurveyApplicationPlan::class;
+        abort_unless($PP::installed(), 404);
+        $rules = [];
+        foreach (array_keys($PP::FIELDS) as $k) {
+            $rules[$k] = ['nullable', 'string', 'max:' . (in_array($k, ['description', 'note', 'prepared_by', 'granted_to'], true) ? 300 : 120)];
+        }
+        $rules['kind'] = ['required', \Illuminate\Validation\Rule::in($PP::KINDS)];
+        $rules['scale'] = ['nullable', 'in:' . implode(',', $AP::SCALES)];
+        $rules['survey_date'] = ['nullable', 'date'];
+        $rules['total_plots'] = ['nullable', 'integer', 'min:1', 'max:100000'];
+        $rules['metric_sheet'] = ['nullable', \Illuminate\Validation\Rule::in(\App\Services\Survey\MapSheets::METRIC)];
+        $rules['imperial_sheet'] = ['nullable', \Illuminate\Validation\Rule::in(array_keys(\App\Services\Survey\MapSheets::IMPERIAL))];
+        // The beacon whose UTM coordinates are printed: one of the plan's own.
+        $rules['coord_beacon'] = ['nullable', \Illuminate\Validation\Rule::in($plan->referenceBeacons()->pluck('beacon_no')->map(fn ($b) => (string) $b)->all())];
+        // TP No. and the names: a list, or Other + specify (development standard 6), as on the Application Plan.
+        $tpNos = $AP::planNoChoices();
+        $rules['tp_no'] = ['nullable', \Illuminate\Validation\Rule::in([...$tpNos, $AP::OTHER])];
+        $rules['tp_no_other'] = ['nullable', 'required_if:tp_no,' . $AP::OTHER, 'string', 'max:120'];
+        $people = $AP::peopleChoices();
+        $peopleKeys = array_map('mb_strtolower', $people);
+        foreach ($PP::PEOPLE_FIELDS as $k) {
+            $rules[$k] = ['nullable', 'string', 'max:120', function ($attr, $v, $fail) use ($peopleKeys, $AP) {
+                if ($v !== $AP::OTHER && ! in_array(mb_strtolower(trim((string) $v)), $peopleKeys, true)) $fail('Choose a name from the list, or Other.');
+            }];
+            $rules[$k . '_other'] = ['nullable', 'required_if:' . $k . ',' . $AP::OTHER, 'string', 'max:120'];
+        }
+        $d = $r->validate($rules, [
+            'kind.required' => 'Choose the kind of plan: Final Survey Plan or Layout (Composite) Plan.',
+            'scale.in' => 'Choose a scale from the list, or Auto.',
+            'survey_date.date' => 'Date must be a date.',
+            'total_plots.integer' => 'Total No. of Plots must be a whole number.',
+            'metric_sheet.in' => 'Choose the Metric map sheet from the list.',
+            'imperial_sheet.in' => 'Choose the Imperial map sheet from the list.',
+            'coord_beacon.in' => 'Choose one of the plan\'s beacons for the UTM coordinates.',
+            'tp_no.in' => 'Choose the TP No. from the list, or Other.',
+            'tp_no_other.required_if' => 'Specify the TP No.',
+            '*_other.required_if' => 'Specify the name.',
+        ], $PP::FIELDS + ['tp_no_other' => 'Specify TP No.']);
+        foreach ($PP::PEOPLE_FIELDS as $k) {
+            if (($d[$k] ?? null) === $AP::OTHER) $d[$k] = $AP::matchChoice(\App\Services\CadastralDept\Normalise::text($d[$k . '_other']), $people);
+        }
+        if (($d['tp_no'] ?? null) === $AP::OTHER) {
+            $d['tp_no'] = $AP::matchChoice(\App\Services\CadastralDept\Normalise::text($d['tp_no_other']), $tpNos);
+        }
+
+        $N = \App\Services\CadastralDept\Normalise::class;
+        $fields = [];
+        foreach (array_keys($PP::FIELDS) as $k) {
+            $v = $N::text($d[$k] ?? null);
+            $fields[$k] = match (true) {
+                in_array($k, [...$PP::PEOPLE_FIELDS, 'granted_to'], true) => app(\App\Services\Survey\CompensationListReader::class)->personName($v),
+                default => $v,
+            };
+        }
+
+        $row = $PP::query()->firstOrNew(['survey_plan_upload_id' => $plan->id]);
+        $before = $row->exists ? $row->fields : null;
+        $row->fields = $fields;
+        $row->save();
+        \Illuminate\Support\Facades\Log::info('Public Plan details saved', ['plan' => $plan->upload_ref, 'by' => Auth::id(), 'before' => $before, 'after' => $fields]);
+
+        return redirect()->route('survey-module.survey-plans.public-plan', $plan);
+    }
+
     /** The tracking ID of an indexed file, by its file number (or the temporary number of a (T) file); null if none. */
     private function trackingIdFor(string $fileNo): ?string
     {
@@ -334,7 +432,12 @@ class SurveyPlanUploadController extends Controller
             $rules[$k . '_other'] = ['nullable', 'required_if:' . $k . ',' . $AP::OTHER, 'string', 'max:120'];
         }
         $rules['amount_paid'] = ['nullable', 'numeric', 'min:0', 'max:999999999999'];
+        // Map Sheet: the upload form's two sheet lists (user, 2026-11-21), kept as one entry "A1 / 35SE".
+        $rules['ap_sheet_metric'] = ['nullable', \Illuminate\Validation\Rule::in(\App\Services\Survey\MapSheets::METRIC)];
+        $rules['ap_sheet_imperial'] = ['nullable', \Illuminate\Validation\Rule::in(array_keys(\App\Services\Survey\MapSheets::IMPERIAL))];
         $d = $r->validate($rules, [
+            'ap_sheet_metric.in' => 'Choose the Metric map sheet from the list.',
+            'ap_sheet_imperial.in' => 'Choose the Imperial map sheet from the list.',
             'surveyed_by_other.required_if' => 'Specify who surveyed it.',
             'checked_by_other.required_if' => 'Specify who checked it.',
             'passed_by_other.required_if' => 'Specify who passed it.',
@@ -346,6 +449,7 @@ class SurveyPlanUploadController extends Controller
             'plan_no.in' => 'Choose the Plan No. from the list, or Other.',
             'plan_no_other.required_if' => 'Specify the Plan No.',
         ], $AP::FIELDS + ['purpose_other' => 'Specify purpose', 'plan_no_other' => 'Specify Plan No.', 'surveyed_by_other' => 'Specify Surveyed by', 'checked_by_other' => 'Specify Checked by', 'passed_by_other' => 'Specify Passed by']);
+        $d['map_sheet'] = collect([$d['ap_sheet_metric'] ?? null, $d['ap_sheet_imperial'] ?? null])->filter()->implode(' / ');
         foreach ($AP::PEOPLE_FIELDS as $k) {
             if (($d[$k] ?? null) === $AP::OTHER) $d[$k] = $AP::matchChoice(\App\Services\CadastralDept\Normalise::text($d[$k . '_other']), $people);
         }

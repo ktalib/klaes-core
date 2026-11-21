@@ -1,0 +1,11 @@
+{
+  "version": "0.2.5",
+  "released": "2026-11-21",
+  "minimum_version": "",
+  "notes": "\u2022 Map Graphics: text, arrows, boxes and a north arrow on the map, for looks only\n\u2022 Side lengths on drawn lines and polygons, sized to the map scale (Measure > Show Side Lengths)\n\u2022 Select and Delete work on graphics too",
+  "installer": {
+    "url": "https://app.klaes.ng/downloads/desktop/KLAES-CORE-Survey-Desktop-Setup-0.2.5.exe",
+    "sha256": "7892124b61f7eefbada49e694c80e245fee7f645fb719c241b1221a43464e5a0",
+    "size": 212066599
+  }
+}

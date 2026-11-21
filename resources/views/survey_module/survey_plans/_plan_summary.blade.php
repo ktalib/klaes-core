@@ -12,6 +12,9 @@
   // KLAES plan page shows Details / Reference Beacons / Files as tabs (user, 2026-11-12); the portal keeps cards.
   $spTabs = $spTabs ?? false;
   $spDigital = $plan->isDigital();
+  // The checking unit's marked pages that are pictures: they open in the viewer (CR 201102026 items 1d-1f).
+  $spMarked = $plan->files->where('kind', \App\Models\Survey\SurveyPlanFile::KIND_CORRECTION)
+      ->filter(fn ($f) => str_starts_with((string) $f->file_mime, 'image/') || preg_match('/\.(jpe?g|png|gif|webp)$/i', (string) $f->file_name))->values();
   $plotUrl = $plotUrl ?? null;
   $spSize = fn ($b) => $b ? ($b >= 1048576 ? number_format($b / 1048576, 1) . ' MB' : max(1, round($b / 1024)) . ' KB') : '';
 @endphp
@@ -34,6 +37,7 @@
   .sptrk-box-4 { --sp-c: #6d28d9; --sp-bg: #f5f3ff; }
   .sptrk-box .t .fa-check { color: #059669; }
   .sptrk-box.now { border-color: var(--sp-c); box-shadow: 0 0 0 2px var(--sp-c); }
+  .sptrk-box .sptrk-mark { margin-top: 8px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--sp-c); background: #fff; color: var(--sp-c); font-size: 12px; font-weight: 700; cursor: pointer; }
   .sp-kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 16px; }
   .sp-kv div span { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #6b7280; }
   .sp-kv div strong { font-weight: 600; color: #111827; word-break: break-word; }
@@ -74,6 +78,10 @@
             {{-- "Step 1", "Step 2" … rather than bare numbers (user, 2026-11-20). --}}
             @foreach (SpPlan::STAGE_STEPS[$n] as $spStep)<li><span class="sptrk-n">Step {{ $loop->iteration }}:</span> {{ $spStep }}</li>@endforeach
           </ol>
+        @endif
+        {{-- The marked plan opens from Stage 1 and Stage 3 too (CR 201102026 items 1d, 1e). --}}
+        @if (in_array($n, [1, 3], true) && $spMarked->isNotEmpty())
+          <button type="button" class="sptrk-mark" data-mi-open="marked" data-mi-src="{{ $fileUrl($spMarked->first()) }}"><i class="fas fa-image"></i> View marked plan ({{ $spMarked->count() }})</button>
         @endif
       </div>
     @endforeach
@@ -163,14 +171,16 @@
           @endif
         </tr>
         @foreach ($plan->files as $f)
+          {{-- A correction sent as a picture has its own line, marked as such, and opens in the viewer (CR 201102026 item 1f). --}}
+          @php $spIsMark = $spMarked->contains('id', $f->id); @endphp
           <tr>
             <td>{{ $loop->iteration + 1 }}</td>
-            <td style="white-space:nowrap;">{{ $f->stage }} · {{ $f->kind_label }}</td>
+            <td style="white-space:nowrap;">{{ $f->stage }} · {{ $f->kind_label }}@if ($spIsMark) <span style="display:inline-block;margin-left:4px;padding:1px 7px;border-radius:999px;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;font-size:11px;font-weight:700;">Marked image</span>@endif</td>
             <td>{{ $f->file_name ?: 'File' }} <span style="color:#6b7280;">{{ $spSize($f->file_size) }}</span></td>
             <td style="max-width:360px;">{{ $f->note ?: '—' }}</td>
             <td>{{ $f->by_name }}</td>
             <td style="white-space:nowrap;">{{ $f->created_at?->format('d M Y H:i') }}</td>
-            <td><a class="sp-link" href="{{ $fileUrl($f) }}" target="_blank" rel="noopener">Download</a></td>
+            <td style="white-space:nowrap;">@if ($spIsMark)<a class="sp-link" href="{{ $fileUrl($f) }}" data-mi-open="marked" data-mi-src="{{ $fileUrl($f) }}">View</a> · @endif<a class="sp-link" href="{{ $fileUrl($f) }}" target="_blank" rel="noopener">Download</a></td>
           </tr>
         @endforeach
       </tbody>
@@ -180,3 +190,6 @@
 @if ($spTabs)
 </div>
 @endif
+{{-- The viewer the marked-plan links open; its pages are listed (hidden) here so it works on every page that shows this summary. --}}
+<div hidden>@foreach ($spMarked as $f)<span data-mi-src="{{ $fileUrl($f) }}" data-mi-group="marked" data-mi-name="{{ $f->file_name ?: 'Marked page ' . $loop->iteration }}"></span>@endforeach</div>
+@include('survey_module.survey_plans._marked_images', ['miFiles' => []])

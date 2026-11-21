@@ -1648,25 +1648,70 @@ window.secretariatFileLog = function (config) {
         async receiveProfile(unit = null) {
             const d = this.profile.data;
             if (!d) return;
+            const nonFile = !!d.file.non_file;
+            const viaScan = this.scan.matches.length > 0;
+            const rel = nonFile ? { related: [], shown: [] } : await this.askRelatedReceive(d.file.file_number);
+            if (!rel) return;
             await this.receive({
-                entry_type: d.file.non_file ? 'non_file' : (d.file.indexed ? 'file' : 'unindexed'),
+                entry_type: nonFile ? 'non_file' : (d.file.indexed ? 'file' : 'unindexed'),
                 tracker_id: d.tracker ? d.tracker.id : null,
                 file_number: d.file.file_number,
                 file_title: d.file.file_title,
-                received_via: this.scan.matches.length ? 'scan' : 'manual',
+                received_via: viaScan ? 'scan' : 'manual',
                 ...this.receiveUnitFields(unit),
-            }, null, { purpose: this.historyMeta().request_purpose_name, label: d.file.file_number || d.file.file_title });
+                ...(rel.related.length ? { related: rel.related } : {}),
+            }, null, { purpose: this.historyMeta().request_purpose_name, label: d.file.file_number || d.file.file_title, shownRelated: rel.shown });
         },
 
         async receivePending(row, unit = null) {
+            const nonFile = row.file_type === 'NON_FILE';
+            const rel = nonFile ? { related: [], shown: [] } : await this.askRelatedReceive(row.file_number);
+            if (!rel) return;
             await this.receive({
-                entry_type: row.file_type === 'NON_FILE' ? 'non_file' : 'file',
+                entry_type: nonFile ? 'non_file' : 'file',
                 tracker_id: row.id,
                 file_number: row.file_number,
                 file_title: row.file_title,
                 received_via: 'manual',
                 ...this.receiveUnitFields(unit),
-            }, null, { purpose: row.purpose, officer: row.to_officer, label: row.file_number || row.file_title });
+                ...(rel.related.length ? { related: rel.related } : {}),
+            }, null, { purpose: row.purpose, officer: row.to_officer, label: row.file_number || row.file_title, shownRelated: rel.shown });
+        },
+
+        // Receive button / profile / scan (user, 2026-11-21): a file sent alone may still arrive with its related
+        // files, so before receiving, any related file not held here is offered to log in with it (as on Log a file
+        // manually). Ones already on their way here start ticked. Resolves to { related, shown }, or null when
+        // cancelled; no related files (or a failed lookup) means receive the file alone.
+        async askRelatedReceive(fileNumber) {
+            const none = { related: [], shown: [] };
+            if (!fileNumber || !window.Swal) return none;
+            let files = [];
+            try {
+                const data = await this.request(this.urls.related + '?' + new URLSearchParams({ office: this.office, file_number: fileNumber }));
+                files = (data.files || []).filter(f => !f.held_here);
+            } catch (e) {
+                return none;
+            }
+            if (!files.length) return none;
+
+            const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const rows = files.map((f, i) => '<label style="display:flex;gap:8px;align-items:flex-start;text-align:left;padding:6px 0;border-bottom:1px solid #f1f5f9;cursor:pointer;">'
+                + '<input type="checkbox" class="rel-pick" data-i="' + i + '"' + (f.coming_here ? ' checked' : '') + ' style="margin-top:3px;">'
+                + '<span><strong>' + esc(f.file_number) + '</strong>' + (f.file_title ? ' — ' + esc(String(f.file_title).toUpperCase()) : '')
+                + '<br><small style="color:' + (f.coming_here ? '#15803d' : '#64748b') + ';">'
+                + esc(f.tracker_id ? 'Now: ' + f.note : 'No tracker yet: one is created here.') + '</small></span></label>').join('');
+            const ask = await Swal.fire({
+                title: 'Related files',
+                html: '<p style="font-size:14px;margin-bottom:8px;text-align:left;">' + esc(fileNumber) + ' has ' + files.length + ' related file' + (files.length > 1 ? 's' : '')
+                    + ' not at your office. Tick any that came in with it: they are received here in the same movement.</p>'
+                    + '<div style="max-height:320px;overflow-y:auto;">' + rows + '</div>',
+                showCancelButton: true, confirmButtonText: 'Receive', cancelButtonText: 'Cancel',
+                confirmButtonColor: '#16a34a', reverseButtons: true,
+                preConfirm: () => Array.from(Swal.getPopup().querySelectorAll('.rel-pick:checked')).map(el => files[+el.dataset.i].file_number),
+            });
+            if (!ask.isConfirmed) return null;
+
+            return { related: ask.value || [], shown: files.map(f => String(f.file_number).toUpperCase()) };
         },
 
         // Files logged before the request purpose / receiving officer existed have
@@ -1770,7 +1815,10 @@ window.secretariatFileLog = function (config) {
                 }
                 this.notify(data.action === 'already_here' ? 'info' : 'success', data.message);
                 if (onDone) onDone(data);
-                if (data.group_waiting && data.group_waiting.length) await this.receiveGroup(data.group_waiting);
+                // Files already offered in the Related files pop-up are not asked about twice.
+                const shown = hint.shownRelated || [];
+                const waiting = (data.group_waiting || []).filter(w => !shown.includes(String(w.file_number || '').toUpperCase()));
+                if (waiting.length) await this.receiveGroup(waiting);
                 await this.loadLists();
                 if (this.profile.open) {
                     if (!this.profile.data || !this.profile.data.tracker) {

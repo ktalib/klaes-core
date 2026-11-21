@@ -28,6 +28,22 @@ class SurveyPlanUpload extends SurveyModel
         self::UNIT_EV  => 'Survey - Examination/Verification',
     ];
 
+    /**
+     * Checking & Passing (Survey Plan) is for the head of each unit only (user, 2026-11-21): under GKN > Head of GKN
+     * Unit, and Examination/Verification > Head of Examination/Verification.
+     */
+    public const HEAD_ROLES = [
+        self::UNIT_GKN => 'Survey - Head of GKN Unit',
+        self::UNIT_EV  => 'Survey - Head of Examination/Verification',
+    ];
+
+    public static function isUnitHead(?\App\Models\User $u, string $unit): bool
+    {
+        if (! $u) return false;
+
+        return $u->isSuperAdmin() || (isset(self::HEAD_ROLES[$unit]) && $u->canDo(self::HEAD_ROLES[$unit], 'view'));
+    }
+
     public const TYPES = ['Final Survey Plan', 'Application Plan'];
 
     public const FILE_TYPES = ['pdf', 'jpg', 'jpeg', 'png', 'tif', 'tiff'];
@@ -197,6 +213,12 @@ class SurveyPlanUpload extends SurveyModel
     public function applicationPlan()
     {
         return $this->hasOne(SurveyApplicationPlan::class, 'survey_plan_upload_id');
+    }
+
+    /** The public (GKN) plan print's saved entries (user, 2026-11-21). */
+    public function publicPlan()
+    {
+        return $this->hasOne(SurveyPublicPlan::class, 'survey_plan_upload_id');
     }
 
     public function referenceBeacons()

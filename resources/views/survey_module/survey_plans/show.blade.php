@@ -136,6 +136,10 @@
       @if ($plan->file_path)<a class="btn btn-secondary btn-sm" href="{{ route('survey-module.survey-plans.file', $plan) }}" target="_blank" rel="noopener"><i class="fas fa-eye"></i> Preview plan</a>@endif
       @if ($isDigital)<a class="btn btn-secondary btn-sm" href="{{ $plotUrl }}" target="_blank" rel="noopener"><i class="fas fa-map-location-dot"></i> Preview on the map</a>@endif
     </div>
+    {{-- The marked plan under Stage 1 too (CR 201102026 item 1e). --}}
+    @if ($corrections->isNotEmpty())
+      <div style="display:grid;gap:6px;margin-top:10px;">@include('survey_module.survey_plans._marked_images', ['miFiles' => $corrections, 'miTitle' => 'Marked plan · corrections from ' . $plan->unit])</div>
+    @endif
   </div>
 
   {{-- ============ Stage 2 · Check: the checking unit, back to the surveyor ============ --}}
@@ -275,9 +279,8 @@
           <div class="h"><span class="n">1</span> Correct <span class="sp-step">Stage 3 · Step 1 of 3</span> <span class="sub">{{ $hasCorrections ? 'corrections from ' . $plan->unit : 'skipped: no corrections' }}</span></div>
             <p class="sp-stepdesc">Fix what the checking unit marked, if anything.</p>
           @if ($hasCorrections)
-            @foreach ($corrections as $c)
-              <div><a class="btn btn-secondary btn-sm" href="{{ $fileUrl($c) }}" target="_blank" rel="noopener"><i class="fas fa-download"></i> {{ $c->file_name }}</a></div>
-            @endforeach
+            {{-- Open the marked plan here, not only download it (CR 201102026 item 1d). --}}
+            @include('survey_module.survey_plans._marked_images', ['miFiles' => $corrections, 'miTitle' => 'Marked plan: click a page to open it'])
             <p><strong>What to correct:</strong> {{ $plan->check_note ?: optional($corrections->last())->note }}</p>
           @else
             <p>{{ $plan->unit }} found no corrections. Go on to produce the final survey plan.</p>
@@ -303,6 +306,8 @@
     <div class="sp-box off">
       <div class="h"><span class="n">3</span> Stage 3 · Final Survey Plan <span class="sub">{{ $plan->uploaded_by_name }}</span></div>
       <p>With {{ $plan->uploaded_by_name }}{{ $plan->source === 'portal' ? ' on the KN-MLPP-SG portal' : '' }} to {{ $plan->check_result === 'corrections' ? 'correct it, produce' : 'produce' }} the final survey plan and upload it.</p>
+      {{-- The marked plan opens here too (CR 201102026 item 1d). --}}
+      @if ($corrections->isNotEmpty())<div style="display:grid;gap:6px;">@include('survey_module.survey_plans._marked_images', ['miFiles' => $corrections, 'miTitle' => 'Marked plan sent back: click a page to open it'])</div>@endif
     </div>
   @endif
 

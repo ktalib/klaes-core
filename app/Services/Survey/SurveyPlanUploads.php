@@ -161,6 +161,9 @@ class SurveyPlanUploads
     {
         $rows = [];
         $errors = [];
+        // Digitized by hand on the map (CR 201102026 item 1a): the corners of the shape drawn there are sent as the
+        // beacons (X1 ...). The reference-beacon and three-beacon checks are released for these; only the numbers are checked.
+        $digitized = $r->input('digitized') === '1';
         foreach (array_values((array) $r->input('beacons', [])) as $i => $b) {
             $no = strtoupper(trim(preg_replace('/\s+/', ' ', (string) ($b['beacon_no'] ?? ''))));
             $x = trim(str_replace([',', ' '], '', (string) ($b['x'] ?? '')));
@@ -177,11 +180,13 @@ class SurveyPlanUploads
                 'beacon_no' => mb_substr($no !== '' ? $no : 'X' . $n, 0, 60),
                 'coord_x'   => mb_substr($x, 0, 40),
                 'coord_y'   => mb_substr($y, 0, 40),
-                'source'    => in_array($b['source'] ?? '', ['captured', 'extant'], true) ? $b['source'] : 'typed',
+                'source'    => $digitized ? 'digitized' : (in_array($b['source'] ?? '', ['captured', 'extant'], true) ? $b['source'] : 'typed'),
             ];
         }
-        if (count($rows) < 3) {
-            $errors['beacons'] = 'Plot the plan first: at least three beacons, by X / Y or by bearing and distance.';
+        if ($digitized && ! $rows) {
+            $errors['beacons'] = 'Digitize the plot on the map first: draw it with the Polygon or Line tool.';
+        } elseif (! $digitized && count($rows) < 3) {
+            $errors['beacons'] = 'Plot the plan first: at least three beacons by X / Y or by bearing and distance, or digitize it on the map.';
         }
         if (count($rows) > 500) {
             $errors['beacons'] = 'A plan can have at most 500 beacons.';
@@ -217,7 +222,7 @@ class SurveyPlanUploads
         }
 
         return [
-            'mode' => ($in['mode'] ?? '') === 'brg' ? 'brg' : 'xy',
+            'mode' => in_array($in['mode'] ?? '', ['brg', 'digitized'], true) ? $in['mode'] : 'xy',
             'closed' => (bool) ($in['closed'] ?? false),
             'lines' => $lines,
             'closing_error_m' => $num($in['closing_error'] ?? null, 0, 1e6),

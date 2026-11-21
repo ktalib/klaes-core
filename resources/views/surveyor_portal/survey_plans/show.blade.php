@@ -36,9 +36,8 @@
                     <div style="border:1.5px solid #d1d5db;border-radius:10px;padding:14px;display:grid;gap:8px;align-content:start;{{ $hasCorrections ? '' : 'opacity:.55;' }}">
                         <strong>1. Correct</strong>
                         @if ($hasCorrections)
-                            @foreach ($corrections as $c)
-                                <a class="ks-btn" href="{{ $fileUrl($c) }}" target="_blank" rel="noopener"><i data-lucide="download" class="w-4 h-4"></i> {{ $c->file_name }}</a>
-                            @endforeach
+                            {{-- Open the marked plan here, not only download it (CR 201102026 item 1d). --}}
+                            @include('survey_module.survey_plans._marked_images', ['miFiles' => $corrections, 'miTitle' => 'Marked plan: click a page to open it'])
                             <p class="ks-help" style="margin:0;"><strong>What to correct:</strong> {{ $plan->check_note ?: optional($corrections->last())->note }}</p>
                         @else
                             <p class="ks-help" style="margin:0;">Skipped: no corrections.</p>
