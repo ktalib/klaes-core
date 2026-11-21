@@ -128,6 +128,10 @@ class LandRofoController extends Controller
                 $childSerials[$sc->document_id] ??= $codeService->formatForDisplay($sc->code);
             }
         }
+        $recordVersionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => $children->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
+        $recordLatestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => $children->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
 
         return response()->json([
             'success'  => true,
@@ -137,6 +141,13 @@ class LandRofoController extends Controller
                 'id'             => $c->id,
                 'seq'            => $c->batch_seq ?: ($i + 1),
                 'file_number'    => $c->file_number,
+                'version'        => (int) ($recordVersionCounts[$c->id] ?? 1),
+                'versions_url'   => route('land-recommendations.record-versions', $c->id),
+                'updated_by'     => $recordLatestEdits[$c->id]['by'] ?? null,
+                'updated_at'     => $recordLatestEdits[$c->id]['at'] ?? null,
+                'updated_at_display' => !empty($recordLatestEdits[$c->id]['at'])
+                    ? \Illuminate\Support\Carbon::parse($recordLatestEdits[$c->id]['at'])->format('Y-m-d h:i A')
+                    : null,
                 'applicant_name' => $c->applicant_name,
                 'applicant_phone'=> $c->applicant_phone,
                 'plot_number'    => $c->plot_number,
@@ -664,7 +675,12 @@ class LandRofoController extends Controller
                 ->pluck('total', 'rofo_batch_id')
             : collect();
 
-        return view('land_rofos.index', compact('recommendations', 'PageTitle', 'landUses', 'stats', 'availableSerials', 'ossViewOnly', 'rofoSerials', 'tab', 'printDates', 'whiteCopyLocked', 'whiteCopyDone', 'batchSizes', 'batchMemberIds', 'rofoBatches', 'rofoBatchCount', 'rofoBatchCreators', 'rofoBatchChildTotals'));
+        $recordVersionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => $recommendations->getCollection()->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
+        $recordLatestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => $recommendations->getCollection()->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
+
+        return view('land_rofos.index', compact('recommendations', 'PageTitle', 'landUses', 'stats', 'availableSerials', 'ossViewOnly', 'rofoSerials', 'tab', 'printDates', 'whiteCopyLocked', 'whiteCopyDone', 'batchSizes', 'batchMemberIds', 'rofoBatches', 'rofoBatchCount', 'rofoBatchCreators', 'rofoBatchChildTotals', 'recordVersionCounts', 'recordLatestEdits'));
     }
 
     /**

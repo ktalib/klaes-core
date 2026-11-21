@@ -287,6 +287,7 @@ Route::middleware(['auth'])->group(function () {
     Route::prefix('lands-one-stop-shop')->name('lands-one-stop-shop.')->group(function () {
         // Specific routes first (before {id} wildcard)
         Route::get('/applications/op-resettlement', [OpResettlementApplicationController::class, 'index'])->name('applications.index');
+        Route::get('/applications/op-resettlement/versions/{entity}/{id}', [OpResettlementApplicationController::class, 'recordVersions'])->name('applications.record-versions')->where(['entity' => 'oss_pra|oss_ic', 'id' => '[0-9]+']);
         Route::put('/applications/op-resettlement/{id}/update-land-use', [OpResettlementApplicationController::class, 'updateLandUse'])->name('applications.update-land-use')->where('id', '[0-9]+');
         Route::put('/applications/op-resettlement/{id}/update-details', [OpResettlementApplicationController::class, 'updateDetails'])->name('applications.update-details')->where('id', '[0-9]+|pra-[0-9]+|ic-[0-9]+');
         Route::get('/applications/op-resettlement/pra-transactions', [OpResettlementApplicationController::class, 'praTransactions'])->name('applications.pra-transactions');
@@ -1554,6 +1555,7 @@ Route::middleware(['auth'])->group(function () {
     // ahead of the resource route so {id}/master-destroy is not read as a resource
     // segment. Supper Admin only, typed confirmation — enforced in the controller.
     Route::delete('land-recommendations/{id}/master-destroy', [\App\Http\Controllers\LandRecommendationController::class, 'masterDestroy'])->name('land-recommendations.master-destroy')->whereNumber('id');
+    Route::get('land-recommendations/{id}/record-versions', [\App\Http\Controllers\LandRecommendationController::class, 'recordVersions'])->name('land-recommendations.record-versions')->whereNumber('id');
     Route::resource('land-recommendations', \App\Http\Controllers\LandRecommendationController::class)
         ->whereNumber('land_recommendation');
     Route::post('land-recommendations/{id}/log-print', [\App\Http\Controllers\LandRecommendationController::class, 'logPrint'])->name('land-recommendations.log-print')->whereNumber('id');

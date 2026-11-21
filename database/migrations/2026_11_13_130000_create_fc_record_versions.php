@@ -5,14 +5,13 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Record State Versions for the FC (File Commissioning) table (Kunle, 2026-11-13):
- * every edit made from the FC Edit modal keeps the record as it stood, so the table
- * can show the earlier versions under the row. Indexed Files reads its history from
- * file_snapshots instead; FC had nothing.
+ * Shared Record State Versions storage (Kunle, 2026-11-13). It first covered the FC
+ * edit modal; other editable registers can use distinct entity keys in the same
+ * table. Indexed Files reads its history from file_snapshots.
  *
  * One row per version. Version 1 is the record before its first edit; each later
- * version is the record after an edit. `entity` is the FC row type, because the ids
- * of fileNumber, mls_file_no (temporary files) and plot_extensions collide.
+ * version is the record after an edit. `entity` scopes the source record type so
+ * numeric IDs can safely overlap between tables and registers.
  *
  * Run with --path only:
  *   php artisan migrate --path=database/migrations/2026_11_13_130000_create_fc_record_versions.php
@@ -32,7 +31,7 @@ return new class extends Migration
                 $t->unsignedBigInteger('record_id');
                 $t->string('file_number', 255)->nullable();
                 $t->unsignedInteger('version');
-                // The FC row's fields at this version, as the list shows them.
+                // The source record's fields at this version, as its register shows them.
                 $t->text('state');
                 // Field keys this version changed against the one before (null on version 1).
                 $t->text('changed_fields')->nullable();

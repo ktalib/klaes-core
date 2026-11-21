@@ -62,6 +62,15 @@ tr.rsv-row > td.rsv-was { font-weight: 600; }
 .rsv-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; }
 .rsv-label .rsv-sub { margin-top: 0; }
 
+.rsv-history-row > td { background: #f8fafc !important; padding: 10px 14px !important; }
+.rsv-history-panel { display: grid; gap: 10px; max-width: 1100px; }
+.rsv-history-version { border: 1px solid #fecaca; border-radius: 8px; background: #fff; padding: 10px 12px; }
+.rsv-history-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.rsv-history-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 6px 12px; margin: 0; }
+.rsv-history-field { min-width: 0; }
+.rsv-history-field dt { color: #64748b; font-size: 10px; font-weight: 700; text-transform: uppercase; }
+.rsv-history-field dd { margin: 1px 0 0; color: #7f1d1d; font-size: 12px; overflow-wrap: anywhere; }
+
 @media (prefers-reduced-motion: reduce) {
   .rsv-toggle .rsv-chevron { transition: none; }
 }

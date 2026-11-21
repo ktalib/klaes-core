@@ -488,6 +488,35 @@
                 if (tr && tr.hasAttribute('data-hay')) {
                     tr.setAttribute('data-hay', tr.textContent.replace(/\s+/g, ' ').toLowerCase());
                 }
+                if (tr) {
+                    var updatedByCell = tr.querySelector('[data-record-updated-by]');
+                    var updatedAtCell = tr.querySelector('[data-record-updated-at]');
+                    if (updatedByCell) updatedByCell.textContent = d.record_updated_by || '—';
+                    if (updatedAtCell) updatedAtCell.textContent = d.record_updated_at_display || '—';
+                }
+                if (tr && parseInt(d.record_version, 10) > 1 && d.record_versions_url) {
+                    var stateCell = tr.querySelector('[data-record-state-cell]');
+                    if (stateCell) {
+                        var historyButton = stateCell.querySelector('.rsv-history-toggle');
+                        if (!historyButton) {
+                            var historyWrap = document.createElement('div');
+                            historyWrap.className = 'rsv-label';
+                            historyButton = document.createElement('button');
+                            historyButton.type = 'button';
+                            historyButton.className = 'rsv-toggle rsv-history-toggle';
+                            historyButton.setAttribute('aria-expanded', 'false');
+                            historyButton.setAttribute('title', 'Show the earlier versions of this record');
+                            historyButton.innerHTML = '<i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span>';
+                            historyWrap.appendChild(historyButton);
+                            stateCell.appendChild(historyWrap);
+                        }
+                        historyButton.setAttribute('data-rsv-entity', 'land_recommendation');
+                        historyButton.setAttribute('data-rsv-id', cell.getAttribute('data-rec-id'));
+                        historyButton.setAttribute('data-rsv-version', String(d.record_version));
+                        historyButton.setAttribute('data-rsv-url', d.record_versions_url);
+                        if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+                    }
+                }
 
                 var printed = parseInt(d.print_count != null ? d.print_count : cell.getAttribute('data-printed'), 10) || 0;
                 if (!d.unchanged && printed > 0) {

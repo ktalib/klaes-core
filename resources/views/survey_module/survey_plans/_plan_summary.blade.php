@@ -76,12 +76,10 @@
         @if (! empty(SpPlan::STAGE_STEPS[$n]))
           <ol class="sptrk-list">
             {{-- "Step 1", "Step 2" … rather than bare numbers (user, 2026-11-20). --}}
-            @foreach (SpPlan::STAGE_STEPS[$n] as $spStep)<li><span class="sptrk-n">Step {{ $loop->iteration }}:</span> {{ $spStep }}</li>@endforeach
+            @foreach (SpPlan::STAGE_STEPS[$n] as $spStep)<li><span class="sptrk-n">Step {{ $loop->iteration }}:</span> {{ $spStep }}
+              {{-- The marked plan sits under Stage 3, Step 1 (Correct), not on Stage 1 (user, 2026-11-21). --}}
+              @if ($n === 3 && $loop->first && $spMarked->isNotEmpty())<br><button type="button" class="sptrk-mark" style="margin-top:4px" data-mi-open="marked" data-mi-src="{{ $fileUrl($spMarked->first()) }}"><i class="fas fa-image"></i> View marked plan ({{ $spMarked->count() }})</button>@endif</li>@endforeach
           </ol>
-        @endif
-        {{-- The marked plan opens from Stage 1 and Stage 3 too (CR 201102026 items 1d, 1e). --}}
-        @if (in_array($n, [1, 3], true) && $spMarked->isNotEmpty())
-          <button type="button" class="sptrk-mark" data-mi-open="marked" data-mi-src="{{ $fileUrl($spMarked->first()) }}"><i class="fas fa-image"></i> View marked plan ({{ $spMarked->count() }})</button>
         @endif
       </div>
     @endforeach

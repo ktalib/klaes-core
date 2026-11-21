@@ -517,9 +517,9 @@
                                 {{-- Passport photograph — same control as the MLS File Number Generator
                                      card (generate_fileno/mlsfno.blade.php). Individual customers only:
                                      a Corporate, Multiple or Government file has no single applicant to
-                                     photograph, so it is hidden and never validated for those. A subdivision
-                                     batch can also carry one shared applicant passport; it is filed against
-                                     every generated child file. The image is filed into the new
+                                     photograph, so it is hidden and never validated for those. In a batch each
+                                     entry carries its own passport (entries with the same File Title share
+                                     one); see batchEntryPassportFiles in mls_js. The image is filed into the new
                                      file number's EDMS scan folder by storeCommissioningPassport() and
                                      lands on the Change of Ownership application row, which renders it.
 
@@ -540,7 +540,7 @@
                                         Upload Passport
                                         <span class="text-red-500">*</span>
                                     </label>
-                                    <p x-show="batchMode" class="mb-1 text-[10px] text-blue-600">The selected passport will be filed against every file generated in this batch.</p>
+                                    <p x-show="batchMode" class="mb-1 text-[10px] text-blue-600">Each file keeps its own passport: choose it on each entry. Entries with the same File Title share one photo.</p>
                                     <input type="file" id="generatePassport" name="passport"
                                            accept="image/jpeg,image/jpg,image/png"
                                            @change="handlePassportChange($event)"

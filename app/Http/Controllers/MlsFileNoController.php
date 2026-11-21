@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Rules\NigerianPhone;
 
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Yajra\DataTables\Facades\DataTables;
@@ -5217,6 +5218,9 @@ class MlsFileNoController extends Controller
                 // JSON array of {file_no, title, type, indexing_id}; see parseRelatedFiles().
                 'related_files' => 'nullable|string',
                 'passport' => 'nullable|image|mimes:jpeg,jpg,png|max:2048',
+                // One passport per entry, keyed by entry index (user, 2026-11-21).
+                'entry_passports' => 'nullable|array',
+                'entry_passports.*' => 'nullable|image|mimes:jpeg,jpg,png|max:2048',
                 // The applicant's number as typed once on the form, used for every entry
                 // that carries none of its own. The per-entry field only ever holds the
                 // number for the entry that was on screen when Generate was pressed, so
@@ -6551,16 +6555,26 @@ class MlsFileNoController extends Controller
                     'folios'   => $edmsFolioSummary,
                 ];
 
-                // Subdivision batches share one applicant photo. Copy it into each
-                // new child's own EDMS folder so every commissioned file remains
-                // self-contained in Scan Upload / Page Typing.
+                // Each file is filed with its OWN entry's passport (entry_passports[i]);
+                // the old single shared 'passport' put the last photo chosen on every
+                // file of a batch of different applicants (user, 2026-11-21). A request
+                // still carrying only 'passport' keeps the old shared behaviour.
                 $passportUploads = [];
-                if ($request->hasFile('passport') && ($validated['customer_type'] ?? null) === 'Individual') {
+                $entryPassports = $request->file('entry_passports') ?: [];
+                $sharedPassport = $request->file('passport');
+                if (!empty($entryPassports) || $sharedPassport) {
                     foreach ($generatedFiles as $index => $generatedFileNumber) {
+                        $entryType = $validated['location_entries'][$index]['customer_type']
+                            ?? ($validated['customer_type'] ?? null);
+                        $passportFile = !empty($entryPassports) ? ($entryPassports[$index] ?? null) : $sharedPassport;
+                        if (!$passportFile || $entryType !== 'Individual') {
+                            continue;
+                        }
                         $passportUpload = $this->storeCommissioningPassport(
                             $request,
                             $generatedFileNumber,
-                            $edmsFolders[$index] ?? $this->ensureEdmsScanFolder($generatedFileNumber)
+                            $edmsFolders[$index] ?? $this->ensureEdmsScanFolder($generatedFileNumber),
+                            $passportFile
                         );
                         if (!empty($passportUpload['stored']) && !empty($passportUpload['path'])) {
                             app(MlsCommissioningOssApplicationService::class)
@@ -6977,14 +6991,14 @@ class MlsFileNoController extends Controller
      * @param  array{created:bool, existed:bool, path:?string, registry:?string, reason:string}  $edmsFolder
      * @return array{stored:bool, path:?string, scanning_id:?int, reason:string}|null  null when no file was sent
      */
-    private function storeCommissioningPassport(Request $request, string $fileNumber, array $edmsFolder): ?array
+    private function storeCommissioningPassport(Request $request, string $fileNumber, array $edmsFolder, ?UploadedFile $file = null): ?array
     {
-        if (!$request->hasFile('passport')) {
+        $file = $file ?: $request->file('passport');
+        if (!$file) {
             return null;
         }
 
         try {
-            $file = $request->file('passport');
 
             // ensureEdmsScanFolder() has already resolved the registry slug and scrubbed
             // the file number; only recompute if creating the folder failed outright, so

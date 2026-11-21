@@ -1,6 +1,7 @@
 @extends('layouts.app')
 
 @push('styles')
+<link rel="stylesheet" href="{{ asset('css/record-state-versions.css') }}?v={{ @filemtime(public_path('css/record-state-versions.css')) }}">
 <style>
 /* Ensure SweetAlert2 popups always sit above all fixed overlays on this page
    (print-manager z-999999, batchPrintModal z-1000090, dropdown z-9999). */
@@ -431,6 +432,8 @@
                                 {{-- When the record was captured. Distinct from Date Generated
                                      further along, which is when the RofO was issued off it. --}}
                                 <th class="px-6 py-4 whitespace-nowrap">Date Created</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Updated By</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Date Updated</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Security Paper Code</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Date Generated</th>
                                 <th class="px-6 py-4 whitespace-nowrap text-green-600">Print Date</th>
@@ -450,8 +453,20 @@
 
                             <tr class="hover:bg-slate-50/50 transition {{ $isOssRec ? 'bg-purple-50/30' : '' }}">
                                 <td class="px-4 py-2 text-center text-slate-500 whitespace-nowrap">{{ ($recommendations->currentPage() - 1) * $recommendations->perPage() + $loop->iteration }}</td>
-                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">
+                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap" data-record-state-cell>
                                     <div>{{ $rec->file_number }}</div>
+                                    @php $recordVersion = (int) ($recordVersionCounts[$rec->id] ?? 1); @endphp
+                                    @if($recordVersion > 1)
+                                        <div class="rsv-label">
+                                            <button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"
+                                                data-rsv-entity="land_recommendation" data-rsv-id="{{ $rec->id }}"
+                                                data-rsv-version="{{ $recordVersion }}"
+                                                data-rsv-url="{{ route('land-recommendations.record-versions', $rec->id) }}"
+                                                title="Show the earlier versions of this record">
+                                                <i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span>
+                                            </button>
+                                        </div>
+                                    @endif
                                     @if(isset($rofoSerials[$rec->id]))
                                         @php $rofoSc = $rofoSerials[$rec->id]; @endphp
                                         <div style="display:flex; align-items:center; gap:5px; margin-top:3px; letter-spacing:normal;" title="Security Serial No.">
@@ -558,6 +573,16 @@
                                     @endif
                                 </td>
                                 <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->created_at ? $rec->created_at->format('d-m-Y') : '—' }}</td>
+                                @php
+                                    $latestEdit = $recordLatestEdits[$rec->id] ?? null;
+                                    $hasRowUpdate = $rec->updated_at && (!$rec->created_at || $rec->updated_at->gt($rec->created_at));
+                                    $updatedBy = $latestEdit['by'] ?? ($hasRowUpdate ? optional($rec->updater)->name : null);
+                                    $updatedAt = $latestEdit['at'] ?? ($hasRowUpdate ? $rec->updated_at : null);
+                                @endphp
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap" data-record-updated-by>{{ $updatedBy ?: '—' }}</td>
+                                <td class="px-4 py-2 text-slate-500 text-xs whitespace-nowrap" data-record-updated-at>
+                                    {{ $updatedAt ? \Carbon\Carbon::parse($updatedAt)->format('Y-m-d h:i A') : '—' }}
+                                </td>
                                 <td class="px-4 py-2 text-slate-600 whitespace-nowrap">
                                     @if($rec->land_rofo_serial_no)
                                         <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-800 border border-slate-200">
@@ -1155,6 +1180,7 @@
 </script>
 
 <script src="{{ asset('js/inline-batch-edit.js') }}?v={{ filemtime(public_path('js/inline-batch-edit.js')) }}"></script>
+<script src="{{ asset('js/record-state-history.js') }}?v={{ @filemtime(public_path('js/record-state-history.js')) }}"></script>
 
 <script>
 // ── RofO Re-issuance ────────────────────────────────────────────
@@ -1907,7 +1933,13 @@ document.addEventListener('click', function (e) {
                 var generated = String(c.rofo_status || '').toLowerCase() === 'generated';
                 return '<tr class="border-b border-violet-100/70 hover:bg-white/70" data-rofo-child="' + c.id + '">'
                     + '<td class="px-4 py-2.5 text-center text-[11px] font-bold text-slate-400">' + c.seq + '</td>'
-                    + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900"><div>' + rofoEscHtml(c.file_number) + '</div>'
+                    + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900" data-record-state-cell><div>' + rofoEscHtml(c.file_number) + '</div>'
+                    +   (c.version > 1
+                            ? '<div class="rsv-label"><button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"'
+                                + ' data-rsv-entity="land_recommendation" data-rsv-id="' + rofoEscHtml(c.id) + '" data-rsv-version="' + rofoEscHtml(c.version) + '"'
+                                + ' data-rsv-url="' + rofoEscHtml(c.versions_url) + '" title="Show the earlier versions of this record">'
+                                + '<i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span></button></div>'
+                            : '')
                     +   '<div class="rofo-child-serial">' + rofoChildSerialHtml(c) + '</div></td>'
                     // Name and plot no. edit in place (double-click). The name is
                     // the inner div, so the phone button beside it is left alone.
@@ -1926,6 +1958,8 @@ document.addEventListener('click', function (e) {
                     + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap"' + rofoInlineAttrs(c, 'development_charge') + '>' + rofoEscHtml(c.development_charge) + '</td>'
                     + '<td class="px-4 py-2.5 text-center">' + rofoPill(generated, 'Generated', 'Pending') + '</td>'
                     + '<td class="px-4 py-2.5 text-center">' + rofoPrintStagePill(c) + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-by>' + rofoEscHtml(c.updated_by || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-at>' + rofoEscHtml(c.updated_at_display || '—') + '</td>'
                     + '<td class="px-4 py-2.5 text-right whitespace-nowrap">'
                     +   (generated && !ROFO_READ_ONLY
                             // One child on its own is an individual print, so it opens the
@@ -1994,6 +2028,8 @@ document.addEventListener('click', function (e) {
                 +   '<th class="px-4 py-2.5 text-right whitespace-nowrap">Dev. Charge</th>'
                 +   '<th class="px-4 py-2.5 text-center">RofO</th>'
                 +   '<th class="px-4 py-2.5 text-center">Printed</th>'
+                +   '<th class="px-4 py-2.5 whitespace-nowrap">Updated By</th>'
+                +   '<th class="px-4 py-2.5 whitespace-nowrap">Date Updated</th>'
                 +   '<th class="px-4 py-2.5 text-right">Actions</th>'
                 + '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
             InlineBatchEdit.decorate(cell);

@@ -5365,8 +5365,8 @@
         }
         const alpineData = modalContainer._x_dataStack[0];
 
-        // When supplied, the shared passport is sent as multipart data and filed
-        // against every child. It is optional for an existing subdivision batch.
+        // Passports are sent as multipart data, each filed against its own entry's
+        // file. They are optional for a batch.
         const batchPassportInput = document.getElementById('generatePassport');
         // Wait for the passport face check (CR 30102026 item 36).
         if (batchPassportInput && batchPassportInput.dataset.faceCheck === 'pending') {
@@ -5376,9 +5376,6 @@
             Swal.fire({ icon: 'info', title: 'Checking the passport', text: 'The passport photograph is still being checked. Try again in a moment.', confirmButtonColor: '#3b82f6' });
             return;
         }
-        const batchPassportFile = batchPassportInput && batchPassportInput.files
-            ? batchPassportInput.files[0]
-            : null;
 
         // Save current applicant data to the current entry before submitting
         if (typeof alpineData.saveCurrentApplicantToEntry === 'function') {
@@ -5495,6 +5492,12 @@
             }
         }
 
+        // One passport per file, in entry order (see batchEntryPassportFiles).
+        const batchEntryPassports = typeof alpineData.batchEntryPassportFiles === 'function'
+            ? alpineData.batchEntryPassportFiles()
+            : [];
+        const hasBatchPassports = batchEntryPassports.some(Boolean);
+
         // Prepare batch data
         const normalizeApplicationId = (value) => {
             const numericValue = Number(value);
@@ -5573,7 +5576,7 @@
             'Content-Type': 'application/json',
             'Accept': 'application/json'
         };
-        if (batchPassportFile) {
+        if (hasBatchPassports) {
             const formData = new FormData();
             Object.entries(batchData).forEach(([key, value]) => {
                 const formValue = typeof value === 'object'
@@ -5583,7 +5586,9 @@
                         : (value ?? '');
                 formData.append(key, formValue);
             });
-            formData.append('passport', batchPassportFile);
+            batchEntryPassports.forEach((file, i) => {
+                if (file) formData.append('entry_passports[' + i + ']', file);
+            });
             batchRequestBody = formData;
             batchRequestHeaders = {
                 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content'),
@@ -7852,6 +7857,11 @@
 
     function fileNumberGenerator() {
         console.log('fileNumberGenerator() function is being defined/called');
+        // Each file of a batch keeps its OWN passport (user, 2026-11-21): one shared input
+        // filed the last photo chosen against every file. Kept outside Alpine, keyed by the
+        // raw entry object, so the File never rides in the location_entries JSON.
+        const entryPassports = new WeakMap();
+        const rawEntry = e => (window.Alpine && typeof window.Alpine.raw === 'function') ? window.Alpine.raw(e) : e;
         return {
             // Data properties
             applicationType: 'new',
@@ -10951,7 +10961,18 @@
                 }
             },
 
+            // The photo still being face-checked would not travel with its entry.
+            passportCheckPending() {
+                const input = document.getElementById('generatePassport');
+                if (input && input.dataset.faceCheck === 'pending') {
+                    Swal.fire({ icon: 'info', title: 'Checking the passport', text: 'The passport photograph is still being checked. Try again in a moment.', confirmButtonColor: '#3b82f6' });
+                    return true;
+                }
+                return false;
+            },
+
             previousEntry() {
+                if (this.passportCheckPending()) return;
                 if (this.currentEntryIndex > 0) {
                     this.saveCurrentApplicantToEntry();
                     this.currentEntryIndex--;
@@ -10964,6 +10985,7 @@
             },
 
             nextEntry() {
+                if (this.passportCheckPending()) return;
                 if (this.currentEntryIndex < this.batchQuantity - 1) {
                     this.saveCurrentApplicantToEntry();
                     this.currentEntryIndex++;
@@ -10983,6 +11005,7 @@
                             phone_no: this.phone_no || '',
                             address: this.address || ''
                         };
+                        this.loadEntryPassport(this.locationEntries[this.currentEntryIndex]);
                     } else {
                         this.loadApplicantFromEntry();
                     }
@@ -11017,12 +11040,71 @@
                         entry[key] = this[prop] ?? '';
                     });
                     this.rememberEntryPurpose();
+                    this.saveEntryPassport(entry);
                 }
+            },
+
+            saveEntryPassport(entry) {
+                const input = document.getElementById('generatePassport');
+                if (!input || !entry) return;
+                const file = input.files && input.files[0];
+                const accepted = file && this.passportPreview && input.dataset.faceCheck !== 'pending';
+                entryPassports.set(rawEntry(entry), {
+                    file: accepted ? file : null,
+                    name: accepted ? this.passport : '',
+                    available: this.passportAvailable,
+                });
+            },
+
+            // Shows the entry's own passport, or none: never the previous entry's.
+            loadEntryPassport(entry) {
+                const input = document.getElementById('generatePassport');
+                if (!input || !entry) return;
+                const saved = entryPassports.get(rawEntry(entry));
+                this.clearPassport();
+                if (saved && saved.available) this.passportAvailable = saved.available;
+                if (!saved || !saved.file) return;
+                try {
+                    const dt = new DataTransfer();
+                    dt.items.add(saved.file);
+                    input.files = dt.files;
+                } catch (e) {
+                    return;
+                }
+                input.dataset.faceCheck = 'ok';
+                this.passport = saved.name;
+                this.passportPreview = URL.createObjectURL(saved.file);
+            },
+
+            /*
+             | The passport each entry is filed with, in entry order. An entry with none of
+             | its own takes the photo of another entry with the SAME file title (one
+             | applicant on several files, e.g. a subdivision), never a different person's.
+             */
+            batchEntryPassportFiles() {
+                const titleOf = e => ((e && e.file_name) || this.fileName || '').toString().trim().replace(/\s+/g, ' ').toUpperCase();
+                const own = this.locationEntries.map(e => {
+                    const saved = e ? entryPassports.get(rawEntry(e)) : null;
+                    const type = (e && e.customer_type) || this.customerType;
+                    return saved && saved.file && saved.available !== 'no' && type === 'Individual' ? saved.file : null;
+                });
+                const byTitle = {};
+                this.locationEntries.forEach((e, i) => {
+                    if (own[i] && !byTitle[titleOf(e)]) byTitle[titleOf(e)] = own[i];
+                });
+                return this.locationEntries.map((e, i) => {
+                    if (own[i]) return own[i];
+                    const saved = e ? entryPassports.get(rawEntry(e)) : null;
+                    const type = (e && e.customer_type) || this.customerType;
+                    if ((saved && saved.available === 'no') || type !== 'Individual') return null;
+                    return byTitle[titleOf(e)] || null;
+                });
             },
 
             loadApplicantFromEntry() {
                 const entry = this.locationEntries[this.currentEntryIndex];
                 if (entry) {
+                    this.loadEntryPassport(entry);
                     this.fileName = entry.file_name || '';
                     this.phone_no = entry.phone_no || '';
                     this.address = entry.address || '';

@@ -2,6 +2,7 @@
 
 @section('styles')
 <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+<link rel="stylesheet" href="{{ asset('css/record-state-versions.css') }}?v={{ @filemtime(public_path('css/record-state-versions.css')) }}">
 <style>
     /* ── Hide native DT search / length controls ── */
     #op-resettlement-table_wrapper .dataTables_filter,
@@ -498,7 +499,7 @@
 
             <div class="bg-white rounded-lg shadow-sm border border-gray-200 op-table-card">
                 <div class="op-table-scroll">
-                    <table id="op-resettlement-table" class="w-full table-auto" style="min-width:1600px">
+                    <table id="op-resettlement-table" class="w-full table-auto" style="min-width:1800px">
                         <thead>
                             <tr class="bg-gradient-to-r from-gray-50 to-gray-100 border-b-2 border-gray-200">
                                 @if($isSupperAdmin)
@@ -529,6 +530,8 @@
                                 <th class="px-4 py-3 text-left whitespace-nowrap" style="min-width:110px">Time Commissioned</th>
                                 <th class="px-4 py-3 text-left whitespace-nowrap" style="min-width:120px">Date Commissioned</th>
                                 <th class="px-4 py-3 text-left whitespace-nowrap" style="min-width:150px">Full Commissioned Date</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap" style="min-width:140px">Updated By</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap" style="min-width:150px">Date Updated</th>
                                 <th class="px-4 py-3 text-center whitespace-nowrap" style="min-width:50px">Actions</th>
                             </tr>
                         </thead>
@@ -612,6 +615,8 @@
                                         <td class="px-4 py-2.5" data-order="{{ $group['con_commissioned_sort'] ?? 0 }}">{!! $batchCell($group['time_commissioned']) !!}</td>
                                         <td class="px-4 py-2.5" data-order="{{ $group['con_commissioned_sort'] ?? 0 }}">{!! $batchCell($group['date_commissioned']) !!}</td>
                                         <td class="px-4 py-2.5" data-order="{{ $group['date_created_sort'] ?? 0 }}">{!! $batchCell($group['date_created']) !!}</td>
+                                        <td class="px-4 py-2.5 text-center text-slate-300">—</td>
+                                        <td class="px-4 py-2.5 text-center text-slate-300">—</td>
                                         <td class="px-4 py-2.5 text-center">
                                             <button type="button" onclick="openOpBatchModal('{{ $group['batch_no'] }}')"
                                                     class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold text-blue-700 hover:bg-blue-50 transition">
@@ -622,7 +627,7 @@
                                     </tr>
                                 @empty
                                     <tr>
-                                        <td colspan="{{ $isSupperAdmin ? 20 : 19 }}" class="px-4 py-10 text-center text-slate-500">
+                                        <td colspan="{{ $isSupperAdmin ? 22 : 21 }}" class="px-4 py-10 text-center text-slate-500">
                                             No op_batch records found.
                                         </td>
                                     </tr>
@@ -737,6 +742,17 @@
                                     </td>
                                     <td class="px-4 py-2.5">
                                         <div class="font-mono text-xs font-semibold text-blue-600">{{ $record['mls_file_no'] }}</div>
+                                        @foreach(($record['version_histories'] ?? []) as $history)
+                                            <div class="rsv-label">
+                                                <button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"
+                                                    data-rsv-entity="{{ $history['entity'] }}" data-rsv-id="{{ $history['id'] }}"
+                                                    data-rsv-version="{{ $history['version'] }}"
+                                                    data-rsv-url="{{ route('lands-one-stop-shop.applications.record-versions', ['entity' => $history['entity'], 'id' => $history['id']]) }}"
+                                                    title="Show the earlier versions of this record">
+                                                    <i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited{{ $history['entity'] === 'oss_ic' ? ' · Capture' : '' }}</span>
+                                                </button>
+                                            </div>
+                                        @endforeach
                                         @if(!empty($record['source_temp_fileno']) && $record['source_temp_fileno'] !== '—')
                                             <button
                                                 type="button"
@@ -804,6 +820,10 @@
                                     <td class="px-4 py-2.5 font-mono text-xs text-slate-600" data-order="{{ $record['con_commissioned_sort'] ?? 0 }}">{{ $record['time_commissioned'] }}</td>
                                     <td class="px-4 py-2.5 font-mono text-xs text-slate-600" data-order="{{ $record['con_commissioned_sort'] ?? 0 }}">{{ $record['date_commissioned'] }}</td>
                                     <td class="px-4 py-2.5 font-mono text-xs text-slate-600" data-order="{{ $record['date_created_sort'] ?? 0 }}">{{ $record['date_created'] }}</td>
+                                    <td class="px-4 py-2.5 text-slate-700 whitespace-nowrap" data-record-updated-by>{{ $record['record_updated_by'] ?: '—' }}</td>
+                                    <td class="px-4 py-2.5 font-mono text-xs text-slate-600 whitespace-nowrap" data-record-updated-at>
+                                        {{ !empty($record['record_updated_at']) ? \Carbon\Carbon::parse($record['record_updated_at'])->format('Y-m-d h:i A') : '—' }}
+                                    </td>
                                     <td class="px-4 py-2.5 text-center">
                                         @if(!empty($record['is_crossed_out']))
                                         <span class="text-slate-300">&mdash;</span>
@@ -1672,6 +1692,7 @@
 @section('footer-scripts')
 {{-- Leaflet behind a google.maps facade — the View Map modal is the only map here. --}}
 @include('partials.maps_scripts')
+<script src="{{ asset('js/record-state-history.js') }}?v={{ @filemtime(public_path('js/record-state-history.js')) }}"></script>
 <script>
     // ── Table "View Map" modal ────────────────────────────────────────────────
     let ossMapModalMap = null;
@@ -1776,7 +1797,7 @@
         // were showing above today's). These were one column short after Passport,
         // Latitude, Longitude and Map were added, so the default sort sat on Date
         // Commissioned and "not sortable" sat on Full Commissioned Date, not Actions.
-        var actionsColumnIndex = {{ $isSupperAdmin ? 19 : 18 }};
+        var actionsColumnIndex = {{ $isSupperAdmin ? 21 : 20 }};
         var sortColumnIndex = {{ $isSupperAdmin ? 18 : 17 }};
 
         // ── DataTable initialisation ──
@@ -2389,7 +2410,7 @@
         const dt = $('#op-resettlement-table').DataTable();
         // Passport travels as Yes/No — an image is meaningless in a CSV or a PDF table,
         // but whether the file HAS a photograph on record is worth exporting.
-        const headers = ['S/N','Customer Type','Source','Passport','MLPP File No','Temp FileNo','File Title','Land Use','TP No','Plot No','LGA','Location','Latitude','Longitude','Commissioned By','Time Commissioned','Date Commissioned','Full Commissioned Date'];
+        const headers = ['S/N','Customer Type','Source','Passport','MLPP File No','Temp FileNo','File Title','Land Use','TP No','Plot No','LGA','Location','Latitude','Longitude','Commissioned By','Time Commissioned','Date Commissioned','Full Commissioned Date','Updated By','Date Updated'];
         const escape = (v) => '"' + String(v).replace(/"/g, '""') + '"';
         const norm = (v) => String(v == null ? '' : v).trim();
 
@@ -2419,6 +2440,8 @@
                 norm(rec.time_commissioned),
                 norm(rec.date_commissioned),
                 norm(rec.date_created),
+                norm(rec.record_updated_by),
+                rec.record_updated_at ? new Date(rec.record_updated_at).toLocaleString() : '',
             ].map(escape);
             lines.push(row.join(','));
         });
@@ -2443,7 +2466,7 @@
         const dt = $('#op-resettlement-table').DataTable();
         // Passport travels as Yes/No — an image is meaningless in a CSV or a PDF table,
         // but whether the file HAS a photograph on record is worth exporting.
-        const headers = ['S/N','Customer Type','Source','Passport','MLPP File No','Temp FileNo','File Title','Land Use','TP No','Plot No','LGA','Location','Latitude','Longitude','Commissioned By','Time Commissioned','Date Commissioned','Full Commissioned Date'];
+        const headers = ['S/N','Customer Type','Source','Passport','MLPP File No','Temp FileNo','File Title','Land Use','TP No','Plot No','LGA','Location','Latitude','Longitude','Commissioned By','Time Commissioned','Date Commissioned','Full Commissioned Date','Updated By','Date Updated'];
         const norm = (v) => String(v == null ? '' : v).trim();
 
         let tHead = '<tr>' + headers.map(h => `<th>${h}</th>`).join('') + '</tr>';
@@ -2472,7 +2495,9 @@
                 norm(rec.commissioned_by),
                 norm(rec.time_commissioned),
                 norm(rec.date_commissioned),
-                norm(rec.date_created)
+                norm(rec.date_created),
+                norm(rec.record_updated_by),
+                rec.record_updated_at ? new Date(rec.record_updated_at).toLocaleString() : ''
             ];
 
             let tr = '<tr>';

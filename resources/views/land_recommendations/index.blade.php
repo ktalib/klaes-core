@@ -600,6 +600,8 @@
                                 <th class="px-6 py-4 text-center whitespace-nowrap">Status</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Created By</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Date Generated</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Updated By</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Date Updated</th>
                                 <th class="px-6 py-4 whitespace-nowrap text-blue-600">Application Date</th>
                                 <th class="px-6 py-4 whitespace-nowrap text-green-600">Date Printed</th>
                                 {{-- The OSS tab inside Land is intentionally read-only.  The
@@ -655,8 +657,20 @@
                                 </td>
                                 @endif
                                 <td class="px-4 py-2 text-center text-slate-500 whitespace-nowrap">{{ ($recommendations->currentPage() - 1) * $recommendations->perPage() + $loop->iteration }}</td>
-                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">
+                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap" data-record-state-cell>
                                     <div>{{ $rec->file_number }}</div>
+                                    @php $recordVersion = (int) ($recordVersionCounts[$rec->id] ?? 1); @endphp
+                                    @if($recordVersion > 1)
+                                        <div class="rsv-label">
+                                            <button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"
+                                                data-rsv-entity="land_recommendation" data-rsv-id="{{ $rec->id }}"
+                                                data-rsv-version="{{ $recordVersion }}"
+                                                data-rsv-url="{{ route('land-recommendations.record-versions', $rec->id) }}"
+                                                title="Show the earlier versions of this record">
+                                                <i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span>
+                                            </button>
+                                        </div>
+                                    @endif
                                     {{-- The recommendation's own Serial No., which exists only once it has
                                          been printed. land_rofo_serial_no is deliberately not shown here:
                                          it is the RofO's security paper code, not a recommendation serial. --}}
@@ -759,6 +773,16 @@
                                 </td>
                                 <td class="px-4 py-2 text-slate-500 text-xs whitespace-nowrap">
                                     {{ $rec->created_at ? $rec->created_at->format('Y-m-d h:i A') : 'N/A' }}
+                                </td>
+                                @php
+                                    $latestEdit = $recordLatestEdits[$rec->id] ?? null;
+                                    $hasRowUpdate = $rec->updated_at && (!$rec->created_at || $rec->updated_at->gt($rec->created_at));
+                                    $updatedBy = $latestEdit['by'] ?? ($hasRowUpdate ? optional($rec->updater)->name : null);
+                                    $updatedAt = $latestEdit['at'] ?? ($hasRowUpdate ? $rec->updated_at : null);
+                                @endphp
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap" data-record-updated-by>{{ $updatedBy ?: '—' }}</td>
+                                <td class="px-4 py-2 text-slate-500 text-xs whitespace-nowrap" data-record-updated-at>
+                                    {{ $updatedAt ? \Carbon\Carbon::parse($updatedAt)->format('Y-m-d h:i A') : '—' }}
                                 </td>
                                 <td class="px-4 py-2 text-blue-600 whitespace-nowrap font-bold italic">{{ $rec->application_date ? $rec->application_date->format('Y-m-d') : ($rec->created_at ? $rec->created_at->format('Y-m-d') : 'N/A') }}</td>
                                 @php $printedAt = $printDates[strtoupper(trim((string) $rec->file_number))] ?? null; @endphp
@@ -1371,6 +1395,7 @@
 @endpush
 
 @push('scripts')
+<script src="{{ asset('js/record-state-history.js') }}?v={{ @filemtime(public_path('js/record-state-history.js')) }}"></script>
 <script src="{{ asset('js/master-delete.js') }}"></script>
 <script src="{{ asset('js/inline-batch-edit.js') }}?v={{ filemtime(public_path('js/inline-batch-edit.js')) }}"></script>
 <script>
@@ -1769,7 +1794,14 @@
                         + '</td>'
                     : '')
                 + '<td class="px-4 py-2.5 text-center text-[11px] font-bold text-slate-400">' + c.seq + '</td>'
-                + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900">' + escHtml(c.file_number) + '</td>'
+                + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900" data-record-state-cell>' + escHtml(c.file_number)
+                + (c.version > 1
+                    ? '<div class="rsv-label"><button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"'
+                        + ' data-rsv-entity="land_recommendation" data-rsv-id="' + escHtml(c.id) + '" data-rsv-version="' + escHtml(c.version) + '"'
+                        + ' data-rsv-url="' + escHtml(c.versions_url) + '" title="Show the earlier versions of this record">'
+                        + '<i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span></button></div>'
+                    : '')
+                + '</td>'
                 // Name and plot no. edit in place (double-click); the name is the
                 // inner div so the phone button beside it is untouched.
                 + '<td class="px-4 py-2.5 text-xs text-slate-700"><div class="uppercase"' + recInlineAttrs(c, 'applicant_name') + '>' + escHtml(c.applicant_name) + '</div>'
@@ -1787,6 +1819,8 @@
                 + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap"' + recInlineAttrs(c, 'development_value') + '>' + escHtml(c.development_value) + '</td>'
                 + '<td class="px-4 py-2.5 text-center">' + statusPill(c.status, 'approved', 'Approved', 'Pending') + '</td>'
                 + '<td class="px-4 py-2.5 text-center">' + statusPill(c.rofo_status, 'generated', 'Generated', 'Pending') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-by>' + escHtml(c.updated_by || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-at>' + escHtml(c.updated_at_display || '—') + '</td>'
                 + '<td class="px-4 py-2.5 text-right whitespace-nowrap">'
                 +   '<a href="' + c.edit_url + '" class="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold text-blue-700 hover:bg-blue-50 rounded">Edit</a>'
                 +   approveAction(c)
@@ -1846,6 +1880,8 @@
             +   '<th class="px-4 py-2.5 text-right whitespace-nowrap">Dev. Value</th>'
             +   '<th class="px-4 py-2.5 text-center">Status</th>'
             +   '<th class="px-4 py-2.5 text-center">RofO</th>'
+            +   '<th class="px-4 py-2.5 whitespace-nowrap">Updated By</th>'
+            +   '<th class="px-4 py-2.5 whitespace-nowrap">Date Updated</th>'
             +   '<th class="px-4 py-2.5 text-right">Actions</th>'
             + '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
 
@@ -2917,6 +2953,7 @@
 @endpush
 
 @push('styles')
+<link rel="stylesheet" href="{{ asset('css/record-state-versions.css') }}?v={{ @filemtime(public_path('css/record-state-versions.css')) }}">
 <style>
     /* Row action menu: fixed width with wrapping, every item left-aligned
        (a <button> centres its text by default), long file names truncated. */

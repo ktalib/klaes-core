@@ -382,7 +382,7 @@ class LandRecommendationController extends Controller
 
         // landUse/purpose back the "Landuse/Purpose Clause" column when the row itself
         // only stored the ids (see LandRecommendation::getLandusePurposeAttribute).
-        $query = LandRecommendation::with(['creator', 'landUse', 'purpose.landUse']);
+        $query = LandRecommendation::with(['creator', 'updater', 'landUse', 'purpose.landUse']);
         // The OSS tab lists OSS records, so everything below that reads "is this
         // the OSS list" is true there too. The page identity is $pageType.
         $isOssView = $viewType === 'OSS' || $ossTab;
@@ -638,6 +638,7 @@ class LandRecommendationController extends Controller
                 'batchCreators'   => $batchCreators,
                 'batchDocuments'  => $batchDocuments,
                 'batchChildTotals'=> $batchChildTotals,
+                'recordVersionCounts' => [],
                 'PageTitle'       => $PageTitle,
                 'stats'           => $stats,
                 'isOssView'       => $isOssView,
@@ -696,6 +697,10 @@ class LandRecommendationController extends Controller
             ->paginate(20)
             ->withQueryString();
         $PageTitle ='Recommendation For Grant Of Statutory Right Of Occupancy';
+        $recordVersionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => $recommendations->getCollection()->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
+        $recordLatestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => $recommendations->getCollection()->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
 
         // Full size of each batch on this page, and every member id, so a batch
         // split across two pages still reports its real child count.
@@ -812,7 +817,7 @@ class LandRecommendationController extends Controller
                 ->get()
                 ->groupBy(fn ($doc) => (int) LandRecommendationBatchDocument::subdivisionTemplateId($doc->rofo_batch_id));
 
-        return view('land_recommendations.index', compact('recommendations', 'PageTitle', 'stats', 'isOssView', 'pageType', 'ossTab', 'tab', 'printDates', 'whiteCopyDone', 'recSerials', 'batchSizes', 'batchActions', 'approvedLetters', 'subdivisionTemplateDocs'));
+        return view('land_recommendations.index', compact('recommendations', 'PageTitle', 'stats', 'isOssView', 'pageType', 'ossTab', 'tab', 'printDates', 'whiteCopyDone', 'recSerials', 'batchSizes', 'batchActions', 'approvedLetters', 'subdivisionTemplateDocs', 'recordVersionCounts', 'recordLatestEdits'));
     }
 
     /**
@@ -1142,6 +1147,10 @@ class LandRecommendationController extends Controller
             )
             ->pluck('land_recommendation_id')
             ->flip();
+        $recordVersionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => $children->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
+        $recordLatestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => $children->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
 
         return response()->json([
             'success'  => true,
@@ -1171,6 +1180,13 @@ class LandRecommendationController extends Controller
                 'id'             => $c->id,
                 'seq'            => $c->batch_seq ?: ($i + 1),
                 'file_number'    => $c->file_number,
+                'version'        => (int) ($recordVersionCounts[$c->id] ?? 1),
+                'versions_url'   => route('land-recommendations.record-versions', $c->id),
+                'updated_by'     => $recordLatestEdits[$c->id]['by'] ?? null,
+                'updated_at'     => $recordLatestEdits[$c->id]['at'] ?? null,
+                'updated_at_display' => !empty($recordLatestEdits[$c->id]['at'])
+                    ? \Illuminate\Support\Carbon::parse($recordLatestEdits[$c->id]['at'])->format('Y-m-d h:i A')
+                    : null,
                 'applicant_name' => $c->applicant_name,
                 'applicant_phone'=> $c->applicant_phone,
                 'plot_number'    => $c->plot_number,
@@ -3855,6 +3871,7 @@ class LandRecommendationController extends Controller
                 }
 
                 $record = $byFile->get($key($child['file_number']));
+                $recordStateBefore = $record ? $this->recordStateSnapshot($record) : null;
 
                 if ($record) {
                     // An issued RoFO may be corrected from a reopened batch, but
@@ -3871,6 +3888,13 @@ class LandRecommendationController extends Controller
                         if ($this->applyIssuedBatchCorrections($record, $posted, $child, $row)) {
                             $record->updated_by = Auth::id();
                             $record->save();
+                            app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+                                'land_recommendation',
+                                (int) $record->id,
+                                (string) $record->file_number,
+                                $recordStateBefore,
+                                $this->recordStateSnapshot($record)
+                            );
                             $this->propagateToFileSources($record);
                             $updated++;
                         }
@@ -3884,6 +3908,13 @@ class LandRecommendationController extends Controller
                     }
                     $record->fill($row);
                     $record->save();
+                    app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+                        'land_recommendation',
+                        (int) $record->id,
+                        (string) $record->file_number,
+                        $recordStateBefore,
+                        $this->recordStateSnapshot($record)
+                    );
                     // Only what this save actually moved reaches the registers —
                     // the service takes its diff from the save itself, so the
                     // is-anything-dirty gate that used to stand here is now part
@@ -4277,6 +4308,7 @@ class LandRecommendationController extends Controller
         }
 
         $recommendation = LandRecommendation::findOrFail($id);
+        $recordStateBefore = $this->recordStateSnapshot($recommendation);
 
         // Whitespace is collapsed; case is left as typed or picked. Plot and plan
         // numbers are identifiers and keep their exact format.
@@ -4398,6 +4430,18 @@ class LandRecommendationController extends Controller
 
         $recommendation->updated_by = Auth::id();
         $recommendation->save();
+        $freshRecommendation = $recommendation->fresh();
+        app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+            'land_recommendation',
+            (int) $freshRecommendation->id,
+            (string) $freshRecommendation->file_number,
+            $recordStateBefore,
+            $this->recordStateSnapshot($freshRecommendation)
+        );
+        $recordVersion = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => [(int) $freshRecommendation->id]])['land_recommendation'][(int) $freshRecommendation->id] ?? 1;
+        $latestEdit = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => [(int) $freshRecommendation->id]])['land_recommendation'][(int) $freshRecommendation->id] ?? [];
 
         // Committed above, so a register that cannot be reached is logged rather than
         // turned into a failed save — the same stance update() takes.
@@ -4421,8 +4465,66 @@ class LandRecommendationController extends Controller
             'user_id'     => Auth::id(),
         ]);
 
-        return response()->json(['success' => true, 'print_count' => (int) ($recommendation->rofo_print_count ?? 0)]
-            + $this->inlineDisplay($recommendation->fresh(), $field));
+        return response()->json([
+            'success' => true,
+            'print_count' => (int) ($freshRecommendation->rofo_print_count ?? 0),
+            'record_version' => $recordVersion,
+            'record_versions_url' => route('land-recommendations.record-versions', $freshRecommendation->id),
+            'record_updated_by' => $latestEdit['by'] ?? optional(Auth::user())->name,
+            'record_updated_at' => $latestEdit['at'] ?? $freshRecommendation->updated_at,
+            'record_updated_at_display' => !empty($latestEdit['at'] ?? $freshRecommendation->updated_at)
+                ? \Illuminate\Support\Carbon::parse($latestEdit['at'] ?? $freshRecommendation->updated_at)->format('Y-m-d h:i A')
+                : null,
+        ]
+            + $this->inlineDisplay($freshRecommendation, $field));
+    }
+
+    /**
+     * Read-only history for the shared Land Recommendation / RofO record.
+     */
+    public function recordVersions($id)
+    {
+        $recommendation = LandRecommendation::findOrFail($id);
+
+        try {
+            return response()->json([
+                'success' => true,
+                'versions' => app(\App\Services\RecordVersions\FcRecordVersions::class)
+                    ->versions('land_recommendation', (int) $recommendation->id),
+            ]);
+        } catch (\Throwable $e) {
+            RecLog::error('Recommendation record state history failed', [
+                'id' => (int) $recommendation->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json(['success' => false, 'message' => 'Could not load the record history.'], 500);
+        }
+    }
+
+    private function recordStateSnapshot(LandRecommendation $rec): array
+    {
+        return [
+            'file_number' => (string) ($rec->file_number ?? ''),
+            'applicant_name' => (string) ($rec->applicant_name ?? ''),
+            'applicant_phone' => (string) ($rec->applicant_phone ?? ''),
+            'applicant_address' => (string) ($rec->applicant_address ?? ''),
+            'land_use_purpose' => (string) ($rec->landuse_purpose ?? ''),
+            'location' => (string) ($rec->display_location ?? $rec->location ?? ''),
+            'plot_number' => (string) ($rec->plot_number ?? ''),
+            'layout_plan_no' => (string) ($rec->layout_plan_no ?? ''),
+            'term' => (string) ($rec->term ?? ''),
+            'ground_rent' => (string) ($rec->ground_rent ?? ''),
+            'development_period' => (string) ($rec->development_period_label ?? $rec->development_period ?? ''),
+            'survey_fees' => (string) ($rec->survey_fees ?? ''),
+            'development_value' => (string) ($rec->development_value ?? ''),
+            'preparation_fees' => (string) ($rec->preparation_fees ?? ''),
+            'development_charge' => (string) ($rec->development_charge ?? ''),
+            'status' => (string) ($rec->status ?? ''),
+            'rofo_status' => (string) ($rec->rofo_status ?? ''),
+            '_created_by' => (string) ($rec->created_by ?? ''),
+            '_created_at' => $rec->created_at ?? null,
+        ];
     }
 
     /**
@@ -4488,6 +4590,7 @@ class LandRecommendationController extends Controller
         $this->clearTpNoPlaceholder($request);
 
         $recommendation = LandRecommendation::findOrFail($id);
+        $recordStateBefore = $this->recordStateSnapshot($recommendation);
 
         $request->merge([
             'applicant_phone' => NigerianPhone::normalize($request->input('applicant_phone')),
@@ -4650,6 +4753,14 @@ class LandRecommendationController extends Controller
         ]);
 
         $recommendation->update($validated);
+        $recommendation = $recommendation->fresh();
+        app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+            'land_recommendation',
+            (int) $recommendation->id,
+            (string) $recommendation->file_number,
+            $recordStateBefore,
+            $this->recordStateSnapshot($recommendation)
+        );
 
         // A correction keyed on the letter — plot number, district, LGA, the full
         // location — is a correction to the FILE, and the registers the capture form

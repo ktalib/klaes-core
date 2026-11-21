@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Record State Versions for the FC (File Commissioning) table.
+ * Shared Record State storage for FC and other editable registers.
  *
  * The FC Edit modal overwrites the record in place, so nothing kept what it said
  * before. capture() reads the row's fields as the FC list shows them before the
@@ -135,32 +135,54 @@ class FcRecordVersions
                 return;
             }
 
+            $fileNumber = $after['mlsfNo'] !== '' ? $after['mlsfNo'] : ($before['mlsfNo'] ?? null);
+            $this->recordSnapshot($entity, $id, $fileNumber, $before, $after);
+        } catch (\Throwable $e) {
+            Log::warning('FcRecordVersions::record failed', ['entity' => $entity, 'id' => $id, 'error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Store a before/after pair for another editable register that uses this shared
+     * Record State table. The caller supplies only the fields displayed for that
+     * register; its entity key keeps colliding IDs from different tables separate.
+     */
+    public function recordSnapshot(
+        string $entity,
+        int $id,
+        ?string $fileNumber,
+        array $before,
+        array $after
+    ): void {
+        if (!$this->available() || $id < 1 || strlen($entity) > 20) {
+            return;
+        }
+
+        try {
             $db = DB::connection('sqlsrv');
             $latest = $db->table(self::TABLE)
                 ->where('entity', $entity)->where('record_id', $id)
                 ->orderByDesc('version')->first();
-
-            $previous = $latest ? (json_decode($latest->state, true) ?: []) : $this->stateOnly($before);
-            $changed = $this->changedFields($previous, $after);
+            $beforeState = $this->stateOnly($before);
+            $afterState = $this->stateOnly($after);
+            $previous = $latest ? (json_decode($latest->state, true) ?: []) : $beforeState;
+            $changed = $this->changedFields($previous, $afterState);
             if (empty($changed)) {
                 return;
             }
 
             $version = $latest ? (int) $latest->version : 0;
-            $fileNumber = $after['mlsfNo'] !== '' ? $after['mlsfNo'] : ($before['mlsfNo'] ?? null);
-
+            $fileNumber = $this->clip($fileNumber ?: ($afterState['mlsfNo'] ?? $beforeState['mlsfNo'] ?? null));
             if (!$latest) {
-                // Version 1: the record as it stood before its first edit, dated from
-                // when it was commissioned and credited to whoever commissioned it.
                 $db->table(self::TABLE)->insert([
                     'entity' => $entity,
                     'record_id' => $id,
-                    'file_number' => $this->clip($fileNumber),
+                    'file_number' => $fileNumber,
                     'version' => ++$version,
-                    'state' => json_encode($this->stateOnly($before), JSON_UNESCAPED_UNICODE),
+                    'state' => json_encode($beforeState, JSON_UNESCAPED_UNICODE),
                     'changed_fields' => null,
                     'edited_by' => null,
-                    'edited_by_name' => $this->clip($this->creatorName($before['_created_by'] ?? '')),
+                    'edited_by_name' => $this->clip($this->creatorName((string) ($before['_created_by'] ?? ''))),
                     'created_at' => $this->date($before['_created_at'] ?? null),
                 ]);
             }
@@ -169,16 +191,20 @@ class FcRecordVersions
             $db->table(self::TABLE)->insert([
                 'entity' => $entity,
                 'record_id' => $id,
-                'file_number' => $this->clip($fileNumber),
+                'file_number' => $fileNumber,
                 'version' => $version + 1,
-                'state' => json_encode($this->stateOnly($after), JSON_UNESCAPED_UNICODE),
+                'state' => json_encode($afterState, JSON_UNESCAPED_UNICODE),
                 'changed_fields' => json_encode($changed),
                 'edited_by' => $user && is_numeric($user->id) ? (int) $user->id : null,
                 'edited_by_name' => $this->clip($user ? $this->userName($user) : null),
                 'created_at' => now(),
             ]);
         } catch (\Throwable $e) {
-            Log::warning('FcRecordVersions::record failed', ['entity' => $entity, 'id' => $id, 'error' => $e->getMessage()]);
+            Log::warning('FcRecordVersions::recordSnapshot failed', [
+                'entity' => $entity,
+                'id' => $id,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 
@@ -201,17 +227,71 @@ class FcRecordVersions
                 if (empty($ids)) {
                     continue;
                 }
-                $out[$entity] = DB::connection('sqlsrv')->table(self::TABLE)
-                    ->where('entity', $entity)
-                    ->whereIn('record_id', $ids)
-                    ->groupBy('record_id')
-                    ->selectRaw('record_id, MAX(version) AS v')
-                    ->pluck('v', 'record_id')
-                    ->map(fn ($v) => (int) $v)
-                    ->all();
+                $out[$entity] = [];
+                foreach (array_chunk($ids, 1000) as $chunk) {
+                    $counts = DB::connection('sqlsrv')->table(self::TABLE)
+                        ->where('entity', $entity)
+                        ->whereIn('record_id', $chunk)
+                        ->groupBy('record_id')
+                        ->selectRaw('record_id, MAX(version) AS v')
+                        ->pluck('v', 'record_id');
+                    foreach ($counts as $id => $version) {
+                        $out[$entity][(int) $id] = (int) $version;
+                    }
+                }
             }
         } catch (\Throwable $e) {
             Log::warning('FcRecordVersions::counts failed', ['error' => $e->getMessage()]);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Latest edited version per record, excluding the version-1 baseline.
+     *
+     * @param  array<string, int[]> $idsByEntity
+     * @return array<string, array<int, array{by: ?string, at: mixed, version: int}>>
+     */
+    public function latestEdits(array $idsByEntity): array
+    {
+        $out = [];
+        if (!$this->available()) {
+            return $out;
+        }
+
+        try {
+            foreach ($idsByEntity as $entity => $ids) {
+                $ids = array_values(array_unique(array_filter(array_map('intval', $ids), fn ($id) => $id > 0)));
+                if (empty($ids)) {
+                    continue;
+                }
+
+                $out[$entity] = [];
+                foreach (array_chunk($ids, 1000) as $chunk) {
+                    $rows = DB::connection('sqlsrv')->table(self::TABLE)
+                        ->where('entity', $entity)
+                        ->whereIn('record_id', $chunk)
+                        ->where('version', '>', 1)
+                        ->orderByDesc('version')
+                        ->get(['record_id', 'version', 'edited_by_name', 'created_at']);
+
+                    foreach ($rows as $row) {
+                        $recordId = (int) $row->record_id;
+                        if (isset($out[$entity][$recordId])) {
+                            continue;
+                        }
+
+                        $out[$entity][$recordId] = [
+                            'by' => $row->edited_by_name ?: null,
+                            'at' => $row->created_at,
+                            'version' => (int) $row->version,
+                        ];
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('FcRecordVersions::latestEdits failed', ['error' => $e->getMessage()]);
         }
 
         return $out;

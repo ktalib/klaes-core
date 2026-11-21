@@ -947,6 +947,7 @@ class OpResettlementApplicationController extends Controller
                     'time_captured' => $commissionedAt ? strtoupper($commissionedAt->format('g:i A')) : '—',
                     'date_captured' => $commissionedAt ? strtoupper($commissionedAt->format('M d, Y')) : '—',
                     'source_instrument_capture_id' => $row->source_instrument_capture_id ?? null,
+                    'record_capture_id' => $row->source_instrument_capture_id ?? null,
                     'source_pra_id' => $row->source_pra_id ?? $row->pra_id,
                     'source_temp_fileno' => $displaySourceTempFileno,
                     'source_prop_id' => $row->prop_id ?? null,
@@ -1001,6 +1002,47 @@ class OpResettlementApplicationController extends Controller
 
             return $record;
         });
+
+        if (!$opBatchMode) {
+            $versionIds = ['oss_pra' => [], 'oss_ic' => []];
+            $records = $records->map(function ($record) use (&$versionIds) {
+                $praId = (int) ($record['pra_id'] ?? 0);
+                $icId = (int) ($record['record_capture_id'] ?? 0);
+                $targets = [];
+                if ($praId > 0) {
+                    $targets[] = ['entity' => 'oss_pra', 'id' => $praId];
+                    $versionIds['oss_pra'][] = $praId;
+                }
+                if ($icId > 0) {
+                    $targets[] = ['entity' => 'oss_ic', 'id' => $icId];
+                    $versionIds['oss_ic'][] = $icId;
+                }
+                $record['version_targets'] = $targets;
+
+                return $record;
+            });
+            $versionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)->counts($versionIds);
+            $latestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)->latestEdits($versionIds);
+            $records = $records->map(function ($record) use ($versionCounts, $latestEdits) {
+                $record['version_histories'] = collect($record['version_targets'] ?? [])
+                    ->map(function ($target) use ($versionCounts) {
+                        $version = (int) ($versionCounts[$target['entity']][$target['id']] ?? 1);
+                        return $version > 1 ? $target + ['version' => $version] : null;
+                    })
+                    ->filter()
+                    ->values()
+                    ->all();
+                $latestEdit = collect($record['version_targets'] ?? [])
+                    ->map(fn ($target) => $latestEdits[$target['entity']][$target['id']] ?? null)
+                    ->filter(fn ($edit) => is_array($edit) && !empty($edit['at']))
+                    ->sortByDesc(fn ($edit) => strtotime((string) $edit['at']) ?: 0)
+                    ->first();
+                $record['record_updated_by'] = $latestEdit['by'] ?? null;
+                $record['record_updated_at'] = $latestEdit['at'] ?? null;
+
+                return $record;
+            });
+        }
 
         // ── Detect OP→ToT scenario type for each record ──
         // Subdivision: same op_serial_number produced > 1 ToT rows on this page.
@@ -3124,12 +3166,30 @@ class OpResettlementApplicationController extends Controller
             ]);
         }
 
+        $before = $this->ossStateSnapshot($existing);
         $table
             ->where('id', $id)
             ->update([
                 'land_use' => $newLandUse,
                 'updated_at' => now(),
             ]);
+        try {
+            $updated = $table->where('id', $id)->first();
+            if ($updated) {
+                app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+                    'oss_ic',
+                    $id,
+                    (string) ($existing->mlsFNo ?? $existing->temp_fileno ?? ''),
+                    $before,
+                    $this->ossStateSnapshot($updated)
+                );
+            }
+        } catch (\Throwable $e) {
+            Log::warning('OSS FC land-use edit saved but its record state was not recorded', [
+                'id' => $id,
+                'error' => $e->getMessage(),
+            ]);
+        }
 
         return response()->json([
             'success' => true,
@@ -3138,9 +3198,81 @@ class OpResettlementApplicationController extends Controller
     }
 
     /**
+     * Read-only history for an OSS FC source row.
+     */
+    public function recordVersions(string $entity, int $id): JsonResponse
+    {
+        $tables = ['oss_pra' => 'pra', 'oss_ic' => 'instrument_capture'];
+        if (!isset($tables[$entity]) || $id < 1) {
+            return response()->json(['success' => false, 'message' => 'Invalid record history request.'], 404);
+        }
+
+        try {
+            if (!DB::connection('sqlsrv')->table($tables[$entity])->where('id', $id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'Record not found.'], 404);
+            }
+
+            return response()->json([
+                'success' => true,
+                'versions' => app(\App\Services\RecordVersions\FcRecordVersions::class)->versions($entity, $id),
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('OSS FC record state history failed', [
+                'entity' => $entity,
+                'id' => $id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json(['success' => false, 'message' => 'Could not load the record history.'], 500);
+        }
+    }
+
+    /**
      * Registration number for the OP Details card: the stored regNo, or — when it is blank —
      * composed from serialNo/pageNo/volumeNo (that is exactly the regNo format, e.g. 48/48/27).
      */
+    private function ossStateSnapshot($row): array
+    {
+        $firstValue = static function (object $source, array $keys): string {
+            foreach ($keys as $key) {
+                $value = trim((string) ($source->{$key} ?? ''));
+                if ($value !== '') {
+                    return $value;
+                }
+            }
+
+            return '';
+        };
+
+        return [
+            'file_number' => $firstValue($row, ['mlsFNo', 'fileno', 'temp_fileno']),
+            'file_name' => $firstValue($row, ['FileName', 'file_name', 'Grantee', 'party_2_name', 'party_2']),
+            'instrument_type' => $firstValue($row, ['instrument_type', 'transaction_type', 'op_type']),
+            'customer_type' => $firstValue($row, ['customer_type']),
+            'land_use' => $firstValue($row, ['land_use']),
+            'purpose' => $firstValue($row, ['purpose', 'purpose_of_clause']),
+            'plot_number' => $firstValue($row, ['plot_number', 'plot_no']),
+            'tp_number' => $firstValue($row, ['tp_no', 'survey_plan_no']),
+            'location' => $firstValue($row, ['property_description', 'property_location', 'location']),
+            'district' => $firstValue($row, ['district']),
+            'lga' => $firstValue($row, ['lga']),
+            'party_1_name' => $firstValue($row, ['Grantor', 'party_1_name', 'party_1']),
+            'party_2_name' => $firstValue($row, ['Grantee', 'party_2_name', 'party_2']),
+            'party_1_phone' => $firstValue($row, ['party_1_phone']),
+            'party_1_address' => $firstValue($row, ['party_1_address']),
+            'party_2_phone' => $firstValue($row, ['party_2_phone']),
+            'party_2_address' => $firstValue($row, ['party_2_address']),
+            'op_serial_number' => $firstValue($row, ['op_serial_number']),
+            'serial_number' => $firstValue($row, ['serial_no', 'serialNo']),
+            'page_number' => $firstValue($row, ['page_no', 'pageNo']),
+            'volume_number' => $firstValue($row, ['volume_no', 'volumeNo']),
+            'registration_number' => $firstValue($row, ['registration_number', 'regNo']),
+            'registration_date' => $firstValue($row, ['deeds_date', 'reg_date', 'instrument_date']),
+            '_created_by' => $firstValue($row, ['created_by']),
+            '_created_at' => $row->created_at ?? null,
+        ];
+    }
+
     private function composeRegNo($row): ?string
     {
         $reg = trim((string) ($row->regNo ?? ''));
@@ -3752,6 +3884,14 @@ class OpResettlementApplicationController extends Controller
             $updates,
             static fn ($value) => $value !== null && (!is_string($value) || trim($value) !== '')
         );
+        $recordStateSnapshots = [];
+        if ($icOnlyMode && isset($icRow)) {
+            $recordStateSnapshots['oss_ic'] = [
+                'id' => $icDirectId,
+                'file_number' => (string) ($base->mlsfNo ?? ''),
+                'before' => $this->ossStateSnapshot($icRow),
+            ];
+        }
 
         DB::connection('sqlsrv')->beginTransaction();
         try {
@@ -3792,6 +3932,16 @@ class OpResettlementApplicationController extends Controller
                     $isTransferOfTitle = !\App\Support\OpSerial::isMother((array) $selectedPra);
                     $captureId = $selectedPra->instrument_capture_id
                         ?? (($selectedPra->source_op_table ?? '') === 'instrument_capture' ? $selectedPra->source_op_id : null);
+                }
+            }
+            if ($captureId) {
+                $captureBefore = DB::connection('sqlsrv')->table($captureTable)->where('id', $captureId)->first();
+                if ($captureBefore) {
+                    $recordStateSnapshots['oss_ic'] = [
+                        'id' => (int) $captureId,
+                        'file_number' => (string) ($base->mlsfNo ?? ''),
+                        'before' => $this->ossStateSnapshot($captureBefore),
+                    ];
                 }
             }
 
@@ -3948,6 +4098,13 @@ class OpResettlementApplicationController extends Controller
                     ->table($praTable)
                     ->where('id', $targetPraId)
                     ->first();
+                if ($targetPraRow) {
+                    $recordStateSnapshots['oss_pra'] = [
+                        'id' => (int) $targetPraId,
+                        'file_number' => (string) (($targetPraRow->mlsFNo ?? null) ?: ($targetPraRow->fileno ?? $base->mlsfNo ?? '')),
+                        'before' => $this->ossStateSnapshot($targetPraRow),
+                    ];
+                }
                 // After a Transfer of Title the OP row stays on the earlier (e.g. TEMP-)
                 // file while this file holds the ToT row; both share a prop_id, and the
                 // edit page lists cards by prop_id, so a same-property row belongs here too.
@@ -4450,6 +4607,29 @@ class OpResettlementApplicationController extends Controller
             }
 
             DB::connection('sqlsrv')->commit();
+            foreach ($recordStateSnapshots as $entity => $snapshot) {
+                try {
+                    $stateTable = $entity === 'oss_pra' ? 'pra' : 'instrument_capture';
+                    $recordStateAfterRow = DB::connection('sqlsrv')->table($stateTable)
+                        ->where('id', $snapshot['id'])
+                        ->first();
+                    if ($recordStateAfterRow) {
+                        app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+                            $entity,
+                            (int) $snapshot['id'],
+                            $snapshot['file_number'],
+                            $snapshot['before'],
+                            $this->ossStateSnapshot($recordStateAfterRow)
+                        );
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning('OSS FC record updated but its record state was not recorded', [
+                        'entity' => $entity,
+                        'id' => $snapshot['id'],
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
 
             return response()->json([
                 'success' => true,
