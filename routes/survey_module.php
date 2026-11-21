@@ -87,6 +87,8 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         // The public (GKN) plan in the Ministry samples' format, GURJIYA / BIGGIE 1 (user, 2026-11-21).
         Route::get('/{plan}/public-plan', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'publicPlan'])->whereNumber('plan')->name('public-plan');
         Route::post('/{plan}/public-plan', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'savePublicPlan'])->whereNumber('plan')->name('public-plan.save');
+        // Map Graphics on those prints, for looks only (Kunle, 2026-11-21).
+        Route::post('/{plan}/print-graphics/{print}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'savePrintGraphics'])->whereNumber('plan')->where('print', 'application|final|composite')->name('print-graphics.save');
         Route::get('/portal', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'portalPlans'])->name('portal');
         Route::get('/{plan}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'show'])->whereNumber('plan')->name('show');
         Route::post('/{plan}/corrections', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'corrections'])->whereNumber('plan')->name('corrections');

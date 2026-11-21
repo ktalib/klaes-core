@@ -741,18 +741,18 @@
                                         @endif
                                     </td>
                                     <td class="px-4 py-2.5">
-                                        <div class="font-mono text-xs font-semibold text-blue-600">{{ $record['mls_file_no'] }}</div>
-                                        @foreach(($record['version_histories'] ?? []) as $history)
+                                        <div class="font-mono text-xs font-semibold text-blue-600" data-rsv-file-no>{{ $record['mls_file_no'] }}</div>
+                                        @if(count($record['row_versions'] ?? []) > 1)
+                                            {{-- Record State Versions: earlier versions open as copies of this row. --}}
                                             <div class="rsv-label">
-                                                <button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"
-                                                    data-rsv-entity="{{ $history['entity'] }}" data-rsv-id="{{ $history['id'] }}"
-                                                    data-rsv-version="{{ $history['version'] }}"
-                                                    data-rsv-url="{{ route('lands-one-stop-shop.applications.record-versions', ['entity' => $history['entity'], 'id' => $history['id']]) }}"
+                                                <button type="button" class="rsv-toggle rsv-row-toggle" aria-expanded="false"
+                                                    data-rsv-version="{{ count($record['row_versions']) }}"
+                                                    data-rsv-versions='@json($record['row_versions'])'
                                                     title="Show the earlier versions of this record">
-                                                    <i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited{{ $history['entity'] === 'oss_ic' ? ' · Capture' : '' }}</span>
+                                                    <i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span>
                                                 </button>
                                             </div>
-                                        @endforeach
+                                        @endif
                                         @if(!empty($record['source_temp_fileno']) && $record['source_temp_fileno'] !== '—')
                                             <button
                                                 type="button"
@@ -768,7 +768,7 @@
                                             </button>
                                         @endif
                                     </td>
-                                    <td class="px-4 py-2.5 text-slate-700">{{ $record['file_title'] }}</td>
+                                    <td class="px-4 py-2.5 text-slate-700" data-rsv-col="file_title">{{ $record['file_title'] }}</td>
                                     <td class="px-4 py-2.5">
                                         @php
                                             $landUseRaw = strtoupper(trim((string) ($record['land_use'] ?? '')));
@@ -786,12 +786,12 @@
                                                 $landUseBadgeClasses = 'bg-amber-50 text-amber-700 border border-amber-200';
                                             }
                                         @endphp
-                                        <span class="inline-block px-2 py-0.5 rounded-md text-xs font-medium {{ $landUseBadgeClasses }}">{{ $record['land_use'] }}</span>
+                                        <span class="inline-block px-2 py-0.5 rounded-md text-xs font-medium {{ $landUseBadgeClasses }}" data-rsv-col="land_use">{{ $record['land_use'] }}</span>
                                     </td>
-                                    <td class="px-4 py-2.5 text-slate-700">{{ $record['tp_no'] }}</td>
-                                    <td class="px-4 py-2.5 text-slate-700">{{ $record['plot_no'] }}</td>
-                                    <td class="px-4 py-2.5 text-slate-700">{{ $record['lga'] }}</td>
-                                    <td class="px-4 py-2.5 text-slate-600 text-xs leading-snug">{{ $record['location'] }}</td>
+                                    <td class="px-4 py-2.5 text-slate-700" data-rsv-col="tp_no">{{ $record['tp_no'] }}</td>
+                                    <td class="px-4 py-2.5 text-slate-700" data-rsv-col="plot_no">{{ $record['plot_no'] }}</td>
+                                    <td class="px-4 py-2.5 text-slate-700" data-rsv-col="lga">{{ $record['lga'] }}</td>
+                                    <td class="px-4 py-2.5 text-slate-600 text-xs leading-snug" data-rsv-col="location">{{ $record['location'] }}</td>
                                     {{-- Coordinates come from file_indexings; a file that was never pinned
                                          reads as an em-dash, which is normal rather than an error. --}}
                                     <td class="px-4 py-2.5 font-mono text-[11px] {{ ($record['latitude'] ?? '—') === '—' ? 'text-slate-300' : 'text-slate-700' }}">{{ $record['latitude'] ?? '—' }}</td>
@@ -824,7 +824,7 @@
                                     <td class="px-4 py-2.5 font-mono text-xs text-slate-600 whitespace-nowrap" data-record-updated-at>
                                         {{ !empty($record['record_updated_at']) ? \Carbon\Carbon::parse($record['record_updated_at'])->format('Y-m-d h:i A') : '—' }}
                                     </td>
-                                    <td class="px-4 py-2.5 text-center">
+                                    <td class="px-4 py-2.5 text-center" data-rsv-actions>
                                         @if(!empty($record['is_crossed_out']))
                                         <span class="text-slate-300">&mdash;</span>
                                         @else

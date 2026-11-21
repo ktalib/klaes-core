@@ -1230,7 +1230,7 @@ class LandRecommendationController extends Controller
     public function batchRecords(Request $request, string $batchId)
     {
         $records = $this->activeBatchMembers(
-                LandRecommendation::with(['creator', 'landUse', 'purpose.landUse'])
+                LandRecommendation::with(['creator', 'updater', 'landUse', 'purpose.landUse'])
                     ->where('rofo_batch_id', $batchId)
             )
             ->orderBy('batch_seq')
@@ -1259,7 +1259,14 @@ class LandRecommendationController extends Controller
 
         $PageTitle = 'Batch Records — ' . ($mother !== '' ? $mother : $batchId);
 
-        return view('land_recommendations.batch_records', compact('records', 'summary', 'PageTitle'));
+        // Record State Versions, as on the Land Recommendation list.
+        $recordIds = $records->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $recordVersionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => $recordIds])['land_recommendation'] ?? [];
+        $recordLatestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => $recordIds])['land_recommendation'] ?? [];
+
+        return view('land_recommendations.batch_records', compact('records', 'summary', 'PageTitle', 'recordVersionCounts', 'recordLatestEdits'));
     }
 
     /**

@@ -2,6 +2,7 @@
 @extends('layouts.app')
 
 @push('styles')
+<link rel="stylesheet" href="{{ asset('css/record-state-versions.css') }}?v={{ @filemtime(public_path('css/record-state-versions.css')) }}">
 <style>
 /* Ensure SweetAlert2 popups always sit above all fixed overlays on this page
    (print-manager z-999999, batchPrintModal z-1000090, dropdown z-9999). */
@@ -436,6 +437,8 @@
                                 {{-- When the record was captured. Distinct from Date Generated
                                      further along, which is when the RofO was issued off it. --}}
                                 <th class="px-6 py-4 whitespace-nowrap">Date Created</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Updated By</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Date Updated</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Security Paper Code</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Date Generated</th>
                                 <th class="px-6 py-4 whitespace-nowrap text-green-600">Print Date</th>
@@ -455,8 +458,20 @@
 
                             <tr class="hover:bg-slate-50/50 transition {{ $isOssRec ? 'bg-purple-50/30' : '' }}">
                                 <td class="px-4 py-2 text-center text-slate-500 whitespace-nowrap">{{ ($recommendations->currentPage() - 1) * $recommendations->perPage() + $loop->iteration }}</td>
-                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">
-                                    <div>{{ $rec->file_number }}</div>
+                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap" data-record-state-cell>
+                                    <div data-rsv-file-no>{{ $rec->file_number }}</div>
+                                    @php $recordVersion = (int) ($recordVersionCounts[$rec->id] ?? 1); @endphp
+                                    @if($recordVersion > 1)
+                                        <div class="rsv-label">
+                                            <button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"
+                                                data-rsv-entity="land_recommendation" data-rsv-id="{{ $rec->id }}"
+                                                data-rsv-version="{{ $recordVersion }}"
+                                                data-rsv-url="{{ route('survey-module.lg.land-recommendations.record-versions', $rec->id) }}"
+                                                title="Show the earlier versions of this record">
+                                                <i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span>
+                                            </button>
+                                        </div>
+                                    @endif
                                     @if(isset($rofoSerials[$rec->id]))
                                         @php $rofoSc = $rofoSerials[$rec->id]; @endphp
                                         <div style="display:flex; align-items:center; gap:5px; margin-top:3px; letter-spacing:normal;" title="Security Serial No.">
@@ -491,28 +506,28 @@
                                     @endif
                                 </td>
                                 <td class="px-4 py-2 text-slate-700 whitespace-nowrap">
-                                    <div class="uppercase"{{ \App\Support\InlineEdit::attrs($rec, 'applicant_name', $rofoCanInlineEdit) }}>{{ $rec->applicant_name }}</div>
+                                    <div class="uppercase" data-rsv-col="applicant_name"{{ \App\Support\InlineEdit::attrs($rec, 'applicant_name', $rofoCanInlineEdit) }}>{{ $rec->applicant_name }}</div>
                                     @if(trim((string) $rec->applicant_phone) !== '')
                                         <button type="button" data-applicant-phone-action
                                                 data-phone="{{ $rec->applicant_phone }}"
                                                 data-applicant-name="{{ $rec->applicant_name }}"
                                                 data-file-number="{{ $rec->file_number }}"
                                                 class="mt-1 inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 transition hover:border-emerald-600 hover:bg-emerald-600 hover:text-white">
-                                            <i data-lucide="phone" class="h-3 w-3"></i><span>{{ $rec->applicant_phone }}</span>
+                                            <i data-lucide="phone" class="h-3 w-3"></i><span data-rsv-col="applicant_phone">{{ $rec->applicant_phone }}</span>
                                         </button>
                                     @endif
                                 </td>
                                 @php $ie = fn ($f) => \App\Support\InlineEdit::attrs($rec, $f, $rofoCanInlineEdit); @endphp
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase"{{ $ie('land_use_purpose') }}>{{ $rec->purpose_of_clause }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase"{{ $ie('location') }}>{{ $rec->location }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase"{{ $ie('plot_number') }}>{{ $rec->plot_number }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase"{{ $ie('layout_plan_no') }}>{{ $rec->layout_plan_no }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap"{{ $ie('term') }}>{{ $rec->term }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap"{{ $ie('ground_rent') }}>₦{{ number_format($rec->ground_rent, 2) }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase"{{ $ie('development_period') }}>{{ $rec->development_period }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap"{{ $ie('survey_fees') }}>₦{{ number_format($rec->survey_fees, 2) }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap"{{ $ie('development_value') }}>₦{{ number_format($rec->development_value, 2) }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap"{{ $ie('development_charge') }}>{{ is_numeric($rec->development_charge) ? '₦'.number_format($rec->development_charge, 2) : ($rec->development_charge ?: '₦0.00') }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="land_use_purpose"{{ $ie('land_use_purpose') }}>{{ $rec->purpose_of_clause }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="location"{{ $ie('location') }}>{{ $rec->location }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="plot_number"{{ $ie('plot_number') }}>{{ $rec->plot_number }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="layout_plan_no"{{ $ie('layout_plan_no') }}>{{ $rec->layout_plan_no }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap" data-rsv-col="term"{{ $ie('term') }}>{{ $rec->term }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="ground_rent" data-rsv-format="money"{{ $ie('ground_rent') }}>₦{{ number_format($rec->ground_rent, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="development_period"{{ $ie('development_period') }}>{{ $rec->development_period }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="survey_fees" data-rsv-format="money"{{ $ie('survey_fees') }}>₦{{ number_format($rec->survey_fees, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_value" data-rsv-format="money"{{ $ie('development_value') }}>₦{{ number_format($rec->development_value, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_charge" data-rsv-format="money"{{ $ie('development_charge') }}>{{ is_numeric($rec->development_charge) ? '₦'.number_format($rec->development_charge, 2) : ($rec->development_charge ?: '₦0.00') }}</td>
                                 <td class="px-4 py-2 text-center whitespace-nowrap">
                                     {{-- On the Printed tab every row is printed by definition. The
                                          Re-issuance tab is not split by print state, so there the
@@ -563,6 +578,16 @@
                                     @endif
                                 </td>
                                 <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->created_at ? $rec->created_at->format('d-m-Y') : '—' }}</td>
+                                @php
+                                    $latestEdit = $recordLatestEdits[$rec->id] ?? null;
+                                    $hasRowUpdate = $rec->updated_at && (!$rec->created_at || $rec->updated_at->gt($rec->created_at));
+                                    $updatedBy = $latestEdit['by'] ?? ($hasRowUpdate ? optional($rec->updater)->name : null);
+                                    $updatedAt = $latestEdit['at'] ?? ($hasRowUpdate ? $rec->updated_at : null);
+                                @endphp
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap" data-record-updated-by>{{ $updatedBy ?: '—' }}</td>
+                                <td class="px-4 py-2 text-slate-500 text-xs whitespace-nowrap" data-record-updated-at>
+                                    {{ $updatedAt ? \Carbon\Carbon::parse($updatedAt)->format('Y-m-d h:i A') : '—' }}
+                                </td>
                                 <td class="px-4 py-2 text-slate-600 whitespace-nowrap">
                                     @if($rec->land_rofo_serial_no)
                                         <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-800 border border-slate-200">
@@ -580,7 +605,7 @@
                                     {{ $printedAt ? \Carbon\Carbon::parse($printedAt)->format('Y-m-d h:i A') : 'Not printed' }}
                                 </td>
                                 @if(!$ossViewOnly && !$rofoReadOnly)
-                                <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap">
+                                <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap" data-rsv-actions>
                                     <div x-data="{
                                         open: false,
                                         menuStyle: {},
@@ -1166,6 +1191,7 @@
 </script>
 
 <script src="{{ asset('js/inline-batch-edit.js') }}?v={{ filemtime(public_path('js/inline-batch-edit.js')) }}"></script>
+<script src="{{ asset('js/record-state-history.js') }}?v={{ @filemtime(public_path('js/record-state-history.js')) }}"></script>
 
 <script>
 // ── RofO Re-issuance ────────────────────────────────────────────
@@ -1918,26 +1944,34 @@ document.addEventListener('click', function (e) {
                 var generated = String(c.rofo_status || '').toLowerCase() === 'generated';
                 return '<tr class="border-b border-violet-100/70 hover:bg-white/70" data-rofo-child="' + c.id + '">'
                     + '<td class="px-4 py-2.5 text-center text-[11px] font-bold text-slate-400">' + c.seq + '</td>'
-                    + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900"><div>' + rofoEscHtml(c.file_number) + '</div>'
+                    + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900" data-record-state-cell><div data-rsv-file-no>' + rofoEscHtml(c.file_number) + '</div>'
+                    +   (c.version > 1
+                            ? '<div class="rsv-label"><button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"'
+                                + ' data-rsv-entity="land_recommendation" data-rsv-id="' + rofoEscHtml(c.id) + '" data-rsv-version="' + rofoEscHtml(c.version) + '"'
+                                + ' data-rsv-url="' + rofoEscHtml(c.versions_url) + '" title="Show the earlier versions of this record">'
+                                + '<i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span></button></div>'
+                            : '')
                     +   '<div class="rofo-child-serial">' + rofoChildSerialHtml(c) + '</div></td>'
                     // Name and plot no. edit in place (double-click). The name is
                     // the inner div, so the phone button beside it is left alone.
-                    + '<td class="px-4 py-2.5 text-xs text-slate-700"><div class="uppercase"' + rofoInlineAttrs(c, 'applicant_name') + '>' + rofoEscHtml(c.applicant_name) + '</div>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-700"><div class="uppercase" data-rsv-col="applicant_name"' + rofoInlineAttrs(c, 'applicant_name') + '>' + rofoEscHtml(c.applicant_name) + '</div>'
                     + (window.applicantPhoneActionButtonHtml ? window.applicantPhoneActionButtonHtml(c.applicant_phone, c.applicant_name, c.file_number) : '') + '</td>'
                     // Same columns, same order, as the main RofO table.
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap"' + rofoInlineAttrs(c, 'land_use_purpose') + '>' + rofoEscHtml(c.purpose || '—') + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap"' + rofoInlineAttrs(c, 'location') + '>' + rofoEscHtml(c.location || '—') + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap"' + rofoInlineAttrs(c, 'plot_number') + '>' + rofoEscHtml(c.plot_number || '—') + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap"' + rofoInlineAttrs(c, 'layout_plan_no') + '>' + rofoEscHtml(c.layout_plan_no || '—') + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap"' + rofoInlineAttrs(c, 'term') + '>' + rofoEscHtml(c.term || '—') + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap"' + rofoInlineAttrs(c, 'ground_rent') + '>' + rofoEscHtml(c.ground_rent) + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap"' + rofoInlineAttrs(c, 'development_period') + '>' + rofoEscHtml(c.development_period || '—') + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap"' + rofoInlineAttrs(c, 'survey_fees') + '>' + rofoEscHtml(c.survey_fees) + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap"' + rofoInlineAttrs(c, 'development_value') + '>' + rofoEscHtml(c.development_value) + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap"' + rofoInlineAttrs(c, 'development_charge') + '>' + rofoEscHtml(c.development_charge) + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="land_use_purpose"' + rofoInlineAttrs(c, 'land_use_purpose') + '>' + rofoEscHtml(c.purpose || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="location"' + rofoInlineAttrs(c, 'location') + '>' + rofoEscHtml(c.location || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="plot_number"' + rofoInlineAttrs(c, 'plot_number') + '>' + rofoEscHtml(c.plot_number || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="layout_plan_no"' + rofoInlineAttrs(c, 'layout_plan_no') + '>' + rofoEscHtml(c.layout_plan_no || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap" data-rsv-col="term"' + rofoInlineAttrs(c, 'term') + '>' + rofoEscHtml(c.term || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="ground_rent" data-rsv-format="money"' + rofoInlineAttrs(c, 'ground_rent') + '>' + rofoEscHtml(c.ground_rent) + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="development_period"' + rofoInlineAttrs(c, 'development_period') + '>' + rofoEscHtml(c.development_period || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="survey_fees" data-rsv-format="money"' + rofoInlineAttrs(c, 'survey_fees') + '>' + rofoEscHtml(c.survey_fees) + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_value" data-rsv-format="money"' + rofoInlineAttrs(c, 'development_value') + '>' + rofoEscHtml(c.development_value) + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_charge" data-rsv-format="money"' + rofoInlineAttrs(c, 'development_charge') + '>' + rofoEscHtml(c.development_charge) + '</td>'
                     + '<td class="px-4 py-2.5 text-center">' + rofoPill(generated, 'Generated', 'Pending') + '</td>'
                     + '<td class="px-4 py-2.5 text-center">' + rofoPrintStagePill(c) + '</td>'
-                    + '<td class="px-4 py-2.5 text-right whitespace-nowrap">'
+                    + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-by>' + rofoEscHtml(c.updated_by || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-at>' + rofoEscHtml(c.updated_at_display || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-right whitespace-nowrap" data-rsv-actions>'
                     +   (generated && !ROFO_READ_ONLY
                             // One child on its own is an individual print, so it opens the
                             // Print Manager like any other single letter — the same three
@@ -2005,6 +2039,8 @@ document.addEventListener('click', function (e) {
                 +   '<th class="px-4 py-2.5 text-right whitespace-nowrap">Dev. Charge</th>'
                 +   '<th class="px-4 py-2.5 text-center">RofO</th>'
                 +   '<th class="px-4 py-2.5 text-center">Printed</th>'
+                +   '<th class="px-4 py-2.5 whitespace-nowrap">Updated By</th>'
+                +   '<th class="px-4 py-2.5 whitespace-nowrap">Date Updated</th>'
                 +   '<th class="px-4 py-2.5 text-right">Actions</th>'
                 + '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
             InlineBatchEdit.decorate(cell);

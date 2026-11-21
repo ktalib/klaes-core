@@ -22,4 +22,12 @@ class SurveyPublicPlanTest extends TestCase
     {
         $this->assertSame(['Final Survey Plan', 'Layout (Composite) Plan'], SurveyPublicPlan::KINDS);
     }
+
+    /** Kunle's three plan types (2026-11-21): every kind has a menu name, and each print keeps its own graphics. */
+    public function test_each_kind_has_a_menu_name_and_its_own_graphics(): void
+    {
+        $this->assertSame(['Final Survey Plan', 'Final Survey Plan (Composite)'], array_values(SurveyPublicPlan::KIND_LABELS));
+        $this->assertSame(SurveyPublicPlan::KINDS, array_keys(SurveyPublicPlan::KIND_LABELS));
+        $this->assertSame(['application', 'final', 'composite'], array_keys(\App\Models\Survey\SurveyPlanPrintGraphic::PRINTS));
+    }
 }

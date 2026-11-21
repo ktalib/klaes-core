@@ -19,6 +19,9 @@ class SurveyPublicPlan extends SurveyModel
     public const KIND_LAYOUT = 'Layout (Composite) Plan';
     public const KINDS = [self::KIND_SINGLE, self::KIND_LAYOUT];
 
+    /** The names on the row menu and the pop-up (Kunle, 2026-11-21); the stored values stay as they are. */
+    public const KIND_LABELS = [self::KIND_SINGLE => 'Final Survey Plan', self::KIND_LAYOUT => 'Final Survey Plan (Composite)'];
+
     /** Form entry => label. */
     public const FIELDS = [
         'kind'           => 'Plan kind',

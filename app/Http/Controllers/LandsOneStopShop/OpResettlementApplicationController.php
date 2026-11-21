@@ -1004,41 +1004,58 @@ class OpResettlementApplicationController extends Controller
         });
 
         if (!$opBatchMode) {
-            $versionIds = ['oss_pra' => [], 'oss_ic' => []];
-            $records = $records->map(function ($record) use (&$versionIds) {
-                $praId = (int) ($record['pra_id'] ?? 0);
-                $icId = (int) ($record['record_capture_id'] ?? 0);
-                $targets = [];
-                if ($praId > 0) {
-                    $targets[] = ['entity' => 'oss_pra', 'id' => $praId];
-                    $versionIds['oss_pra'][] = $praId;
-                }
-                if ($icId > 0) {
-                    $targets[] = ['entity' => 'oss_ic', 'id' => $icId];
-                    $versionIds['oss_ic'][] = $icId;
-                }
-                $record['version_targets'] = $targets;
+            // Record State Versions (user, 2026-11-21): one Edited button per row, its earlier
+            // versions drawn as copies of the row. The row is drawn from the file's Land FC
+            // row, indexing, OSS application and OP / capture records, so the edits of all of
+            // them count — including those made before, from indexing or Land FC.
+            $fileSourceIds = $this->ossFileSourceIds($records);
+            $historyRows = [];
+            foreach ($records as $i => $record) {
+                $fileNo = strtoupper(trim((string) ($record['mls_file_no'] ?? '')));
+                $historyRows[$i] = [
+                    'live' => $record,
+                    'sources' => [
+                        'fn' => (int) ($record['id'] ?? 0),
+                        'idx' => $fileSourceIds['indexing'][$fileNo] ?? 0,
+                        'app' => $fileSourceIds['application'][$fileNo] ?? 0,
+                        'pra' => (int) ($record['pra_id'] ?? 0),
+                        'ic' => (int) ($record['record_capture_id'] ?? 0),
+                    ],
+                ];
+            }
+            $rowVersions = app(\App\Services\RecordVersions\OssFcVersionHistory::class)->rowVersions($historyRows);
 
-                return $record;
-            });
-            $versionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)->counts($versionIds);
-            $latestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)->latestEdits($versionIds);
-            $records = $records->map(function ($record) use ($versionCounts, $latestEdits) {
-                $record['version_histories'] = collect($record['version_targets'] ?? [])
-                    ->map(function ($target) use ($versionCounts) {
-                        $version = (int) ($versionCounts[$target['entity']][$target['id']] ?? 1);
-                        return $version > 1 ? $target + ['version' => $version] : null;
-                    })
-                    ->filter()
-                    ->values()
-                    ->all();
-                $latestEdit = collect($record['version_targets'] ?? [])
-                    ->map(fn ($target) => $latestEdits[$target['entity']][$target['id']] ?? null)
-                    ->filter(fn ($edit) => is_array($edit) && !empty($edit['at']))
-                    ->sortByDesc(fn ($edit) => strtotime((string) $edit['at']) ?: 0)
-                    ->first();
-                $record['record_updated_by'] = $latestEdit['by'] ?? null;
-                $record['record_updated_at'] = $latestEdit['at'] ?? null;
+            $opIds = ['oss_pra' => [], 'oss_ic' => []];
+            foreach ($historyRows as $row) {
+                if ($row['sources']['pra'] > 0) $opIds['oss_pra'][] = $row['sources']['pra'];
+                if ($row['sources']['ic'] > 0) $opIds['oss_ic'][] = $row['sources']['ic'];
+            }
+            $latestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)->latestEdits($opIds);
+
+            $records = $records->map(function ($record, $i) use ($rowVersions, $latestEdits, $historyRows) {
+                $versions = $rowVersions[$i] ?? [];
+                if ($versions) {
+                    // Version 1 is the row as commissioned.
+                    $versions[0]['by'] = ($record['commissioned_by'] ?? '—') !== '—' ? $record['commissioned_by'] : null;
+                    $versions[0]['at'] = ($record['date_commissioned'] ?? '—') !== '—' ? $record['date_commissioned'] : null;
+                }
+                $record['row_versions'] = $versions;
+
+                // Updated By / Date Updated: the latest edit of the row, whichever screen made it.
+                $edits = [];
+                foreach (['oss_pra' => 'pra', 'oss_ic' => 'ic'] as $entity => $source) {
+                    $edit = $latestEdits[$entity][$historyRows[$i]['sources'][$source]] ?? null;
+                    if (is_array($edit) && !empty($edit['at'])) {
+                        $edits[] = ['by' => $edit['by'], 'at' => (string) $edit['at']];
+                    }
+                }
+                if (count($versions) > 1) {
+                    $last = end($versions);
+                    $edits[] = ['by' => $last['by'], 'at' => (string) $last['at']];
+                }
+                usort($edits, fn ($a, $b) => strcmp($b['at'], $a['at']));
+                $record['record_updated_by'] = $edits[0]['by'] ?? null;
+                $record['record_updated_at'] = $edits[0]['at'] ?? null;
 
                 return $record;
             });
@@ -3195,6 +3212,47 @@ class OpResettlementApplicationController extends Controller
             'success' => true,
             'message' => 'Land use updated successfully.',
         ]);
+    }
+
+    /**
+     * The indexing record and OSS application of each file on the page, keyed by the
+     * upper-cased file number (FEFR rows may carry a TEMP number, so temp_file_no too).
+     *
+     * @return array{indexing: array<string, int>, application: array<string, int>}
+     */
+    private function ossFileSourceIds($records): array
+    {
+        $out = ['indexing' => [], 'application' => []];
+        $fileNos = collect($records)
+            ->map(fn ($r) => strtoupper(trim((string) ($r['mls_file_no'] ?? ''))))
+            ->filter(fn ($f) => $f !== '' && $f !== '—')
+            ->unique()->values()->all();
+        if (empty($fileNos)) {
+            return $out;
+        }
+
+        try {
+            $db = DB::connection('sqlsrv');
+            $live = fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
+            foreach ($db->table('file_indexings')->where($live)
+                ->where(fn ($q) => $q->whereIn('file_number', $fileNos)->orWhereIn('temp_file_no', $fileNos))
+                ->orderBy('id')->get(['id', 'file_number', 'temp_file_no']) as $row) {
+                foreach ([$row->file_number, $row->temp_file_no] as $no) {
+                    $no = strtoupper(trim((string) $no));
+                    if (in_array($no, $fileNos, true)) {
+                        $out['indexing'][$no] = (int) $row->id;
+                    }
+                }
+            }
+            foreach ($db->table('oss_applications')->where($live)->whereIn('file_no', $fileNos)
+                ->orderBy('id')->get(['id', 'file_no']) as $row) {
+                $out['application'][strtoupper(trim((string) $row->file_no))] = (int) $row->id;
+            }
+        } catch (\Throwable $e) {
+            Log::warning('OSS FC: could not look up the indexing/application of the listed files', ['error' => $e->getMessage()]);
+        }
+
+        return $out;
     }
 
     /**

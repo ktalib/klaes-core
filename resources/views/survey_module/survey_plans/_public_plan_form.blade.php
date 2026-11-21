@@ -1,7 +1,9 @@
 {{-- Public Plan pop-up (user, 2026-11-21): plans sent to GKN are public; they print in the format of the Ministry's samples,
      GURJIYA (Final Survey Plan, a single plot) and BIGGIE 1 (Layout / Composite Plan). The Application Plan is the private one.
      Opened from a row's menu; what KLAES holds for the upload comes filled in, the rest is typed. Save & Print stores the
-     entries (survey_public_plans) and opens the print in a new tab. Rows carry them in data-pp (SurveyPublicPlan::entriesFor). --}}
+     entries (survey_public_plans) and opens the print in a new tab. Rows carry them in data-pp (SurveyPublicPlan::entriesFor).
+     Since Kunle's three plan types (2026-11-21) the row menu has Final Survey Plan and Final Survey Plan (Composite), for
+     every plan, private or public; the button's data-pp-kind-set picks the kind and names the pop-up. --}}
 @php
     use App\Models\Survey\SurveyApplicationPlan as AP;
     use App\Models\Survey\SurveyPublicPlan as PP;
@@ -21,10 +23,10 @@
     @media (max-width: 640px) { #ppPicker { grid-column: 1 / -1 !important; } }
 </style>
 <form method="POST" id="ppForm" action="" target="_blank" class="farmer-entry-form"
-      data-sv-modal="Public Plan" data-sv-modal-size="lg" data-sv-modal-static>
+      data-sv-modal="Final Survey Plan" data-sv-modal-size="lg" data-sv-modal-static>
     @csrf
     <p class="helper-text" style="margin:0 0 12px;">
-        <b id="ppRef"></b> · The public plan, in the Ministry's format. What KLAES already has is filled in. Fill in the rest,
+        <b id="ppRef"></b> · In the Ministry's format. What KLAES already has is filled in. Fill in the rest,
         then <b>Save &amp; Print</b>. Blank entries print as dotted lines to fill by hand.
     </p>
     <div class="form-grid cols-3">
@@ -32,7 +34,7 @@
         <div class="form-group">
             <label>Kind of plan <span class="text-red-500">*</span></label>
             <select name="kind" id="ppKind" required data-no-search>
-                @foreach (PP::KINDS as $k)<option value="{{ $k }}">{{ $k === PP::KIND_SINGLE ? 'Final Survey Plan (single plot)' : $k }}</option>@endforeach
+                @foreach (PP::KINDS as $k)<option value="{{ $k }}">{{ PP::KIND_LABELS[$k] ?? $k }}</option>@endforeach
             </select>
         </div>
         @include('survey_module.partials._file_picker', ['id' => 'pp', 'name' => 'file_number', 'value' => null, 'label' => 'File Number', 'fill' => ['title' => 'ppGranted', 'plot' => 'ppPlotNo']])
@@ -158,6 +160,11 @@
                 el.value = val;
             }
         });
+        // Final Survey Plan or Final Survey Plan (Composite), as picked on the row menu.
+        var want = btn.getAttribute('data-pp-kind-set');
+        if (want) kind.value = want;
+        var head = form.closest('.sv-modal') && form.closest('.sv-modal').querySelector('.sv-modal-head h4');
+        if (head) head.textContent = kind.options[kind.selectedIndex] ? kind.options[kind.selectedIndex].text : 'Final Survey Plan';
         jq(form.querySelectorAll('select'));
         kinds();
         // Granted to / Plot No. follow the plan's file: filled from the records when blank, a saved value stays.

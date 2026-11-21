@@ -174,6 +174,8 @@
   <button type="button" id="apPrint" onclick="window.apPrint ? window.apPrint() : window.print()">Print</button>
   <span class="note">Print at 100% (Actual size), not "Fit to page", so the scale holds.</span>
 </div>
+@include('survey_module.survey_plans._print_graphics', ['printGraphics' => $printGraphics ?? null, 'pgSvg' => 'apSvg',
+  'pgGeo' => $plot ? ['ce' => $plot['ce'], 'cn' => $plot['cn'], 'scale' => $scale, 'fw' => $fw, 'fh' => $fh] : null])
 <div class="sheet">
   <div class="head">
     <img src="{{ asset('assets/logo/ministry1.jpg') }}" alt="Kano State coat of arms">
@@ -212,7 +214,7 @@
         @endif
       </div>
     @endif
-    <svg viewBox="-13 -12 186 140" xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">
+    <svg id="apSvg" viewBox="-13 -12 186 140" xmlns="http://www.w3.org/2000/svg" font-family="Arial, sans-serif">
       <rect x="0" y="0" width="{{ $fw }}" height="{{ $fh }}" fill="none" stroke="#000" stroke-width=".45"/>
       <line x1="{{ $fw / 2 }}" y1="-1.5" x2="{{ $fw / 2 }}" y2="1.5" stroke="#000" stroke-width=".3"/>
       <line x1="{{ $fw / 2 }}" y1="{{ $fh - 1.5 }}" x2="{{ $fw / 2 }}" y2="{{ $fh + 1.5 }}" stroke="#000" stroke-width=".3"/>
@@ -243,12 +245,12 @@
         @endforeach
         @foreach ($plot['sides'] as $s)
           {{-- Distance inside; bearing outside as degrees (first beacon) and minutes (last beacon). --}}
-          <text class="halo" x="{{ round($s['dist'][0], 2) }}" y="{{ round($s['dist'][1], 2) }}" font-size="2.4" text-anchor="middle" dominant-baseline="middle"
+          <text data-pf="dist-{{ $loop->index }}" class="halo" x="{{ round($s['dist'][0], 2) }}" y="{{ round($s['dist'][1], 2) }}" font-size="2.4" text-anchor="middle" dominant-baseline="middle"
                 fill="#c00" transform="rotate({{ round($s['rot'], 2) }} {{ round($s['dist'][0], 2) }} {{ round($s['dist'][1], 2) }})">{{ number_format($s['d'], 2) }}m</text>
           @if (isset($s['degText']))
-            <text class="halo" x="{{ round($s['deg'][0], 2) }}" y="{{ round($s['deg'][1], 2) }}" font-size="2.4" text-anchor="middle" dominant-baseline="middle"
+            <text data-pf="deg-{{ $loop->index }}" class="halo" x="{{ round($s['deg'][0], 2) }}" y="{{ round($s['deg'][1], 2) }}" font-size="2.4" text-anchor="middle" dominant-baseline="middle"
                   fill="#c00" transform="rotate({{ round($s['rot'], 2) }} {{ round($s['deg'][0], 2) }} {{ round($s['deg'][1], 2) }})">{{ $s['degText'] }}</text>
-            <text class="halo" x="{{ round($s['min'][0], 2) }}" y="{{ round($s['min'][1], 2) }}" font-size="2.4" text-anchor="middle" dominant-baseline="middle"
+            <text data-pf="min-{{ $loop->index }}" class="halo" x="{{ round($s['min'][0], 2) }}" y="{{ round($s['min'][1], 2) }}" font-size="2.4" text-anchor="middle" dominant-baseline="middle"
                   fill="#c00" transform="rotate({{ round($s['rot'], 2) }} {{ round($s['min'][0], 2) }} {{ round($s['min'][1], 2) }})">{{ $s['minText'] }}</text>
           @endif
         @endforeach
@@ -256,14 +258,14 @@
           {{-- Centre of the plot (user, 2026-11-19, from the deed plan): the plot number, then the area in hectares, underlined. --}}
           @php $haText = number_format($plot['area'] / 10000, 4) . ' ha'; @endphp
           @if ($v('plot_no') !== '')
-            <text class="halo" x="{{ $gx }}" y="{{ $gy - 1.2 }}" font-size="3.4" font-weight="700" text-anchor="middle" fill="#111">{{ $v('plot_no') }}</text>
+            <text data-pf="plotno" class="halo" x="{{ $gx }}" y="{{ $gy - 1.2 }}" font-size="3.4" font-weight="700" text-anchor="middle" fill="#111">{{ $v('plot_no') }}</text>
           @endif
-          <text class="halo" x="{{ $gx }}" y="{{ $v('plot_no') !== '' ? $gy + 3.2 : $gy + 1.2 }}" font-size="3" text-anchor="middle" fill="#111" text-decoration="underline">{{ $haText }}</text>
+          <text data-pf="area" class="halo" x="{{ $gx }}" y="{{ $v('plot_no') !== '' ? $gy + 3.2 : $gy + 1.2 }}" font-size="3" text-anchor="middle" fill="#111" text-decoration="underline">{{ $haText }}</text>
         @endif
         @foreach ($plot['pts'] as $i => $p)
           <circle cx="{{ $p[0] }}" cy="{{ $p[1] }}" r=".9" fill="#fff" stroke="#000" stroke-width=".35"/>
           @php $dx = $p[0] - $gx; $dy = $p[1] - $gy; @endphp
-          <text class="halo" x="{{ $p[0] + ($dx >= 0 ? 1.6 : -1.6) }}" y="{{ $p[1] + ($dy >= 0 ? 3.6 : -1.6) }}" text-anchor="{{ $dx >= 0 ? 'start' : 'end' }}" font-size="2.6" font-weight="700">{{ $beacons[$i]['no'] ?? ($i + 1) }}</text>
+          <text data-pf="beacon-{{ $i }}" class="halo" x="{{ $p[0] + ($dx >= 0 ? 1.6 : -1.6) }}" y="{{ $p[1] + ($dy >= 0 ? 3.6 : -1.6) }}" text-anchor="{{ $dx >= 0 ? 'start' : 'end' }}" font-size="2.6" font-weight="700">{{ $beacons[$i]['no'] ?? ($i + 1) }}</text>
         @endforeach
 
         </g>

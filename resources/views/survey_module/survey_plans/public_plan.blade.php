@@ -147,6 +147,8 @@
   <button type="button" onclick="window.print()">Print</button>
   <span class="note">Print at 100% (Actual size), not "Fit to page", so the scale holds.</span>
 </div>
+@include('survey_module.survey_plans._print_graphics', ['printGraphics' => $printGraphics ?? null, 'pgSvg' => 'ppSvg',
+  'pgGeo' => $plot ? ['ce' => $ce, 'cn' => $cn, 'scale' => $scale, 'fw' => $fw, 'fh' => $fh] : null])
 <div class="sheet">
   <div class="border"></div>
 
@@ -190,7 +192,7 @@
   </svg>
 
   {{-- The drawing --}}
-  <svg class="abs" style="left:{{ $dx0 }}mm; top:{{ $dy0 }}mm; width:{{ $fw }}mm; height:{{ $fh }}mm; overflow:visible;" viewBox="0 0 {{ $fw }} {{ $fh }}" font-family="Arial, sans-serif">
+  <svg id="ppSvg" class="abs" style="left:{{ $dx0 }}mm; top:{{ $dy0 }}mm; width:{{ $fw }}mm; height:{{ $fh }}mm; overflow:visible;" viewBox="0 0 {{ $fw }} {{ $fh }}" font-family="Arial, sans-serif">
     @if ($plot)
       @if (count($plot['pts']) >= 3)
         <polygon points="{{ collect($plot['pts'])->map(fn ($p) => $p[0] . ',' . $p[1])->implode(' ') }}" fill="none" stroke="#d00" stroke-width=".4" stroke-linejoin="round"/>
@@ -203,21 +205,21 @@
         @endforeach
       @endforeach
       @foreach ($plot['sides'] as $s)
-        <text class="halo" x="{{ round($s['dist'][0], 2) }}" y="{{ round($s['dist'][1], 2) }}" font-size="2.8" text-anchor="middle" dominant-baseline="middle"
+        <text data-pf="dist-{{ $loop->index }}" class="halo" x="{{ round($s['dist'][0], 2) }}" y="{{ round($s['dist'][1], 2) }}" font-size="2.8" text-anchor="middle" dominant-baseline="middle"
               fill="#d00" transform="rotate({{ round($s['rot'], 2) }} {{ round($s['dist'][0], 2) }} {{ round($s['dist'][1], 2) }})">{{ number_format($s['d'], 2) }}m</text>
-        <text class="halo" x="{{ round($s['deg'][0], 2) }}" y="{{ round($s['deg'][1], 2) }}" font-size="2.8" text-anchor="middle" dominant-baseline="middle"
+        <text data-pf="deg-{{ $loop->index }}" class="halo" x="{{ round($s['deg'][0], 2) }}" y="{{ round($s['deg'][1], 2) }}" font-size="2.8" text-anchor="middle" dominant-baseline="middle"
               fill="#d00" transform="rotate({{ round($s['rot'], 2) }} {{ round($s['deg'][0], 2) }} {{ round($s['deg'][1], 2) }})">{{ $s['degText'] }}</text>
-        <text class="halo" x="{{ round($s['min'][0], 2) }}" y="{{ round($s['min'][1], 2) }}" font-size="2.8" text-anchor="middle" dominant-baseline="middle"
+        <text data-pf="min-{{ $loop->index }}" class="halo" x="{{ round($s['min'][0], 2) }}" y="{{ round($s['min'][1], 2) }}" font-size="2.8" text-anchor="middle" dominant-baseline="middle"
               fill="#d00" transform="rotate({{ round($s['rot'], 2) }} {{ round($s['min'][0], 2) }} {{ round($s['min'][1], 2) }})">{{ $s['minText'] }}</text>
       @endforeach
       @if ($layout && count($plot['pts']) >= 3)
         {{-- BIGGIE 1: the plot number and its area, underlined, in the plot. --}}
-        @if ($v('plot_no') !== '')<text class="halo" x="{{ $plot['gx'] }}" y="{{ $plot['gy'] - 1.5 }}" font-size="3.4" text-anchor="middle">{{ $v('plot_no') }}</text>@endif
-        <text class="halo" x="{{ $plot['gx'] }}" y="{{ $plot['gy'] + 3.5 }}" font-size="3" text-anchor="middle" text-decoration="underline">{{ $haText }}</text>
+        @if ($v('plot_no') !== '')<text data-pf="plotno" class="halo" x="{{ $plot['gx'] }}" y="{{ $plot['gy'] - 1.5 }}" font-size="3.4" text-anchor="middle">{{ $v('plot_no') }}</text>@endif
+        <text data-pf="area" class="halo" x="{{ $plot['gx'] }}" y="{{ $plot['gy'] + 3.5 }}" font-size="3" text-anchor="middle" text-decoration="underline">{{ $haText }}</text>
       @endif
       @foreach ($plot['pts'] as $i => $p)
         @php $ddx = $p[0] - $plot['gx']; $ddy = $p[1] - $plot['gy']; @endphp
-        <text class="halo" x="{{ $p[0] + ($ddx >= 0 ? 1.6 : -1.6) }}" y="{{ $p[1] + ($ddy >= 0 ? 4 : -1.8) }}" text-anchor="{{ $ddx >= 0 ? 'start' : 'end' }}" font-size="2.9">{{ $beacons[$i]['no'] ?? ($i + 1) }}</text>
+        <text data-pf="beacon-{{ $i }}" class="halo" x="{{ $p[0] + ($ddx >= 0 ? 1.6 : -1.6) }}" y="{{ $p[1] + ($ddy >= 0 ? 4 : -1.8) }}" text-anchor="{{ $ddx >= 0 ? 'start' : 'end' }}" font-size="2.9">{{ $beacons[$i]['no'] ?? ($i + 1) }}</text>
       @endforeach
     @else
       <text x="{{ $fw / 2 }}" y="{{ $fh / 2 }}" font-size="3.5" text-anchor="middle" fill="#666">No beacon co-ordinates on this plan yet: nothing to draw.</text>

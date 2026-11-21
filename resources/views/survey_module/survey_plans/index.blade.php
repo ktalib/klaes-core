@@ -173,14 +173,18 @@
                                         <i data-lucide="file-badge" class="w-4 h-4 text-gray-500"></i> Application Plan
                                     </button>
                                     @endif
-                                    {{-- Public Plan (user, 2026-11-21): plans sent to GKN are public; printed in the GURJIYA / BIGGIE 1 format. --}}
-                                    @if ($row->unit === \App\Models\Survey\SurveyPlanUpload::UNIT_GKN && \App\Models\Survey\SurveyPublicPlan::installed())
+                                    {{-- The three plan types (Kunle, 2026-11-21): Application Plan above, then Final Survey Plan (GURJIYA
+                                         format) and Final Survey Plan (Composite) (BIGGIE 1 format), for every plan, private or public. --}}
+                                    @if (\App\Models\Survey\SurveyPublicPlan::installed())
+                                    @foreach (\App\Models\Survey\SurveyPublicPlan::KIND_LABELS as $ppKind => $ppLabel)
                                     <button type="button" class="{{ $svItem }} w-full text-left" @click="open = false; spOpenPublicPlan($el)"
+                                            data-pp-kind-set="{{ $ppKind }}"
                                             data-pp-ref="{{ $row->upload_ref }}" data-pp-save="{{ route('survey-module.survey-plans.public-plan.save', $row) }}"
                                             data-pp-beacons="{{ json_encode($row->referenceBeacons->pluck('beacon_no')->map(fn ($b) => (string) $b)->values()) }}"
                                             data-pp="{{ json_encode(\App\Models\Survey\SurveyPublicPlan::entriesFor($row)) }}">
-                                        <i data-lucide="map" class="w-4 h-4 text-gray-500"></i> Public Plan
+                                        <i data-lucide="{{ $loop->first ? 'map' : 'layout-grid' }}" class="w-4 h-4 text-gray-500"></i> {{ $ppLabel }}
                                     </button>
+                                    @endforeach
                                     @endif
                                 </div>
                             </div>

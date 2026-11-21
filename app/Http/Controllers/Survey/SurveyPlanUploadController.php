@@ -289,7 +289,49 @@ class SurveyPlanUploadController extends Controller
                 ->map(fn ($b) => ['no' => (string) $b->beacon_no, 'e' => $b->coord_x, 'n' => $b->coord_y])->all(),
             'coordSystem' => $plan->coord_system ?: '26332',
             'coordSystemLabel' => $plan->coord_system_label ?: Plan::COORD_SYSTEMS['26332'],
+            'printGraphics' => $this->printGraphicsFor($plan, 'application'),
         ]);
+    }
+
+    /** Map Graphics for one print (Kunle, 2026-11-21): the saved set and where to save it, or null before the migration. */
+    private function printGraphicsFor(Plan $plan, string $print): ?array
+    {
+        $G = \App\Models\Survey\SurveyPlanPrintGraphic::class;
+
+        return $G::installed() ? $G::for($plan, $print) + ['print' => $print, 'save' => route('survey-module.survey-plans.print-graphics.save', [$plan, $print])] : null;
+    }
+
+    /**
+     * Save the Map Graphics of one print (Kunle, 2026-11-21): text, arrows, boxes and north arrows, and the plan
+     * labels taken off it. For looks only: the plan's beacons, area and checks are not touched.
+     */
+    public function savePrintGraphics(Request $r, Plan $plan, string $print)
+    {
+        $G = \App\Models\Survey\SurveyPlanPrintGraphic::class;
+        abort_unless($G::installed() && array_key_exists($print, $G::PRINTS), 404);
+        $d = $r->validate([
+            'items'       => ['present', 'array', 'max:300'],
+            'items.*.t'   => ['required', \Illuminate\Validation\Rule::in($G::TYPES)],
+            'items.*.u'   => ['required', 'in:g,mm'],
+            'items.*.p'   => ['required', 'array', 'min:1', 'max:2'],
+            'items.*.p.*' => ['required', 'array', 'size:2'],
+            'items.*.p.*.*' => ['required', 'numeric', 'between:-100000000,100000000'],
+            'items.*.s'   => ['nullable', 'string', 'max:120'],
+            'hidden'      => ['present', 'array', 'max:500'],
+            'hidden.*'    => ['string', 'regex:/^[a-z]+(-[0-9]+)?$/'],
+        ]);
+        $items = collect($d['items'])->map(function ($g) {
+            $out = ['t' => $g['t'], 'u' => $g['u'], 'p' => array_map(fn ($p) => [round((float) $p[0], 3), round((float) $p[1], 3)], $g['p'])];
+            if ($g['t'] === 'text') $out['s'] = \App\Services\CadastralDept\Normalise::text($g['s'] ?? '') ?: 'TEXT';
+
+            return $out;
+        })->values()->all();
+        $row = $G::query()->firstOrNew(['survey_plan_upload_id' => $plan->id, 'print' => $print]);
+        $row->graphics = ['items' => $items, 'hidden' => array_values(array_unique($d['hidden']))];
+        $row->exists ? $row->updated_by = Auth::id() : $row->created_by = Auth::id();
+        $row->save();
+
+        return response()->json(['ok' => true, 'items' => count($items), 'hidden' => count($row->graphics['hidden'])]);
     }
 
     /**
@@ -307,6 +349,7 @@ class SurveyPlanUploadController extends Controller
                 ->map(fn ($b) => ['no' => (string) $b->beacon_no, 'e' => $b->coord_x, 'n' => $b->coord_y])->all(),
             'coordSystemLabel' => $plan->coord_system_label ?: Plan::COORD_SYSTEMS['26332'],
             'planRef' => $plan->upload_ref,
+            'printGraphics' => $this->printGraphicsFor($plan, (\App\Models\Survey\SurveyPublicPlan::entriesFor($plan)['kind'] ?? '') === \App\Models\Survey\SurveyPublicPlan::KIND_LAYOUT ? 'composite' : 'final'),
         ]);
     }
 

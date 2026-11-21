@@ -658,7 +658,7 @@
                                 @endif
                                 <td class="px-4 py-2 text-center text-slate-500 whitespace-nowrap">{{ ($recommendations->currentPage() - 1) * $recommendations->perPage() + $loop->iteration }}</td>
                                 <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap" data-record-state-cell>
-                                    <div>{{ $rec->file_number }}</div>
+                                    <div data-rsv-file-no>{{ $rec->file_number }}</div>
                                     @php $recordVersion = (int) ($recordVersionCounts[$rec->id] ?? 1); @endphp
                                     @if($recordVersion > 1)
                                         <div class="rsv-label">
@@ -726,27 +726,27 @@
                                 @php $ie = fn ($f) => \App\Support\InlineEdit::attrs($rec, $f, $recCanInlineEdit); @endphp
                                 <td class="px-4 py-2 text-slate-700 whitespace-nowrap uppercase font-bold text-blue-900">
                                     {{-- Not editable from the table, even in Edit mode (user, 2026-11-09). --}}
-                                    <div>{{ $rec->applicant_name }}</div>
+                                    <div data-rsv-col="applicant_name">{{ $rec->applicant_name }}</div>
                                     @if(trim((string) $rec->applicant_phone) !== '')
                                         <button type="button" data-applicant-phone-action
                                                 data-phone="{{ $rec->applicant_phone }}"
                                                 data-applicant-name="{{ $rec->applicant_name }}"
                                                 data-file-number="{{ $rec->file_number }}"
                                                 class="mt-1 inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold normal-case text-emerald-700 transition hover:border-emerald-600 hover:bg-emerald-600 hover:text-white">
-                                            <i data-lucide="phone" class="h-3 w-3"></i><span>{{ $rec->applicant_phone }}</span>
+                                            <i data-lucide="phone" class="h-3 w-3"></i><span data-rsv-col="applicant_phone">{{ $rec->applicant_phone }}</span>
                                         </button>
                                     @endif
                                 </td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase"{{ $ie('land_use_purpose') }}>{{ $rec->landuse_purpose }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase"{{ $ie('location') }}>{{ $rec->display_location }}</td>
-                                <td class="px-4 py-2 text-blue-600 whitespace-nowrap font-medium italic uppercase"{{ $ie('applicant_address') }}>{{ $rec->resolved_applicant_address ?? $rec->applicant_address ?? 'N/A' }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase"{{ $ie('plot_number') }}>{{ $rec->plot_number }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase"{{ $ie('layout_plan_no') }}>{{ $rec->layout_plan_no }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap"{{ $ie('term') }}>{{ $rec->term }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap"{{ $ie('ground_rent') }}>₦{{ number_format($rec->ground_rent, 2) }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-display="label"{{ $ie('development_period') }}>{{ $rec->development_period_label }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap"{{ $ie('preparation_fees') }}>₦{{ number_format($rec->preparation_fees, 2) }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap"{{ $ie('development_value') }}>₦{{ number_format($rec->development_value, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="land_use_purpose"{{ $ie('land_use_purpose') }}>{{ $rec->landuse_purpose }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="location"{{ $ie('location') }}>{{ $rec->display_location }}</td>
+                                <td class="px-4 py-2 text-blue-600 whitespace-nowrap font-medium italic uppercase" data-rsv-col="applicant_address"{{ $ie('applicant_address') }}>{{ $rec->resolved_applicant_address ?? $rec->applicant_address ?? 'N/A' }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="plot_number"{{ $ie('plot_number') }}>{{ $rec->plot_number }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="layout_plan_no"{{ $ie('layout_plan_no') }}>{{ $rec->layout_plan_no }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap" data-rsv-col="term"{{ $ie('term') }}>{{ $rec->term }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="ground_rent" data-rsv-format="money"{{ $ie('ground_rent') }}>₦{{ number_format($rec->ground_rent, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-display="label" data-rsv-col="development_period"{{ $ie('development_period') }}>{{ $rec->development_period_label }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="preparation_fees" data-rsv-format="money"{{ $ie('preparation_fees') }}>₦{{ number_format($rec->preparation_fees, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_value" data-rsv-format="money"{{ $ie('development_value') }}>₦{{ number_format($rec->development_value, 2) }}</td>
                                 {{-- <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap">{{$rec->development_charge}}</td> --}}
                                 <td class="px-4 py-2 text-center whitespace-nowrap">
                                     @if(!empty($isOssView))
@@ -791,7 +791,7 @@
                                 </td>
                                 @if(empty($ossTab))
                                     @if(empty($isOssView))
-                                    <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap">
+                                    <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap" data-rsv-actions>
                                         <div x-data="{ 
                                             open: false,
                                             menuStyle: {},
@@ -1144,7 +1144,7 @@
                                         </div>
                                     </td>
                                 @else
-                                    <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap overflow-visible">
+                                    <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap overflow-visible" data-rsv-actions>
                                         <div x-data="{ 
                                             open: false,
                                             menuStyle: {},
@@ -1794,7 +1794,7 @@
                         + '</td>'
                     : '')
                 + '<td class="px-4 py-2.5 text-center text-[11px] font-bold text-slate-400">' + c.seq + '</td>'
-                + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900" data-record-state-cell>' + escHtml(c.file_number)
+                + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900" data-record-state-cell><div data-rsv-file-no>' + escHtml(c.file_number) + '</div>'
                 + (c.version > 1
                     ? '<div class="rsv-label"><button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"'
                         + ' data-rsv-entity="land_recommendation" data-rsv-id="' + escHtml(c.id) + '" data-rsv-version="' + escHtml(c.version) + '"'
@@ -1804,24 +1804,24 @@
                 + '</td>'
                 // Name and plot no. edit in place (double-click); the name is the
                 // inner div so the phone button beside it is untouched.
-                + '<td class="px-4 py-2.5 text-xs text-slate-700"><div class="uppercase"' + recInlineAttrs(c, 'applicant_name') + '>' + escHtml(c.applicant_name) + '</div>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-700"><div class="uppercase" data-rsv-col="applicant_name"' + recInlineAttrs(c, 'applicant_name') + '>' + escHtml(c.applicant_name) + '</div>'
                 + (window.applicantPhoneActionButtonHtml ? window.applicantPhoneActionButtonHtml(c.applicant_phone, c.applicant_name, c.file_number) : '') + '</td>'
                 // Same columns, same order, as the main Application Records table.
-                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap"' + recInlineAttrs(c, 'land_use_purpose') + '>' + escHtml(c.purpose || '—') + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap"' + recInlineAttrs(c, 'location') + '>' + escHtml(c.display_location || c.location || '—') + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-blue-600 italic uppercase whitespace-nowrap"' + recInlineAttrs(c, 'applicant_address') + '>' + escHtml(c.applicant_address || '—') + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap"' + recInlineAttrs(c, 'plot_number') + '>' + escHtml(c.plot_number || '—') + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap"' + recInlineAttrs(c, 'layout_plan_no') + '>' + escHtml(c.layout_plan_no || '—') + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap"' + recInlineAttrs(c, 'term') + '>' + escHtml(c.term || '—') + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap"' + recInlineAttrs(c, 'ground_rent') + '>' + escHtml(c.ground_rent) + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-display="label"' + recInlineAttrs(c, 'development_period') + '>' + escHtml(c.development_period || '—') + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap"' + recInlineAttrs(c, 'preparation_fees') + '>' + escHtml(c.preparation_fees) + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap"' + recInlineAttrs(c, 'development_value') + '>' + escHtml(c.development_value) + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="land_use_purpose"' + recInlineAttrs(c, 'land_use_purpose') + '>' + escHtml(c.purpose || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="location"' + recInlineAttrs(c, 'location') + '>' + escHtml(c.display_location || c.location || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-blue-600 italic uppercase whitespace-nowrap" data-rsv-col="applicant_address"' + recInlineAttrs(c, 'applicant_address') + '>' + escHtml(c.applicant_address || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="plot_number"' + recInlineAttrs(c, 'plot_number') + '>' + escHtml(c.plot_number || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="layout_plan_no"' + recInlineAttrs(c, 'layout_plan_no') + '>' + escHtml(c.layout_plan_no || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap" data-rsv-col="term"' + recInlineAttrs(c, 'term') + '>' + escHtml(c.term || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="ground_rent" data-rsv-format="money"' + recInlineAttrs(c, 'ground_rent') + '>' + escHtml(c.ground_rent) + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-display="label" data-rsv-col="development_period"' + recInlineAttrs(c, 'development_period') + '>' + escHtml(c.development_period || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="preparation_fees" data-rsv-format="money"' + recInlineAttrs(c, 'preparation_fees') + '>' + escHtml(c.preparation_fees) + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_value" data-rsv-format="money"' + recInlineAttrs(c, 'development_value') + '>' + escHtml(c.development_value) + '</td>'
                 + '<td class="px-4 py-2.5 text-center">' + statusPill(c.status, 'approved', 'Approved', 'Pending') + '</td>'
                 + '<td class="px-4 py-2.5 text-center">' + statusPill(c.rofo_status, 'generated', 'Generated', 'Pending') + '</td>'
                 + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-by>' + escHtml(c.updated_by || '—') + '</td>'
                 + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-at>' + escHtml(c.updated_at_display || '—') + '</td>'
-                + '<td class="px-4 py-2.5 text-right whitespace-nowrap">'
+                + '<td class="px-4 py-2.5 text-right whitespace-nowrap" data-rsv-actions>'
                 +   '<a href="' + c.edit_url + '" class="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold text-blue-700 hover:bg-blue-50 rounded">Edit</a>'
                 +   approveAction(c)
                 +   childAction(c)
