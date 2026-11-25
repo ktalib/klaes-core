@@ -118,6 +118,9 @@
 .spc .spc-toc .sw-pt { border-radius: 50%; background: var(--c); border: 2px solid #fff; box-shadow: 0 0 0 1px #cbd5e1; }
 .spc .spc-toc .sw-line { height: 3px; background: var(--c); }
 .spc .spc-toc .sw-poly { border: 2px solid var(--c); border-radius: 2px; background: color-mix(in srgb, var(--c) 18%, transparent); }
+/* Text (Map Annotations): a white A on a coloured tile, so it reads as the layer's symbol, not part of its name (user, 2026-11-24). */
+.spc .spc-toc .sw-txt { background: var(--c); color: #fff; border-radius: 3px; font: 700 11px/14px Georgia, 'Times New Roman', serif; text-align: center; }
+.spc .spc-toc .sw-txt::before { content: 'A'; }
 .spc .spc-toc .lyr { padding: 4px 0; border-bottom: 1px dashed #e2e8f0; }
 .spc .spc-toc .lyr:last-child { border-bottom: 0; }
 .spc .spc-toc .lyr .nm { font-weight: 600; overflow-wrap: anywhere; }
@@ -190,6 +193,22 @@ body.spc-noscroll { overflow: hidden; }
 
 /* Section 1 in two halves (user, 2026-11-12): systems stacked on the left, the chart card on the right. */
 .spc .spc-sysrow { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; align-items: stretch; }
+/* Set Map Coordinate System card (user, 2026-11-24): the systems stay folded under it until it is clicked. */
+.spc .spc-syscard { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 16px; border: 1px solid #93c5fd; border-radius: 12px; background: #eff6ff; color: var(--spc-ink, #0f172a); text-align: left; cursor: pointer; font: inherit; }
+.spc .spc-syscard:hover { background: #dbeafe; }
+.spc .spc-syscard:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.spc .spc-syscard-ic { flex: none; width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: #1d4ed8; color: #fff; font-size: 16px; }
+.spc .spc-syscard-t { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.spc .spc-syscard-t b { font-size: 14px; }
+.spc .spc-syscard-t small { font-size: 12.5px; color: #1e3a8a; font-weight: 600; }
+.spc .spc-syscard-go { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: #1d4ed8; }
+.spc .spc-syscard-go i { transition: transform .15s; }
+.spc .spc-syscard[aria-expanded="true"] .spc-syscard-go i { transform: rotate(180deg); }
+.spc .spc-sysrow.folded { display: none; }
+.spc .spc-syscard[aria-expanded="true"] + .spc-sysrow { margin-top: 10px; }
+/* In the Entry card beside the map the dropdown does this job: no card, nothing folded. */
+.spc .spc-side .spc-syscard { display: none; }
+.spc .spc-side .spc-sysrow.folded { display: grid; }
 @media (max-width: 900px) { .spc .spc-sysrow { grid-template-columns: minmax(0, 1fr); } }
 .spc .spc-sysrow .spc-sys { grid-template-columns: minmax(0, 1fr); align-content: start; }
 .spc .spc-sysrow .spc-guide { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr) auto; align-items: end; padding: 12px; }
@@ -418,6 +437,8 @@ body.spc-noscroll { overflow: hidden; }
 .spc-gp { --gp: #ea580c; --gp-soft: #fff7ed; font-size: 12px; color: #1f2937; width: 300px; max-width: 100%; }
 .spc-gp-beacon { --gp: #e11d48; --gp-soft: #fff1f2; }
 .spc-gp-control { --gp: #ca8a04; --gp-soft: #fefce8; }
+.spc-gp-lga { --gp: #9333ea; --gp-soft: #faf5ff; }
+.spc-gp-state { --gp: #0f766e; --gp-soft: #f0fdfa; }
 .spc-gp-head { display: flex; align-items: center; gap: 10px; padding: 10px 34px 10px 12px; background: linear-gradient(135deg, var(--gp), color-mix(in srgb, var(--gp) 70%, #000)); color: #fff; }
 .spc-gp-head b { display: block; font-size: 14px; line-height: 1.2; }
 .spc-gp-head small { display: block; font-size: 10.5px; opacity: .85; letter-spacing: .04em; text-transform: uppercase; }
@@ -472,6 +493,10 @@ body.spc-noscroll { overflow: hidden; }
 .spc .spc-toc .tg-c { font-size: 10.5px; font-weight: 700; padding: 0 6px; border-radius: 999px; background: #e2e8f0; color: #475569; }
 .spc .spc-toc .tg.off > .tg-b { opacity: .5; }
 .spc .spc-toc .tg-b { padding-left: 14px; }
+/* This plan's subgroups (Annotations, Graphics, Features): nested, lighter headings. */
+.spc .spc-toc .tg.tg-sub { border-bottom: 0; padding: 1px 0; }
+.spc .spc-toc .tg.tg-sub > .tg-h .tg-lbl { font-size: 12px; font-weight: 600; color: #334155; }
+
 .spc .spc-toc .tg-b.drop-in { outline: 2px dashed #3b82f6; outline-offset: -2px; border-radius: 6px; min-height: 26px; }
 .spc .spc-toc .tg.drop-above { box-shadow: inset 0 3px 0 #3b82f6; }
 .spc .spc-toc .tg.drop-below { box-shadow: inset 0 -3px 0 #3b82f6; }
@@ -522,11 +547,23 @@ body.spc-noscroll { overflow: hidden; }
 .spc .spc-attr .ah .x:hover { background: #e2e8f0; }
 .spc .spc-attr .ab { overflow: auto; min-height: 0; }
 .spc .spc-attr table { border-collapse: collapse; font-size: 12px; min-width: 100%; }
-.spc .spc-attr th { position: sticky; top: 0; background: #f8fafc; text-align: left; padding: 5px 8px; border-bottom: 1px solid #e2e8f0; white-space: nowrap; color: #475569; font-weight: 700; }
+.spc .spc-attr th { position: sticky; top: 0; background: #f8fafc; text-align: left; padding: 5px 8px; border-bottom: 1px solid #e2e8f0; white-space: nowrap; color: #475569; font-weight: 700; text-transform: none; letter-spacing: normal; }
 .spc .spc-attr td { padding: 4px 8px; border-bottom: 1px solid #f1f5f9; white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .spc .spc-attr tbody tr { cursor: pointer; }
 .spc .spc-attr tbody tr:hover { background: #f0f9ff; }
 .spc .spc-attr tbody tr.sel { background: #cffafe; }
+/* Table tools (Kunle, 2026-11-23): a feature layer's selected record opened or deleted; headings sort a GIS table. */
+.spc .spc-attr .at-tools { display: inline-flex; gap: 6px; }
+.spc .spc-attr .at-tools button { height: 28px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; font-size: 12px; color: #334155; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+.spc .spc-attr .at-tools button:hover:not(:disabled) { background: #f1f5f9; }
+.spc .spc-attr .at-tools button[data-at-del]:not(:disabled) { color: #b91c1c; border-color: #fca5a5; }
+.spc .spc-attr .at-tools button:disabled { opacity: .45; cursor: not-allowed; }
+.spc .spc-attr th.srt { cursor: pointer; user-select: none; }
+.spc .spc-attr th.srt i { margin-left: 4px; font-size: 10px; color: #94a3b8; }
+.spc .spc-attr th.srt:hover { background: #eef2ff; }
+.spc .spc-attr tbody tr.none { cursor: default; }
+.spc .spc-attr tbody tr.none:hover { background: none; }
+.spc .spc-attr tbody tr.none td { color: #64748b; font-style: italic; padding: 10px 8px; }
 .spc .spc-xy { position: absolute; z-index: 4; left: 50%; bottom: 6px; transform: translateX(-50%); max-width: calc(100% - 260px); padding: 4px 10px; border-radius: 8px; background: rgba(15,23,42,.82); color: #e2e8f0; font: 12px/1.35 ui-monospace, Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .spc .spc-xy b { color: #fff; }
 .spc .spc-xy em { font-style: normal; color: #93c5fd; font-family: system-ui, sans-serif; }
@@ -609,6 +646,31 @@ body.spc-noscroll { overflow: hidden; }
   .spc .spc-mapbody.withside { grid-template-columns: minmax(0, 1fr); }
   .spc .spc-mapbody.withside .spc-side { position: absolute; z-index: 7; top: 0; bottom: 0; right: 0; width: min(430px, 92%); box-shadow: -4px 0 18px rgba(15,23,42,.25); }
 }
+/* The Entry card on the LEFT of the map (user, 2026-11-22): Entry | Layers | map. Narrower, so the map keeps its
+   room: the systems are a dropdown, the beacons section folds, and the card scrolls. */
+.spc .spc-sys-sel { display: none; }
+.spc .spc-side .spc-sys-sel { display: block; width: 100%; height: 38px; padding: 0 8px; border: 1px solid var(--spc-field); border-radius: 8px; background: #fff; color: var(--spc-ink); font: inherit; font-size: 13px; font-weight: 600; }
+.spc-review .spc-side .spc-sys-sel { pointer-events: none; background: #f8fafc; }
+.spc .spc-side .spc-sys .spc-opt { display: none; }
+.spc .spc-side .spc-sys .spc-opt:has(#spc-sysNtm:checked) { display: block; padding: 0; border: 0; background: none; box-shadow: none; }
+.spc .spc-side .spc-sys .spc-opt:has(#spc-sysNtm:checked) > :not(.spc-belt) { display: none; }
+.spc .spc-side .spc-sys .spc-opt:has(#spc-sysNtm:checked) .spc-belt { margin: 0; }
+.spc .spc-side .spc-sysrow { display: block; }
+.spc .spc-side .spc-group .aside:not([id]) { display: none; }
+.spc .spc-mapbody.withside .spc-side { overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
+.spc .spc-side .spc-entry, .spc .spc-side .spc-entry > *, .spc .spc-side .spc-sv-sec { min-width: 0; max-width: 100%; }
+@media (min-width: 701px) {
+  .spc .spc-mapbody.withside { grid-template-columns: 340px 250px minmax(0, 1fr); }
+  .spc .spc-mapbody.withside.notoc { grid-template-columns: 340px minmax(0, 1fr); }
+  .spc .spc-mapbody.withside .spc-side { grid-row: 1; grid-column: 1; border-left: 0; border-right: 1px solid var(--spc-line); }
+  .spc .spc-mapbody.withside .spc-toc { grid-row: 1; grid-column: 2; }
+  .spc .spc-mapbody.withside .spc-map { grid-row: 1; grid-column: -2; }
+  .spc .spc-mapbody.withside .spc-props { left: 602px; }
+  .spc .spc-mapbody.withside.notoc .spc-props { left: 350px; }
+}
+@media (max-width: 700px) {
+  .spc .spc-mapbody.withside .spc-side { right: auto; left: 0; box-shadow: 4px 0 18px rgba(15,23,42,.25); }
+}
 .spc .spc-entry-home, .spc .spc-entry { display: grid; grid-auto-rows: max-content; gap: 16px; min-width: 0; }
 .spc .spc-entry > div[hidden] { display: none !important; }
 
@@ -665,3 +727,80 @@ body.spc-noscroll { overflow: hidden; }
 .spc .spc-props .spc-imginfo div { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 6px; }
 .spc .spc-props .spc-imginfo span { color: #64748b; }
 .spc .spc-props .spc-imginfo b { font-weight: 600; color: #0f172a; overflow-wrap: anywhere; }
+/* Z (height) after Y on the beacon and traverse tables (user, 2026-11-23): optional, so a narrower box. */
+.spc .spc-bt td input.spc-z { min-width: 90px; }
+.spc .spc-trav-table input.tz, .spc #spc-trStartZ { width: 96px; }
+@media (max-width: 700px) { .spc .spc-trav-table input.tz, .spc #spc-trStartZ { width: 100%; } }
+
+/* Toolbar captions: Features | Draw (graphics), Kunle 2026-11-23 */
+.spc .spc-toctools .tb-lbl { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #475569; padding: 0 5px 0 2px; user-select: none; }
+/* Disabled until the layer is being edited (Editor, Kunle 2026-11-23) */
+.spc-fl-pop .acts button:disabled, .spc-attr .at-tools button:disabled { opacity: .45; cursor: not-allowed; }
+/* Buttons inside Layer Properties (2026-11-24) */
+.spc-lp-btn { display: inline-flex; align-items: center; gap: 6px; justify-self: start; padding: 6px 12px; border: 1px solid #93c5fd; border-radius: 6px; background: #eff6ff; color: #1d4ed8; font-weight: 600; font-size: 13px; cursor: pointer; }
+.spc-lp-btn:hover { background: #dbeafe; }
+
+/* Catalog window (ArcCatalog-like), 2026-11-24 */
+.spc-fl-dlg.wide { width: min(1100px, 96vw); max-width: 96vw; }
+.spc-catw { display: grid; gap: 8px; }
+.spc-catw-bar { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.spc-catw-bar input { flex: 1; font-family: Consolas, monospace; font-size: 12.5px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; }
+.spc-catw-main { display: grid; grid-template-columns: minmax(220px, 34%) 1fr; gap: 10px; min-height: 420px; }
+.spc-catw-tree { border: 1px solid #e2e8f0; border-radius: 8px; overflow: auto; max-height: 480px; padding: 4px 0; font-size: 13px; }
+.spc-catw-tree .cw-row { display: flex; align-items: center; gap: 6px; padding: 3px 8px; cursor: pointer; white-space: nowrap; user-select: none; }
+.spc-catw-tree .cw-row:hover { background: #f1f5f9; }
+.spc-catw-tree .cw-row.on { background: #dbeafe; }
+.spc-catw-tree .cw-row .fa-folder, .spc-catw-tree .cw-row .fa-folder-open, .spc-catw-tree .cw-row .fa-folder-tree { color: #d97706; }
+.spc-catw-tree .cw-row .fa-database, .spc-catw-tree .cw-row .fa-server { color: #2563eb; }
+.spc-catw-tree .cw-tw { width: 12px; color: #64748b; }
+.spc-catw-right { display: grid; grid-template-rows: auto 1fr auto; gap: 6px; min-width: 0; }
+.spc-catw-pane { border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px; overflow: auto; max-height: 400px; }
+.spc-catw-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Preview: Geography (the map) / Table, chosen at the bottom as in ArcCatalog (2026-11-24). */
+.spc-catw-pane .cw-geo { display: block; width: 100%; height: 330px; background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; cursor: grab; touch-action: none; }
+.spc-catw-pane .cw-geo.drag { cursor: grabbing; }
+.spc-catw-pane .cw-geo path, .spc-catw-pane .cw-geo circle { vector-effect: non-scaling-stroke; }
+.spc-catw-pane .cw-pvtable { overflow: auto; max-height: 300px; }
+.spc-catw-pane .cw-pvtable th, .spc-catw-pane .cw-pvtable td { white-space: nowrap; }
+.spc-catw-pane .cw-pvbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; font-size: 12.5px; color: #334155; }
+.spc-catw-pane .cw-pvbar label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 600; }
+.spc-catw-pane .cw-pvbar select { padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12.5px; }
+.spc-catw-pane .cw-pvnav { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.spc-catw-pane .cw-pvnav input { width: 70px; padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12.5px; }
+.spc-catw-pane .cw-pvnav > span { color: #64748b; margin-left: 4px; }
+.spc-lp-btn:disabled { opacity: .45; cursor: not-allowed; }
+/* Data View / Layout View (user, 2026-11-25): view tabs, the typed scale and the Layout View page. */
+.spc .spc-toctools .spc-viewtabs { margin-left: auto; display: inline-flex; border: 1px solid #c9d0d8; border-radius: 4px; overflow: hidden; background: #fff; }
+.spc .spc-viewtabs button { border: 0; background: transparent; padding: 4px 10px; font-size: 12px; font-weight: 600; line-height: 1.4; color: #334155; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.spc .spc-viewtabs button + button { border-left: 1px solid #c9d0d8; }
+.spc .spc-viewtabs button:hover { background: #eff6ff; }
+.spc .spc-viewtabs button[aria-selected="true"] { background: #2563eb; color: #fff; }
+.spc .spc-toctools .tb .tb-txt { font-size: 12px; font-weight: 600; margin: 0 2px; }
+.spc .spc-toctools .lo-status { font-size: 11.5px; color: #475569; margin: 0 6px; white-space: nowrap; }
+.spc .spc-toctools .lo-status.bad { color: #b91c1c; font-weight: 600; }
+.spc .spc-toctools .mb:has(.tb-txt) { width: auto; min-width: 26px; padding: 0 5px; gap: 3px; }
+.spc .spc-toctools .lo-sel { height: 26px; font-size: 12px; padding: 0 4px; margin: 0 2px; border: 1px solid #c9d0d8; border-radius: 3px; background: #fff; color: #0f172a; }
+.spc .spc-mapbar .spc-scalebox { display: inline-flex; align-items: center; font-size: 12px; font-weight: 600; color: #93c5fd; }
+.spc .spc-scalebox label { margin: 0 6px 0 0; color: #93c5fd; font-weight: 600; }
+.spc .spc-scalebox input { width: 118px; height: 26px; padding: 0 6px; border: 1px solid #334155; border-right: 0; border-radius: 6px 0 0 6px; background: #1e293b; color: #e2e8f0; font: 12px ui-monospace, Consolas, monospace; }
+.spc .spc-scalebox input:focus { outline: 2px solid #60a5fa; outline-offset: -1px; }
+.spc .spc-scalebox button { height: 26px; width: 22px; border: 1px solid #334155; border-radius: 0 6px 6px 0; background: #1e293b; color: #cbd5e1; cursor: pointer; }
+.spc .spc-scalebox button:hover { background: #334155; color: #fff; }
+.spc .spc-layout { position: relative; height: 100%; min-height: 0; overflow: auto; background: #cbd5e1; }
+.spc .spc-layout.pan { cursor: grab; }
+.spc .spc-layout.pan.panning { cursor: grabbing; }
+.spc .spc-layout.pan .spc-lo-page { pointer-events: none; }
+.spc .spc-lo-stage { display: grid; place-items: center; min-width: 100%; min-height: 100%; width: max-content; padding: 24px; box-sizing: border-box; }
+.spc .spc-lo-page { position: relative; background: #fff; border: 1px solid #111; box-shadow: 6px 6px 0 #6b7280; }
+.spc .spc-lo-frame { position: absolute; overflow: hidden; }
+.spc .spc-lo-frame .spc-map { width: 100%; height: 100%; }
+.spc .spc-lo-frame .spc-map > :not(.maplibregl-canvas-container):not(.spc-drawinfo) { display: none !important; }
+.spc .spc-lo-svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; user-select: none; }
+.spc-lo-props { display: grid; gap: 10px; }
+.spc-lo-props label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; color: #334155; }
+.spc-lo-props label.lo-chk { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.spc-lo-props input[type=number], .spc-lo-props input[type=text], .spc-lo-props textarea { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; font-weight: 400; }
+.spc-lo-props input[type=color] { width: 54px; height: 30px; padding: 0; border: 1px solid #cbd5e1; border-radius: 6px; }
+@media (min-width: 701px) {
+  .spc .spc-mapbody.withside .spc-layout { grid-row: 1; grid-column: -2; }
+}

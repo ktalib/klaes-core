@@ -270,7 +270,8 @@ class DigitalFileRequestController extends Controller
             ->first();
 
         if (! $indexing) {
-            return response()->json(['available' => false, 'files' => []]);
+            // Not indexed, but it may still have been blind scanned (user, 2026-11-25).
+            return response()->json($this->scannedFolderFiles($fileNo));
         }
 
         // Deterministic page order (done in PHP to avoid duplicate ORDER BY columns
@@ -331,12 +332,73 @@ class DigitalFileRequestController extends Controller
                 }
             }
         }
+        if ($files->isEmpty()) {
+            // Nothing in EDMS yet: the scan folders, as the Indexed Files table's View Scanned File finds them.
+            return response()->json($this->scannedFolderFiles($fileNo));
+        }
 
         return response()->json([
             'available' => $files->isNotEmpty(),
             'count'     => $files->count(),
+            'source'    => 'File Digital Library',
             'files'     => $files->values(),
         ]);
+    }
+
+    /**
+     * A file's pages from its scan folders when EDMS has none (user, 2026-11-25: "the digital copy is displayed [on
+     * the Indexed Files table], but when they did a quick search … the digital copy did not display"). The same look
+     * as the Indexed Files table's View Scanned File (ScanPresenceService): the Blind Scan folder first, then Scan
+     * Upload / Upload, then the raw scans on the records server; spelling variants of the number; "- Copy" / "(TEMP)"
+     * folders. The main file's folder with the most pages is shown; a Correspondence File (Cadastral folder) follows,
+     * labelled apart. Pages are served through scan-check.page (signed folder link, never a path).
+     */
+    private function scannedFolderFiles(string $fileNo): array
+    {
+        $empty = ['available' => false, 'count' => 0, 'files' => []];
+        try {
+            $check = app(\App\Services\Scanning\ScanPresenceService::class)->check($fileNo);
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Digital files: scan folder lookup failed', ['file_no' => $fileNo, 'error' => $e->getMessage()]);
+
+            return $empty;
+        }
+        $order = ['blind_scan', 'scan_upload', 'upload', 'records_server'];
+        $folders = collect($check['sources'] ?? [])
+            ->filter(fn ($s) => ! empty($s['token']) && in_array($s['source'], $order, true) && ($s['pages'] ?? 0) > 0)
+            ->sortBy(fn ($s) => [array_search($s['source'], $order, true), -($s['pages'] ?? 0)])
+            ->values();
+        $main = $folders->first(fn ($s) => empty($s['is_correspondence']));
+        $picked = collect([$main])->filter()->merge($folders->filter(fn ($s) => ! empty($s['is_correspondence'])));
+        if ($picked->isEmpty()) {
+            return $empty;
+        }
+
+        $scans = app(\App\Services\Scanning\ScanPresenceService::class);
+        $files = collect();
+        foreach ($picked as $s) {
+            $resolved = $scans->resolveToken($s['token']);
+            if (! $resolved) {
+                continue;
+            }
+            foreach ($scans->pageFiles($resolved[1], 2000) as $f) {
+                $files->push([
+                    'name'     => (! empty($s['is_correspondence']) ? 'Correspondence File · ' : '') . $f,
+                    'ext'      => strtolower(pathinfo($f, PATHINFO_EXTENSION)),
+                    'url'      => route('scan-check.page', ['t' => $s['token'], 'f' => $f]),
+                    'category' => ! empty($s['is_correspondence']) ? 'Correspondence File' : $s['label'],
+                ]);
+            }
+        }
+
+        return [
+            'available' => $files->isNotEmpty(),
+            'count'     => $files->count(),
+            'source'    => $main ? $main['label'] : \App\Services\Scanning\ScanPresenceService::CORRESPONDENCE_LABEL,
+            'folder'    => $main['folder'] ?? null,
+            'note'      => $main ? null : 'Only a Correspondence File has been scanned for this file.',
+            'files'     => $files->values()->all(),
+        ];
     }
 
     // ── AJAX: registry folder digital preview (raw on-disk source) ─────────

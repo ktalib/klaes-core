@@ -27,7 +27,7 @@
             <span class="br-group-sub">{{ number_format($group->issued) }} {{ (int) $group->issued === 1 ? 'number' : 'numbers' }}</span>
         </td>
         <td>{{ number_format($group->issued) }}</td>
-        <td colspan="17" style="color:var(--gray-500);font-size:13px;">{{ number_format($group->entries) }} {{ (int) $group->entries === 1 ? 'entry' : 'entries' }} · click to open</td>
+        <td colspan="18" style="color:var(--gray-500);font-size:13px;">{{ number_format($group->entries) }} {{ (int) $group->entries === 1 ? 'entry' : 'entries' }} · click to open</td>
     </tr>
 @endif
 @foreach ($entries as $row)
@@ -74,6 +74,7 @@
                         <td>{{ $row->resolvedStreet('prop_') ?: '—' }}</td>
                         <td style="white-space:nowrap;">{{ $row->coord_x !== null ? rtrim(rtrim(number_format((float) $row->coord_x, 4, '.', ''), '0'), '.') : '—' }}</td>
                         <td style="white-space:nowrap;">{{ $row->coord_y !== null ? rtrim(rtrim(number_format((float) $row->coord_y, 4, '.', ''), '0'), '.') : '—' }}</td>
+                        <td style="white-space:nowrap;">{{ $row->coord_z !== null ? rtrim(rtrim(number_format((float) $row->coord_z, 4, '.', ''), '0'), '.') : '—' }}</td>
                         <td>
                             {{ $row->teller_no ?: '—' }}
                         </td>

@@ -89,13 +89,10 @@ class PropertySearchController extends Controller
                 ->limit($length)
                 ->get();
 
+            // The "Timeline (N)" badge counts itself after the table draws (public/js/property-timeline-counts.js,
+            // the same count the timeline card shows), as on the other pages; working it out here for every row
+            // made one page take over two minutes (user, 2026-11-25: "the table is taking too long to load").
             $data = $records->map(function ($row) {
-                $propId = trim((string) ($row->prop_id_raw ?? ''));
-                $fileNo = trim((string) ($row->file_number ?? ''));
-
-                $rawRecords = $this->timelineService->getRawRecords($fileNo, $propId);
-                $weightedCount = $this->timelineService->getWeightedCount($rawRecords);
-
                 return [
                     'file_number' => $row->file_number ?: 'N/A',
                     'party_1' => $row->party_1 ?: 'N/A',
@@ -106,7 +103,6 @@ class PropertySearchController extends Controller
                     'transaction_date' => $this->formatDate($row->transaction_date),
                     'location' => $row->location ?: 'N/A',
                     'source_table' => $row->source_table,
-                    'timeline_count' => max(1, $weightedCount),
                     'prop_id' => $row->prop_id_raw,
                 ];
             });
@@ -135,37 +131,48 @@ class PropertySearchController extends Controller
     public function stats()
     {
         try {
-            $connection = DB::connection('sqlsrv');
-            $collapsed = $this->buildCollapsedQuery($connection);
+            // The cards (user, 2026-11-25: "the cards are not displaying the count"): the old counts ran four
+            // lookups for each of ~177,000 groups and never came back. One grouped pass over the same rows gives
+            // the same figures in under a second; kept for 10 minutes.
+            $data = \Illuminate\Support\Facades\Cache::remember('property-search:stats', 600, function () {
+                $connection = DB::connection('sqlsrv');
+                $collapsed = $this->buildCollapsedQuery($connection);
 
-            $totalRecords = (clone $collapsed)->count();
-            $withTimeline = (clone $collapsed)->where('timeline_count', '>', 1)->count();
+                // Groups and their number of rows (a "timeline" = a group with more than one transaction).
+                $groups = $connection->query()->fromSub($this->buildUnionQuery($connection), 'u')
+                    ->select('group_key', DB::raw('COUNT(*) AS n'))
+                    ->groupBy('group_key');
+                $g = $connection->query()->fromSub($groups, 'g')
+                    ->selectRaw('COUNT(*) AS total, SUM(CASE WHEN n > 1 THEN 1 ELSE 0 END) AS multi')
+                    ->first();
+                $totalRecords = (int) ($g->total ?? 0);
+                $withTimeline = (int) ($g->multi ?? 0);
 
-            $sourceCounts = [
-                'file_history' => (clone $collapsed)->where('source_table', 'File History')->count(),
-                'cofo' => (clone $collapsed)->where('source_table', 'CofO')->count(),
-                'pra' => (clone $collapsed)->where('source_table', 'PRA')->count(),
-                'deed_registration' => (clone $collapsed)->where('source_table', 'Deed Registration')->count(),
-            ];
+                $bySource = (clone $collapsed)->select('source_table', DB::raw('COUNT(*) AS total'))->groupBy('source_table')->pluck('total', 'source_table');
 
-            $topTypes = (clone $collapsed)
-                ->select('transaction_type', DB::raw('COUNT(*) as total'))
-                ->whereNotNull('transaction_type')
-                ->groupBy('transaction_type')
-                ->orderByDesc('total')
-                ->limit(5)
-                ->get();
+                $topTypes = (clone $collapsed)
+                    ->select('transaction_type', DB::raw('COUNT(*) as total'))
+                    ->whereNotNull('transaction_type')
+                    ->groupBy('transaction_type')
+                    ->orderByDesc('total')
+                    ->limit(5)
+                    ->get();
 
-            return response()->json([
-                'success' => true,
-                'data' => [
+                return [
                     'total_records' => $totalRecords,
                     'multi_timeline_records' => $withTimeline,
                     'single_timeline_records' => max(0, $totalRecords - $withTimeline),
-                    'source_counts' => $sourceCounts,
+                    'source_counts' => [
+                        'file_history' => (int) ($bySource['File History'] ?? 0),
+                        'cofo' => (int) ($bySource['CofO'] ?? 0),
+                        'pra' => (int) ($bySource['PRA'] ?? 0),
+                        'deed_registration' => (int) ($bySource['Deed Registration'] ?? 0),
+                    ],
                     'top_transaction_types' => $topTypes,
-                ],
-            ]);
+                ];
+            });
+
+            return response()->json(['success' => true, 'data' => $data]);
         } catch (\Throwable $e) {
             Log::error('PropertySearchController::stats error', ['error' => $e->getMessage()]);
 
@@ -568,10 +575,10 @@ class PropertySearchController extends Controller
     }
 
     /**
-     * Build collapsed (rank 1 per group key) query reused by list + stats.
-     *
-     * timeline_count uses correlated sub-queries against the four real tables
-     * (matching by prop_id) so the badge matches the timeline modal output.
+     * Build collapsed (rank 1 per group key) query reused by list + stats: the latest row of each prop_id / file
+     * number group. The per-group timeline counts that used to ride on it (four correlated look-ups per group,
+     * ~177,000 groups) are gone: the badge counts itself from the timeline (property-timeline-counts.js) and the
+     * stats count groups in one pass (2026-11-25).
      */
     protected function buildCollapsedQuery($connection)
     {
@@ -581,21 +588,10 @@ class PropertySearchController extends Controller
             ->select('*')
             ->selectRaw("ROW_NUMBER() OVER (PARTITION BY group_key ORDER BY transaction_date DESC) AS grp_rank");
 
-        // Cross-table correlated count (mirrors OpsDashboardController pattern)
-        $timelineCountExpr = "CASE WHEN ranked.prop_id_raw IS NOT NULL AND LTRIM(RTRIM(ranked.prop_id_raw)) <> '' THEN "
-            . "(SELECT COUNT(*) FROM file_history_staging WHERE CAST(prop_id AS NVARCHAR(50)) = ranked.prop_id_raw) + "
-            . "(SELECT COUNT(*) FROM pra WHERE CAST(prop_id AS NVARCHAR(50)) = ranked.prop_id_raw AND (is_deleted IS NULL OR is_deleted = 0)) + "
-            . "(SELECT COUNT(*) FROM deed_registrations WHERE CAST(prop_id AS NVARCHAR(50)) = ranked.prop_id_raw) + "
-            . "(SELECT COUNT(*) FROM CofO_staging WHERE CAST(prop_id AS NVARCHAR(50)) = ranked.prop_id_raw) "
-            . "ELSE 1 END";
-
-        $collapsedWithTimeline = $connection->query()->fromSub($rankedQuery, 'ranked')
-            ->where('grp_rank', 1)
-            ->select('ranked.*')
-            ->selectRaw("({$timelineCountExpr}) AS timeline_count");
-
-        // Wrap so timeline_count is a real column usable in WHERE (e.g. stats)
-        return $connection->query()->fromSub($collapsedWithTimeline, 'collapsed');
+        return $connection->query()->fromSub(
+            $connection->query()->fromSub($rankedQuery, 'ranked')->where('grp_rank', 1)->select('ranked.*'),
+            'collapsed'
+        );
     }
 
     /**

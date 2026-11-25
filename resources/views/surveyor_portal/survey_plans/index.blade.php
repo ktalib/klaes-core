@@ -32,7 +32,7 @@
         {{-- Stage 2 / Stage 3 from the sidebar (user, 2026-11-19). --}}
         <div class="ks-card p-5" style="border-left:4px solid var(--ks-blue);">
             <div style="font-size:12px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--ks-soft);">Stage {{ $stageView }} of 4</div>
-            <div style="font-size:18px;font-weight:800;margin-top:2px;">{{ $stageView === 2 ? 'Check' : 'Final Survey Plan' }}</div>
+            <div style="font-size:18px;font-weight:800;margin-top:2px;">{{ $stageView === 2 ? 'Checking and Passing' : 'Final Survey Plan' }}</div>
             <p class="ks-help" style="margin:4px 0 0;">
                 {{ $stageView === 2
                     ? 'Your plans that the checking unit has checked: whether each falls on its location, and any corrections. Open a plan to see the result.'

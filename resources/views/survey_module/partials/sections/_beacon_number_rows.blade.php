@@ -22,6 +22,7 @@
         <td>{{ $line->resolvedStreet('prop_') ?: '—' }}</td>
         <td style="white-space:nowrap;">{{ $coord($line->coord_x) }}</td>
         <td style="white-space:nowrap;">{{ $coord($line->coord_y) }}</td>
+        <td style="white-space:nowrap;">{{ $coord($n->coord_z ?? $line->coord_z) }}</td>
         <td>{{ $line->teller_no ?: '—' }}</td>
         <td style="text-align:right;color:var(--gray-400);">—</td>
         <td style="white-space:nowrap;">{{ optional($line->date_received)->format('d/m/Y') ?: '—' }}</td>

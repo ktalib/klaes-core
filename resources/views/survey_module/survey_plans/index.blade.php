@@ -166,25 +166,23 @@
                                     <a href="{{ route('survey-module.survey-plans.show', array_filter(['plan' => $row->id, 'from' => in_array($scope, ['gkn', 'ev', 'portal', 'signing'], true) ? $scope : null])) }}" class="{{ $svItem }}" @click="open = false">
                                         <i data-lucide="layers" class="w-4 h-4 text-gray-500"></i> Open Stages
                                     </a>
-                                    @if (\App\Models\Survey\SurveyApplicationPlan::installed())
-                                    <button type="button" class="{{ $svItem }} w-full text-left" @click="open = false; spOpenApplicationPlan($el)"
+                                    {{-- One Plan item (Kunle, 2026-11-22): the card opens on Application Plan and its "Kind of plan"
+                                         dropdown switches to Final Survey Plan (GURJIYA) or Final Survey Plan (Composite) (BIGGIE 1). The
+                                         forms are alike; each shows its own extra entries. The button carries both cards' data. --}}
+                                    @if (\App\Models\Survey\SurveyApplicationPlan::installed() || \App\Models\Survey\SurveyPublicPlan::installed())
+                                    <button type="button" class="{{ $svItem }} w-full text-left" @click="open = false; spOpenPlan($el)"
+                                            @if (\App\Models\Survey\SurveyApplicationPlan::installed())
                                             data-ap-ref="{{ $row->upload_ref }}" data-ap-save="{{ route('survey-module.survey-plans.application-plan.save', $row) }}"
-                                            data-ap="{{ json_encode(\App\Models\Survey\SurveyApplicationPlan::entriesFor($row)) }}">
-                                        <i data-lucide="file-badge" class="w-4 h-4 text-gray-500"></i> Application Plan
-                                    </button>
-                                    @endif
-                                    {{-- The three plan types (Kunle, 2026-11-21): Application Plan above, then Final Survey Plan (GURJIYA
-                                         format) and Final Survey Plan (Composite) (BIGGIE 1 format), for every plan, private or public. --}}
-                                    @if (\App\Models\Survey\SurveyPublicPlan::installed())
-                                    @foreach (\App\Models\Survey\SurveyPublicPlan::KIND_LABELS as $ppKind => $ppLabel)
-                                    <button type="button" class="{{ $svItem }} w-full text-left" @click="open = false; spOpenPublicPlan($el)"
-                                            data-pp-kind-set="{{ $ppKind }}"
+                                            data-ap="{{ json_encode(\App\Models\Survey\SurveyApplicationPlan::entriesFor($row)) }}"
+                                            @endif
+                                            @if (\App\Models\Survey\SurveyPublicPlan::installed())
                                             data-pp-ref="{{ $row->upload_ref }}" data-pp-save="{{ route('survey-module.survey-plans.public-plan.save', $row) }}"
                                             data-pp-beacons="{{ json_encode($row->referenceBeacons->pluck('beacon_no')->map(fn ($b) => (string) $b)->values()) }}"
-                                            data-pp="{{ json_encode(\App\Models\Survey\SurveyPublicPlan::entriesFor($row)) }}">
-                                        <i data-lucide="{{ $loop->first ? 'map' : 'layout-grid' }}" class="w-4 h-4 text-gray-500"></i> {{ $ppLabel }}
+                                            data-pp="{{ json_encode(\App\Models\Survey\SurveyPublicPlan::entriesFor($row)) }}"
+                                            @endif
+                                            data-road="{{ json_encode(['sides' => \App\Services\Survey\PlanAccessRoad::sides($row), 'on' => \App\Services\Survey\PlanAccessRoad::selected($row), 'style' => \App\Services\Survey\PlanAccessRoad::style($row)]) }}">
+                                        <i data-lucide="file-text" class="w-4 h-4 text-gray-500"></i> Generate Plan
                                     </button>
-                                    @endforeach
                                     @endif
                                 </div>
                             </div>

@@ -990,7 +990,7 @@
                         } else {
                             fileNo = `${prefix}-${serial}`;
                         }
-                        return isTemp ? `${fileNo} (T)` : fileNo;
+                        return isTemp ? `${fileNo}(T)` : fileNo;   // no space: MISC KN 317(T), as File Indexing holds it (user, 2026-11-24)
                     }
                     break;
                 }
@@ -1100,7 +1100,7 @@
             if (serial) {
                 const isTemp = $('#mls-gkn-temporary').is(':checked');
                 let fileNo = prefix === 'MISC' ? `MISC KN ${serial}` : `${prefix}-${serial}`;
-                return isTemp ? `${fileNo} (T)` : fileNo;
+                return isTemp ? `${fileNo}(T)` : fileNo;   // no space: MISC KN 317(T), as File Indexing holds it (user, 2026-11-24)
             }
             return '';
         },

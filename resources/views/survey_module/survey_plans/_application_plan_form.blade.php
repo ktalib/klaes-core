@@ -21,6 +21,17 @@
         the details are kept for this plan and printed on the form. Blank entries print as lines to fill by hand.
     </p>
     <div class="form-grid cols-3">
+        {{-- The three plans on one card (Kunle, 2026-11-22): picking Final Survey Plan or its Composite opens their form. --}}
+        <div class="sv-group"><i class="fas fa-file-alt"></i><span>Plan</span></div>
+        <div class="form-group">
+            <label>Plan Type <span class="text-red-500">*</span></label>
+            <select id="apKind" data-no-search data-plan-kind>
+                <option value="application" selected>Application Plan</option>
+                @if (\App\Models\Survey\SurveyPublicPlan::installed())
+                    @foreach (\App\Models\Survey\SurveyPublicPlan::KIND_LABELS as $k => $l)<option value="{{ $k }}">{{ $l }}</option>@endforeach
+                @endif
+            </select>
+        </div>
         <div class="sv-group"><i class="fas fa-user"></i><span>Application</span></div>
         {{-- The land file, from the file number selector (never typed); the QR carries its tracking ID (user, 2026-11-18). --}}
         {{-- Name of Applicant comes from the picked file's title (user, 2026-11-19). --}}
@@ -80,6 +91,8 @@
         <div class="form-group" id="apPlanNoOther"><label>Specify Plan No. <span class="text-red-500">*</span></label><input type="text" name="plan_no_other" maxlength="120"></div>
         <div class="form-group"><label>MS No.</label><input type="text" name="ms_no" maxlength="120"></div>
         <div class="form-group" style="grid-column: span 2;"><label>Reference</label><input type="text" name="reference" maxlength="120"></div>
+
+        @include('survey_module.survey_plans._plan_road_sides')
 
         <div class="sv-group"><i class="fas fa-border-all"></i><span>Ground</span></div>
         <div class="form-group">
@@ -186,6 +199,8 @@
     // Fill the form from a row: its saved entries, or what the upload already holds. Clears the last row's values.
     window.spOpenApplicationPlan = function (btn) {
         current = btn;
+        document.getElementById('apKind').value = 'application';
+        if (window.jQuery) jQuery('#apKind').trigger('change.select2');
         var d = {};
         try { d = JSON.parse(btn.getAttribute('data-ap') || '{}'); } catch (e) {}
         form.action = btn.getAttribute('data-ap-save');
@@ -232,7 +247,25 @@
         var dv = form.querySelector('[name="drawn_by"]').value.trim().toLowerCase(), sv = surveyedName().toLowerCase();
         document.getElementById('apDrawnSame').checked = dv === '' || sv === '' || dv === sv;
         drawnSync();
+        if (window.spRoadFill) window.spRoadFill(form, btn);
         window.svModal ? window.svModal.open('apForm') : form.classList.add('open');
+    };
+    // Kind of plan: Final Survey Plan or its Composite closes this card and opens theirs, on the same plan.
+    var apKindSwitch = function () {
+        var k = document.getElementById('apKind').value;
+        if (k === 'application' || !current || !window.spOpenPublicPlan || !form.classList.contains('open')) return;
+        form.classList.remove('open');
+        // The access road sides belong to the plan, not the card: the ticks go across.
+        if (window.spRoadKeep) window.spRoadKeep(form, current);
+        current.setAttribute('data-pp-kind-set', k);
+        window.spOpenPublicPlan(current);
+    };
+    document.getElementById('apKind').addEventListener('change', apKindSwitch);
+    if (window.jQuery) jQuery(form).on('change', '#apKind', apKindSwitch);
+    // The row's single Plan item opens this card first (Application Plan), or the Final Survey Plan card when there is no Application Plan.
+    window.spOpenPlan = function (btn) {
+        if (btn.hasAttribute('data-ap-save')) return window.spOpenApplicationPlan(btn);
+        if (window.spOpenPublicPlan) window.spOpenPublicPlan(btn);
     };
     // The printout opens in a new tab; keep what was typed on the row, so reopening shows it, and close the pop-up.
     form.addEventListener('submit', function () {
@@ -246,6 +279,7 @@
         });
         d.map_sheet = ['ap_sheet_metric', 'ap_sheet_imperial'].map(function (n) { return form.querySelector('[name="' + n + '"]').value; }).filter(Boolean).join(' / ');
         current.setAttribute('data-ap', JSON.stringify(d));
+        if (window.spRoadKeep) window.spRoadKeep(form, current);
         setTimeout(function () { form.classList.remove('open'); }, 50);
     });
 })();

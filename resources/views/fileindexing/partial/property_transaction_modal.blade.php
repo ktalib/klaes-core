@@ -2785,6 +2785,14 @@
         'OTHER': 'Other',
     };
 
+    /**
+     * A stored date as YYYY-MM-DD for a date input. Older rows hold SQL Server's
+     * 'Oct 23 1984 12:00AM' and day-first '16-07-1987' / '12/4/1988' (user,
+     * 2026-11-23: day-month-year), which new Date() left blank or misread as
+     * month-first. Read from the parts, never through toISOString(), which moved
+     * every date back a day (UTC+1). Anything unreadable is returned unchanged,
+     * so saving without touching it keeps the stored value.
+     */
     function formatDateForInput(value) {
         if (!value) {
             return '';
@@ -2800,12 +2808,28 @@
             return isoMatch[1];
         }
 
-        const parsed = new Date(stringValue);
-        if (!isNaN(parsed.getTime())) {
-            return parsed.toISOString().split('T')[0];
+        const months = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+        const ymd = (y, m, d) => {
+            y = Number(y); m = Number(m); d = Number(d);
+            const date = new Date(y, m - 1, d);
+            if (!m || !d || date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) {
+                return null;
+            }
+            return String(y).padStart(4, '0') + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+        };
+        let m;
+        let result = null;
+        if ((m = stringValue.match(/^(\d{4})[\/.](\d{1,2})[\/.](\d{1,2})(?:\D|$)/))) {
+            result = ymd(m[1], m[2], m[3]);
+        } else if ((m = stringValue.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})(?:\D|$)/))) {
+            result = ymd(m[3], m[2], m[1]);
+        } else if ((m = stringValue.match(/^([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2}),?\s+(\d{4})(?:\D|$)/)) && months[m[1].toLowerCase()]) {
+            result = ymd(m[3], months[m[1].toLowerCase()], m[2]);
+        } else if ((m = stringValue.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([A-Za-z]{3})[A-Za-z]*\.?[\s,-]+(\d{4})(?:\D|$)/)) && months[m[2].toLowerCase()]) {
+            result = ymd(m[3], months[m[2].toLowerCase()], m[1]);
         }
 
-        return stringValue;
+        return result || stringValue;
     }
 
     function formatTimeForInput(value) {
@@ -2818,17 +2842,22 @@
             return '';
         }
 
-        const timeMatch = stringValue.match(/^(\d{2}:\d{2})/);
-        if (timeMatch) {
-            return timeMatch[1];
+        // 24-hour '10:00:00' and 12-hour '10:20 AM' / '1:39PM', read from the parts
+        // (toISOString() moved the hour by the UTC offset). Unreadable is returned
+        // unchanged so a save keeps it.
+        const m = stringValue.match(/^(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?\s*([AaPp][Mm])?$/);
+        if (m) {
+            let hour = Number(m[1]);
+            const minute = Number(m[2]);
+            if (m[3]) {
+                if (hour < 1 || hour > 12) return stringValue;
+                hour = (hour % 12) + (/^p/i.test(m[3]) ? 12 : 0);
+            }
+            if (hour > 23 || minute > 59) return stringValue;
+            return String(hour).padStart(2, '0') + ':' + String(minute).padStart(2, '0');
         }
 
-        const parsed = new Date(`1970-01-01T${stringValue}`);
-        if (!isNaN(parsed.getTime())) {
-            return parsed.toISOString().substring(11, 16);
-        }
-
-        return stringValue.substring(0, 5);
+        return stringValue;
     }
 
     function normalizePropertyTransactionType(value) {
@@ -3015,8 +3044,11 @@
                                 const mappedTransactions = fileIndexingData.existing_records.map((record, index) => {
                                     const parties = extractPartyNames(record);
                                     const formattedTransactionDate = formatDateForInput(record.transaction_date || record.transactionDate || null);
-                                    const formattedRegDate = formatDateForInput(record.reg_date || record.regDate || null);
-                                    const formattedRegTime = formatTimeForInput(record.reg_time || record.regTime || null);
+                                    // Many rows keep the registration date in deeds_date / deeds_time
+                                    // (CofO: transaction_time), which is also where a save writes it.
+                                    const formattedRegDate = formatDateForInput(record.reg_date || record.regDate || record.deeds_date || null);
+                                    const formattedRegTime = formatTimeForInput(record.reg_time || record.regTime || record.deeds_time
+                                        || (record._source === 'cofo' ? record.transaction_time : null) || null);
                                     const normalizedType = normalizePropertyTransactionType(
                                         record.transaction_type ||
                                         record.transactionType ||
@@ -3035,7 +3067,6 @@
                                             .trim().toUpperCase().replace(/^OP\s+/, '')
                                     );
                                     const storedOpSource = record.op_source || record.opSource || (isLegacyLgaOpType ? 'LGA' : '');
-                                    const isStoredLgaOpType = storedOpSource === 'LGA';
                                     const storedOpType = isLegacyLgaOpType ? '' : (record.op_type || record.opType || '');
 
                                     const transactionPayload = {
@@ -3078,11 +3109,11 @@
                                         serialNo: record.serialNo || record.serial_no || '',
                                         pageNo: record.pageNo || record.page_no || '',
                                         volumeNo: record.volumeNo || record.volume_no || '',
-                                        // Today's date / 09:00 are conveniences for a normal instrument.
-                                        // An LGA-issued OP is deliberately dateless, so a blank stays blank
-                                        // rather than being silently stamped with today on reopen.
-                                        regDate: formattedRegDate || (isStoredLgaOpType ? '' : new Date().toISOString().split('T')[0]),
-                                        regTime: formattedRegTime || (isStoredLgaOpType ? '' : '09:00'),
+                                        // A stored row with no registration date reopens blank: today / 09:00
+                                        // are only for a new row. Stamping them here saved the day of the
+                                        // edit as the registration date (user, 2026-11-23).
+                                        regDate: formattedRegDate,
+                                        regTime: formattedRegTime,
                                         landUse: record.landUse || record.land_use || fileIndexingData.land_use_type || '',
                                         period: record.period || '',
                                         periodUnit: record.periodUnit || record.period_unit || 'Years',

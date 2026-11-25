@@ -1786,14 +1786,15 @@
         const shown = (html) => { const t = document.createElement('div'); t.innerHTML = html; return t.textContent.replace(/\s+/g, ' ').trim(); };
         const html = drawn.slice(0, -1).map((d, idx) => {
             const next = drawn[idx + 1];
-            const who = d.v.by ? mlsfVersionEsc(d.v.by) : 'unknown';
-            const what = d.v.is_original ? 'Commissioned by' : 'Edited by';
+            // A data fix has no editor: the name is left blank, never "unknown".
+            const who = d.v.by ? ' ' + mlsfVersionEsc(d.v.by) : '';
+            const what = d.v.is_original ? 'Commissioned' + (who ? ' by' : '') : 'Edited' + (who ? ' by' : '');
             const tds = d.cells.map((cell, i) => {
                 const replaced = next && cell !== '' && shown(cell) !== shown(next.cells[i]);
                 let inner = replaced ? `<span class="rsv-old">${cell}</span>` : cell;
                 if (i === fileCol) {
                     inner += `<div class="rsv-label"><span class="rsv-tag rsv-tag-old">V${d.v.version}</span>
-                        <span class="rsv-sub">${what} ${who}${d.v.at ? ` &middot; ${mlsfVersionEsc(d.v.at)}` : ''}</span></div>`;
+                        <span class="rsv-sub">${what}${who}${d.v.at ? ` &middot; ${mlsfVersionEsc(d.v.at)}` : ''}</span></div>`;
                 }
                 return `<td class="px-4 py-3${replaced ? ' rsv-was' : ''}">${inner}</td>`;
             }).join('');

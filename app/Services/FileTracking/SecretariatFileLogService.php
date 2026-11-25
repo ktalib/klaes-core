@@ -562,6 +562,8 @@ class SecretariatFileLogService
         // in a pending hand-over would otherwise list the same file as both
         // "pending" and "held".
         $newestIds = $this->newestTrackerIds($atMyOffice->pluck('file_number'));
+        // Titles in one query, not one per row (user, 2026-11-24: the page was slow; 536 lookups for DIR-L).
+        FileTracker::primeFileTitles($atMyOffice->pluck('file_number'));
 
         $pending = [];
         $held = [];
@@ -635,6 +637,7 @@ class SecretariatFileLogService
             $recent = $recent->concat($matched)->unique('id')->values();
         }
 
+        FileTracker::primeFileTitles($recent->pluck('file_number'));
         $sent = [];
         foreach ($recent as $tracker) {
             $log = array_values($tracker->movement_log ?: []);
@@ -718,6 +721,7 @@ class SecretariatFileLogService
 
         // Only a file's newest tracker says where it is now (as in lists()).
         $newestIds = $this->newestTrackerIds($matched->pluck('file_number'));
+        FileTracker::primeFileTitles($matched->pluck('file_number'));
 
         $out = [];
         foreach ($matched as $tracker) {

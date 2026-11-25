@@ -37,6 +37,9 @@ class FileSearchRequest extends Model
     // same value for the monitor.
     const DESK_SCB     = 'SCB';
     const DESK_ARCHIVE = 'ARCHIVE';
+    // KANGIS Registry Monitor (user, 2026-11-23): KANGIS files, and land files kept inside one.
+    const DESK_KANGIS  = 'KANGIS';
+    const DESKS        = [self::DESK_SCB, self::DESK_ARCHIVE, self::DESK_KANGIS];
 
     protected $fillable = [
         'request_no',
@@ -179,38 +182,42 @@ class FileSearchRequest extends Model
     /** The desk a new request for this file number goes to. */
     public static function deskForFile(?string $fileNumber): string
     {
-        $range = app(FileLocationResolver::class)->matchRange((string) $fileNumber);
-
-        return ($range['zone'] ?? null) === 'archive' ? self::DESK_ARCHIVE : self::DESK_SCB;
+        return app(FileLocationResolver::class)->searchDeskFor((string) $fileNumber);
     }
 
     /** This request's desk; requests raised before the split are SCB. */
     public function deskOrDefault(): string
     {
-        return $this->search_desk === self::DESK_ARCHIVE ? self::DESK_ARCHIVE : self::DESK_SCB;
+        return in_array($this->search_desk, [self::DESK_ARCHIVE, self::DESK_KANGIS], true) ? $this->search_desk : self::DESK_SCB;
     }
 
     public static function deskLabel(string $desk): string
     {
-        return $desk === self::DESK_ARCHIVE ? 'Archive' : 'Registry';
+        return ['ARCHIVE' => 'Archive', 'KANGIS' => 'KANGIS Registry'][$desk] ?? 'Registry';
+    }
+
+    /** The monitor's name in messages: "Registry Monitor", "Archive Monitor", "KANGIS Registry Monitor". */
+    public static function monitorName(string $desk): string
+    {
+        return self::deskLabel($desk) . ' Monitor';
     }
 
     /** Requests sent to one desk. NULL rows belong to SCB. */
     public function scopeForDesk($q, string $desk)
     {
-        if ($desk === self::DESK_ARCHIVE) {
-            return $q->where('search_desk', self::DESK_ARCHIVE);
+        if (in_array($desk, [self::DESK_ARCHIVE, self::DESK_KANGIS], true)) {
+            return $q->where('search_desk', $desk);
         }
 
         return $q->where(function ($w) {
-            $w->whereNull('search_desk')->orWhere('search_desk', '!=', self::DESK_ARCHIVE);
+            $w->whereNull('search_desk')->orWhereNotIn('search_desk', [self::DESK_ARCHIVE, self::DESK_KANGIS]);
         });
     }
 
-    /** Active monitors who work one desk (users.fr_permissions = SCB | ARCHIVE). */
+    /** Active monitors who work one desk (users.fr_permissions = SCB | ARCHIVE | KANGIS). */
     public static function monitorsFor(string $desk)
     {
-        return User::where('fr_permissions', $desk === self::DESK_ARCHIVE ? self::DESK_ARCHIVE : self::DESK_SCB)
+        return User::where('fr_permissions', in_array($desk, self::DESKS, true) ? $desk : self::DESK_SCB)
             ->where(function ($q) {
                 $q->whereNull('is_active')->orWhere('is_active', 1);
             });

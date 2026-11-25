@@ -87,7 +87,9 @@ class AuthController extends Controller
 
             return redirect()->route('surveyor-portal.login.otp')->with($result['sent'] ? 'status' : 'error', $result['message']);
         }
-        if ($this->otp->enabled()) {
+        if ($account->is_demo) {
+            \Illuminate\Support\Facades\Log::info('MLPP-SG demo sign-in, no code', ['account_id' => $account->id, 'ip' => $r->ip()]);
+        } elseif ($this->otp->enabled()) {
             // Nowhere to send a code: the password alone, rather than an account nobody can ever open again.
             \Illuminate\Support\Facades\Log::warning('MLPP-SG sign-in without a code: no usable phone or email', ['account_id' => $account->id]);
         }

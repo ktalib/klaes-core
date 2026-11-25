@@ -59,6 +59,15 @@
       // Cadastral: view only, so no Batches, as on the page.
       'cadastral-rofo' => $tcRofo('land-rofos.index', ['url' => 'cadastral'], false),
 
+      // Cadastral charting lists with the e-Charting map as their other tab (user, 2026-11-24): Final Charting
+      // (D&C), 1st Charting (Cadastral Information), 1st / 2nd Charting (Cadastral Report). The map's desk +
+      // queue only keep the sidebar entry lit (cadastral_workflow $cadChart).
+      ...collect([['ad_drawing', 'final_charting'], ['ad_information', 'first_charting'], ['ad_report', 'charting_first'], ['ad_report', 'charting_second']])
+          ->mapWithKeys(fn ($q) => ['cad-chart-' . $q[0] . '-' . $q[1] => [
+              ['Files', 'list', route('cadastral-dept.desks.show', ['desk' => $q[0], 'queue' => $q[1]]), 'rose'],
+              ['e-Charting (map)', 'map-pinned', route('survey-module.survey-plans.digital', ['url' => 'cadastral-charting', 'desk' => $q[0], 'queue' => $q[1]]), 'teal'],
+          ]])->all(),
+
       // Cadastral > Verification > File Status (user, 2026-11-17), the same as Survey's; repeats
       // cadastral_dept/partials/_file_status_tabs: change them together.
       'cadastral-file-status' => [
@@ -115,8 +124,11 @@
       ],
       // MLPP-SG Portal Admin > Registrations: the page's two registration tabs (user, 2026-11-10).
       'mlppsg-registrations' => [
-          ['Company Registrations', 'building-2', route('survey-module.beacon-requests.index', ['tab' => 'registrations', 'registration_tab' => 'companies']), 'blue'],
-          ['Surveyor Registrations', 'user-check', route('survey-module.beacon-requests.index', ['tab' => 'registrations', 'registration_tab' => 'surveyors']), 'teal'],
+          // Four tabs (user, 2026-11-22): Companies and Surveyors, each Awaiting Approval / Approved.
+          ['Companies · Awaiting Approval', 'building-2', route('survey-module.beacon-requests.index', ['tab' => 'registrations', 'registration_tab' => 'companies']), 'amber'],
+          ['Companies · Approved', 'building-2', route('survey-module.beacon-requests.index', ['tab' => 'registrations', 'registration_tab' => 'companies', 'approval' => 'approved']), 'blue'],
+          ['Surveyors · Awaiting Approval', 'user-check', route('survey-module.beacon-requests.index', ['tab' => 'registrations', 'registration_tab' => 'surveyors']), 'amber'],
+          ['Surveyors · Approved', 'user-check', route('survey-module.beacon-requests.index', ['tab' => 'registrations', 'registration_tab' => 'surveyors', 'approval' => 'approved']), 'teal'],
       ],
       'survey-op' => [
           ['Existing', 'archive', route('survey-module.compensation.op', ['tab' => 'existing']), 'slate'],

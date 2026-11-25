@@ -54,16 +54,33 @@ class BeaconRequestController extends Controller
         $accounts = $this->accountsQuery($r)->paginate(20, ['*'], 'page')->withQueryString();
         $accountWork = $tab === 'registrations' && $registrationTab === 'surveyors'
             ? app(\App\Services\Survey\SurveyorAccountAdmin::class)->work($accounts->pluck('id')->all()) : [];
+        // Surveyor Registrations are grouped by company (user, 2026-11-24): each group's
+        // header gives its surveyor count across every page of the current filter.
+        $companyCounts = [];
+        if ($tab === 'registrations' && $registrationTab === 'surveyors') {
+            $counted = $this->accountsQuery($r)->reorder()
+                ->selectRaw('company_id, company_name, COUNT(*) AS n')->groupBy('company_id', 'company_name')
+                ->toBase()->get();
+            foreach ($counted as $c) {
+                $key = self::accountCompanyKey($c);
+                $companyCounts[$key] = ($companyCounts[$key] ?? 0) + (int) $c->n;
+            }
+        }
 
         return view('survey_module.beacon_requests.index', [
             'brEdit' => $tab === 'registrations' ? $this->editValues($registrationTab, (int) ($r->old('br_edit') ?: $r->query('edit'))) : null,
             'tab' => $tab, 'registrationTab' => $registrationTab, 'requests' => $requests, 'accounts' => $accounts, 'status' => $status,
-            'accountWork' => $accountWork,
+            'accountWork' => $accountWork, 'companyCounts' => $companyCounts,
             'companyApplications' => $this->companyApplicationsQuery($r)->paginate(20, ['*'], 'company_page')->withQueryString(),
             'maps' => $this->mapsQuery($r)->paginate(20, ['*'], 'page')->withQueryString(),
             'mapCounts' => SdiMapRequest::whereNotNull('surveyor_portal_account_id')->selectRaw('status, count(*) as n')->groupBy('status')->pluck('n', 'status'),
             'companies' => SurveySettings::companies(),
             'pool' => BeaconPool::status(),
+            'approvalTab' => self::approvalTab($r),
+            'approvalCounts' => [
+                'companies' => DB::connection('sqlsrv')->table('survey_companies')->selectRaw("SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS awaiting, SUM(CASE WHEN status = 'pending' THEN 0 ELSE 1 END) AS decided")->first(),
+                'surveyors' => SurveyorPortalAccount::query()->surveyors()->selectRaw("SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS awaiting, SUM(CASE WHEN status = 'pending' THEN 0 ELSE 1 END) AS decided")->first(),
+            ],
             'stats' => [
                 'waiting'  => SurveyBeaconRequest::where('status', SurveyBeaconRequest::SUBMITTED)->count(),
                 'issued'   => SurveyBeaconRequest::where('status', SurveyBeaconRequest::ISSUED)->count(),
@@ -148,7 +165,7 @@ class BeaconRequestController extends Controller
         $this->authorizeSg();
         $done = $this->accounts->approve($account);
 
-        return redirect()->route('survey-module.beacon-requests.index', ['tab' => 'registrations'])
+        return redirect()->route('survey-module.beacon-requests.index', ['tab' => 'registrations', 'registration_tab' => 'surveyors'])
             ->with('success', "{$done->holder_name} approved. Surveyor ID {$done->surveyor_id_no}.");
     }
 
@@ -158,7 +175,7 @@ class BeaconRequestController extends Controller
         $data = $r->validate(['review_note' => 'required|string|max:1000'], ['review_note.required' => 'Give the reason.']);
         $done = $this->accounts->reject($account, trim($data['review_note']));
 
-        return redirect()->route('survey-module.beacon-requests.index', ['tab' => 'registrations'])->with('success', "{$done->holder_name}'s registration was not approved.");
+        return redirect()->route('survey-module.beacon-requests.index', ['tab' => 'registrations', 'registration_tab' => 'surveyors'])->with('success', "{$done->holder_name}'s registration was not approved.");
     }
 
     public function approveCompany(int $company)
@@ -467,6 +484,16 @@ class BeaconRequestController extends Controller
         return $r->query('state') === 'issued' ? 'issued' : 'waiting';
     }
 
+    /**
+     * Awaiting Approval / Approved on Companies and on Surveyors (user, 2026-11-22): a new registration waits at the
+     * top of its own table instead of sinking to the bottom of the list. Not approved and suspended rows sit in
+     * Approved with their red/grey badge, as on the Cadastral approval tabs.
+     */
+    public static function approvalTab(Request $r): string
+    {
+        return $r->query('approval') === 'approved' ? 'approved' : 'awaiting';
+    }
+
     /** The Registrations tab's filters and order, shared with Export Records. */
     private function accountsQuery(Request $r)
     {
@@ -477,8 +504,25 @@ class BeaconRequestController extends Controller
         return SurveyorPortalAccount::query()->surveyors()
             ->when($term !== '', fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', "%$term%")->orWhere('company_name', 'like', "%$term%")
                 ->orWhere('registration_id', 'like', "%$term%")->orWhere('surveyor_id_no', 'like', "%$term%")->orWhere('phone', 'like', "%$term%")))
+            ->when($tab === 'registrations', fn ($q) => self::approvalTab($r) === 'approved'
+                ? $q->where('status', '<>', SurveyorPortalAccount::PENDING)
+                : $q->where('status', SurveyorPortalAccount::PENDING))
             ->when($tab === 'registrations' && $status !== '', fn ($q) => $q->where('status', $status === SurveyCompanyRegistry::APPROVED ? SurveyorPortalAccount::ACTIVE : $status))
-            ->orderByRaw("CASE WHEN status = 'pending' THEN 0 ELSE 1 END")->orderByDesc('id');
+            // Grouped by company (user, 2026-11-24): company A-Z, no company last; newest first inside.
+            ->orderByRaw("CASE WHEN company_name IS NULL OR LTRIM(RTRIM(company_name)) = '' THEN 1 ELSE 0 END")
+            ->orderBy('company_name')->orderBy('company_id')
+            ->orderByDesc('id');
+    }
+
+    /** The company group a surveyor account falls in: its company record, else its typed company name. */
+    public static function accountCompanyKey($account): string
+    {
+        if (!empty($account->company_id)) {
+            return 'id:' . (int) $account->company_id;
+        }
+        $name = mb_strtoupper(trim((string) preg_replace('/\s+/', ' ', (string) ($account->company_name ?? ''))));
+
+        return $name === '' ? 'none' : 'name:' . $name;
     }
 
     private function companyApplicationsQuery(Request $r)
@@ -493,9 +537,12 @@ class BeaconRequestController extends Controller
             ->when($status === SurveyorPortalAccount::ACTIVE, fn ($q) => $q->where('is_active', 1)
                 ->where(fn ($w) => $w->where('status', SurveyCompanyRegistry::APPROVED)->orWhereNull('status')))
             ->when($status !== '' && $status !== SurveyorPortalAccount::ACTIVE, fn ($q) => $q->where('status', $status))
-            ->orderByRaw("CASE WHEN beacon_letters IS NULL OR LTRIM(RTRIM(beacon_letters)) = '' THEN 1 ELSE 0 END")
-            ->orderBy('beacon_letters')
-            ->orderBy('name');
+            // Awaiting Approval: newest first. Approved: by beacon prefix, as before.
+            ->when(self::approvalTab($r) === 'approved',
+                fn ($q) => $q->where(fn ($w) => $w->where('status', '<>', SurveyCompanyRegistry::PENDING)->orWhereNull('status'))
+                    ->orderByRaw("CASE WHEN beacon_letters IS NULL OR LTRIM(RTRIM(beacon_letters)) = '' THEN 1 ELSE 0 END")
+                    ->orderBy('beacon_letters')->orderBy('name'),
+                fn ($q) => $q->where('status', SurveyCompanyRegistry::PENDING)->orderByDesc('id'));
     }
 
     /** Map Requests: what surveyors asked for on the portal. The Production Unit works them; this list follows them. */

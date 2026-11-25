@@ -89,6 +89,7 @@ class Kernel extends HttpKernel
         'ability' => \Laravel\Sanctum\Http\Middleware\CheckForAnyAbility::class,
         'XSS' => \App\Http\Middleware\XSS::class,
         'track.activity' => \App\Http\Middleware\TrackActivityLog::class,
+        'survey.mobile.enabled' => \App\Http\Middleware\DisableWhenSurveyMobileAppsDisabled::class,
         'phs.admin' => \App\Http\Middleware\EnsurePhsSuperAdmin::class,
         // The LAAS Portal's sign-in-code backstop. Route middleware, not part of
         // the `web` group: it applies only behind `auth:laas`. See the class.

@@ -114,12 +114,13 @@ class BlockTrackingGroup
             }
 
             return $this->entry($l->file_number ?: $row->file_number, $l->file_title, $l->plot_number, $district, $l->lga ?: $row->lga)
-                + ['key' => 'link:' . $l->id];
+                + ['key' => 'link:' . $l->id, 'link_id' => (int) $l->id];
         })->values()->all();
 
         return [
             'type' => 'land',
             'label' => 'Land Block Indexing',
+            'file_indexing_id' => (int) $row->id,
             'block_id' => $this->ensureBlockId((int) $row->id, $row->block_id ?? null),
             'land_file' => (string) $row->file_number,
             'files' => $files,
@@ -178,11 +179,11 @@ class BlockTrackingGroup
                 $land->district,
                 $land->lga,
                 'Land file'
-            ) + ['key' => 'file:' . KangisBlockIndexing::key($land->file_number)];
+            ) + ['key' => 'file:' . KangisBlockIndexing::key($land->file_number), 'file_indexing_id' => (int) $land->id];
         }
         foreach ($members as $m) {
             $files[] = $this->entry($m->file_number, $m->file_title, $m->plot_number, $m->district, $m->lga, 'KANGIS file')
-                + ['key' => 'file:' . KangisBlockIndexing::key($m->file_number)];
+                + ['key' => 'file:' . KangisBlockIndexing::key($m->file_number), 'file_indexing_id' => (int) $m->id];
         }
 
         return [

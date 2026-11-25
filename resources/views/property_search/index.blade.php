@@ -572,28 +572,24 @@
                     {
                         data: 'file_number',
                         render: (data, type, row) => {
+                            // The Timeline opens the shared Property Timeline card (as on Indexed Files, Legal Search and
+                            // Instrument Registration), keyed on the file number; the Prop ID only when there is no
+                            // file number (user, 2026-11-25: "if they click on timeline, the card is not coming up").
+                            // Its count fills in from that same timeline (property-timeline-counts.js).
+                            const fileNo = (data && data !== 'N/A') ? String(data) : '';
+                            const propId = fileNo ? '' : String(row.prop_id || '');
                             const fn = escapeHtml(data || 'N/A');
-                            const timelineCount = Number.isFinite(row.timeline_count) ? row.timeline_count : 0;
-                            const params = row.prop_id
-                                ? `prop_id=${encodeURIComponent(row.prop_id)}&file_number=${encodeURIComponent(data || '')}`
-                                : `file_number=${encodeURIComponent(data || '')}`;
-                            const url = `${timelineBaseUrl}?${params}`;
-
-                            let toneClass = 'timeline-badge-info';
-                            if (timelineCount === 0) toneClass = 'timeline-badge-muted';
-                            else if (timelineCount >= 6 && timelineCount <= 15) toneClass = 'timeline-badge-warn';
-                            else if (timelineCount > 15) toneClass = 'timeline-badge-strong';
+                            if (!fileNo && !propId) return `<span class="file-number-link">${fn}</span>`;
+                            const ids = `data-prop-id="${escapeHtml(propId)}" data-file-number="${escapeHtml(fileNo)}"`;
 
                             return `
                                 <div class="space-y-1">
-                                    <a href="${url}" class="file-number-link">${fn}</a>
+                                    <a href="#" class="file-number-link ps-open-timeline" ${ids}>${fn}</a>
                                     <div class="mt-1">
-                                        <a href="${url}" class="inline-flex hover:opacity-80 transition-opacity">
-                                            <span class="timeline-badge ${toneClass}">
-                                                <span class="timeline-dot"></span>
-                                                Timeline (${timelineCount})
-                                            </span>
-                                        </a>
+                                        <button type="button" class="ps-open-timeline timeline-badge timeline-badge-info hover:opacity-80 transition-opacity" data-timeline-badge ${ids} title="View the full property timeline">
+                                            <span class="timeline-dot"></span>
+                                            Timeline<span data-timeline-count></span>
+                                        </button>
                                     </div>
                                 </div>
                             `;
@@ -628,6 +624,20 @@
             });
 
             loadStats();
+
+            // Open the timeline card from the file number or its badge.
+            document.getElementById('property-search-table').addEventListener('click', (ev) => {
+                const el = ev.target.closest('.ps-open-timeline');
+                if (!el) return;
+                ev.preventDefault();
+                const propId = el.getAttribute('data-prop-id') || '';
+                const fileNo = el.getAttribute('data-file-number') || '';
+                if (typeof window.openPropertyTimeline === 'function') {
+                    window.openPropertyTimeline(propId, fileNo);
+                } else {
+                    window.open(`${timelineBaseUrl}?${new URLSearchParams(fileNo ? { file_number: fileNo } : { prop_id: propId })}`, '_blank');
+                }
+            });
 
             // ── Collapsible Top Transaction Types card ─────────────────────
             const txnToggle  = document.getElementById('txn-types-toggle');

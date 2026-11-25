@@ -5,6 +5,8 @@
   use App\Models\Survey\SurveyPlanUpload as SpPlan;
   // Stage done = `stage`; the step open now is the next one (Kunle, 2026-11-18). Signed: all four done.
   $spDone = $plan->stage_no;
+  // Stages reset on their own are open again while the later ones stay done (user, 2026-11-22).
+  $spReopened = $plan->reopenedStages();
   $spSigned = $spDone === SpPlan::STAGE_SIGNED;
   $spOpen = $plan->step_no;
   // Plotted Beacons tab (user, 2026-11-18): the traverse from beacon to beacon, X / Y with the bearing and distance.
@@ -37,6 +39,25 @@
   .sptrk-box-4 { --sp-c: #6d28d9; --sp-bg: #f5f3ff; }
   .sptrk-box .t .fa-check { color: #059669; }
   .sptrk-box.now { border-color: var(--sp-c); box-shadow: 0 0 0 2px var(--sp-c); }
+  .sp-reset { position: relative; display: flex; justify-content: flex-end; }
+  .sp-reset > button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 6px; border: 1px solid #dc2626; background: #fff; color: #b91c1c; font-size: 13px; font-weight: 700; cursor: pointer; }
+  .sp-reset > button:disabled { border-color: #d1d5db; color: #9ca3af; cursor: not-allowed; }
+  .sp-reset-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; min-width: 280px; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 10px 24px rgba(0,0,0,.12); padding: 4px 0; }
+  .sp-reset-menu button { display: block; width: 100%; text-align: left; padding: 8px 12px; font-size: 13px; color: #374151; background: none; border: 0; cursor: pointer; }
+  .sp-reset-menu button:hover:not(:disabled) { background: #fef2f2; color: #b91c1c; }
+  .sp-reset-menu button:disabled { color: #9ca3af; cursor: not-allowed; }
+  .sp-reset-menu small { display: block; color: #9ca3af; font-size: 11px; }
+  .sp-reset-card { position: fixed; inset: 0; z-index: 2000; background: rgba(15,23,42,.45); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .sp-reset-card[hidden] { display: none; }
+  .sp-reset-dlg { background: #fff; border-radius: 12px; width: 100%; max-width: 460px; padding: 18px 20px; box-shadow: 0 20px 50px rgba(0,0,0,.25); text-align: left; }
+  .sp-reset-dlg h4 { margin: 0 0 6px; font-size: 17px; font-weight: 800; color: #111827; }
+  .sp-reset-dlg p { margin: 0 0 12px; font-size: 13px; color: #4b5563; }
+  .sp-reset-dlg label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; color: #374151; }
+  .sp-reset-dlg textarea { width: 100%; border: 1.5px solid #d1d5db; border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 14px; }
+  .sp-reset-err { color: #b91c1c; font-size: 12px; margin-top: 4px; }
+  .sp-reset-act { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .sp-reset-act button { padding: 8px 16px; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer; border: 1px solid #d1d5db; background: #fff; color: #374151; }
+  .sp-reset-act button.ok { background: #dc2626; border-color: #dc2626; color: #fff; }
   .sptrk-box .sptrk-mark { margin-top: 8px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--sp-c); background: #fff; color: var(--sp-c); font-size: 12px; font-weight: 700; cursor: pointer; }
   .sp-kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 16px; }
   .sp-kv div span { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #6b7280; }
@@ -67,12 +88,79 @@
     <input type="radio" name="sp_tab" id="spTab2" class="sp-tabin" @checked(request('tab') === 'beacons')>
     <input type="radio" name="sp_tab" id="spTab3" class="sp-tabin">
   @endif
+  {{-- One Reset above the tracker (user, 2026-11-22), not on the cards: it drops down the stages; a stage not done
+       yet is disabled, and the whole button is when only the upload is done. Reopens the stage picked and undoes the
+       ones after it. KLAES only, for the SG/DSG, the unit's head or a Super Admin. --}}
+  @if ($spCanReset ?? false)
+    <form method="POST" action="{{ route('survey-module.survey-plans.reset-stage', $plan) }}" class="sp-reset" id="spReset">
+      @csrf
+      <input type="hidden" name="stage" value="">
+      <input type="hidden" name="reason" value="">
+      @php $spAnyDone = collect([2, 3, 4])->contains(fn ($n) => $plan->isStageDone($n)); @endphp
+      <button type="button" id="spResetBtn" aria-haspopup="true" aria-expanded="false" @disabled(! $spAnyDone)
+              title="{{ $spAnyDone ? 'Reset one stage; the others stay as they are' : 'Nothing to reset: only the upload is done.' }}"><i class="fas fa-undo"></i> Reset <i class="fas fa-caret-down"></i></button>
+      <div class="sp-reset-menu" id="spResetMenu" hidden>
+        @foreach (SpPlan::STAGES as $n => $label)
+          @continue($n < 2)
+          @php $spCan = $plan->isStageDone($n); @endphp
+          <button type="button" data-stage="{{ $n }}" data-name="{{ $label }}" @disabled(! $spCan)>
+            Reset stage {{ $n }} · {{ $label }}
+            <small>{{ in_array($n, $spReopened, true) ? 'Already reset, waiting to be redone' : (! $spCan ? 'Not done yet' : ($n < $spDone ? 'This stage only; the later stages stay done' : 'This stage only')) }}</small>
+          </button>
+        @endforeach
+      </div>
+      {{-- The reason, on a card in the page rather than the browser's own box (user, 2026-11-22). --}}
+      <div class="sp-reset-card" id="spResetCard" hidden role="dialog" aria-modal="true" aria-labelledby="spResetTitle">
+        <div class="sp-reset-dlg">
+          <h4 id="spResetTitle">Reset stage</h4>
+          <p id="spResetText"></p>
+          <label for="spResetWhy">Reason <span style="color:#dc2626;">*</span></label>
+          <textarea id="spResetWhy" rows="3" maxlength="1000" placeholder="Why is this stage being reset?"></textarea>
+          <div class="sp-reset-err" id="spResetErr" hidden>Give the reason for the reset.</div>
+          <div class="sp-reset-act">
+            <button type="button" class="c" id="spResetCancel">Cancel</button>
+            <button type="button" class="ok" id="spResetOk"><i class="fas fa-undo"></i> Reset</button>
+          </div>
+        </div>
+      </div>
+    </form>
+    <script>
+    (function () {
+      var f = document.getElementById('spReset'), btn = document.getElementById('spResetBtn'), menu = document.getElementById('spResetMenu');
+      var show = function (on) { menu.hidden = !on; btn.setAttribute('aria-expanded', on ? 'true' : 'false'); };
+      btn.addEventListener('click', function (e) { e.stopPropagation(); show(menu.hidden); });
+      document.addEventListener('click', function (e) { if (!f.contains(e.target)) show(false); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') show(false); });
+      var card = document.getElementById('spResetCard'), why = document.getElementById('spResetWhy'), err = document.getElementById('spResetErr');
+      var close = function () { card.hidden = true; };
+      menu.querySelectorAll('button[data-stage]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          show(false);
+          var n = +b.dataset.stage;
+          f.querySelector('[name=stage]').value = n;
+          document.getElementById('spResetTitle').textContent = 'Reset stage ' + n + ' · ' + b.dataset.name;
+          document.getElementById('spResetText').textContent = 'Stage ' + n + ' of {{ $plan->upload_ref }} opens again to be redone. '
+            + (n < {{ $spDone }} ? 'The later stages stay done. ' : '') + 'Its files are kept but set aside.';
+          why.value = ''; err.hidden = true; card.hidden = false; why.focus();
+        });
+      });
+      document.getElementById('spResetCancel').addEventListener('click', close);
+      card.addEventListener('click', function (e) { if (e.target === card) close(); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !card.hidden) close(); });
+      document.getElementById('spResetOk').addEventListener('click', function () {
+        if (why.value.trim() === '') { err.hidden = false; why.focus(); return; }
+        f.querySelector('[name=reason]').value = why.value.trim();
+        this.disabled = true; f.submit();
+      });
+    })();
+    </script>
+  @endif
   <div class="sp-track" aria-label="Stages">
     @foreach (SpPlan::STAGES as $n => $label)
-      @php $spIsNow = ! $spSigned && $n === $spOpen; @endphp
-      <div class="sptrk-box sptrk-box-{{ $n }} {{ $n <= $spDone ? 'done' : ($spIsNow ? 'now' : '') }}" @if ($spIsNow) aria-current="step" @endif>
+      @php $spIsDone = $plan->isStageDone($n); $spIsNow = ! $spIsDone && $plan->isStageOpen($n); $spWasReset = in_array($n, $spReopened, true); @endphp
+      <div class="sptrk-box sptrk-box-{{ $n }} {{ $spIsDone ? 'done' : ($spIsNow ? 'now' : '') }}" @if ($spIsNow) aria-current="step" @endif>
         <div class="k">Stage {{ $n }} · {{ SpPlan::STAGE_OWNERS[$n] }}</div>
-        <div class="t">@if ($n <= $spDone)<i class="fas fa-check"></i> @endif{{ $label }}</div>
+        <div class="t">@if ($spIsDone)<i class="fas fa-check"></i> @endif{{ $label }}@if ($spWasReset) <span style="font-size:11px;font-weight:700;color:#b91c1c;">· reset, to redo</span>@endif</div>
         @if (! empty(SpPlan::STAGE_STEPS[$n]))
           <ol class="sptrk-list">
             {{-- "Step 1", "Step 2" … rather than bare numbers (user, 2026-11-20). --}}
@@ -85,6 +173,11 @@
     @endforeach
   </div>
   <div style="font-size:13px;color:#374151;"><strong>Now:</strong> {{ $plan->stage_status }}@if ($plan->signing_method) · signed {{ $plan->signing_method === SpPlan::SIGN_DIGITAL ? 'digitally' : 'by hand' }}@endif</div>
+  @php $spLastReset = \Illuminate\Support\Facades\Schema::connection('sqlsrv')->hasTable('survey_plan_stage_resets') ? $plan->stageResets()->first() : null; @endphp
+  @if ($spLastReset)
+    <div style="font-size:13px;color:#b91c1c;"><strong>Reset:</strong> stage {{ $spLastReset->reset_stage }} ({{ SpPlan::STAGES[$spLastReset->reset_stage] ?? '' }}) · {{ $spLastReset->reason }}
+      <span style="color:#6b7280;">({{ $spLastReset->reset_by_name }}, {{ $spLastReset->created_at?->format('d M Y H:i') }})</span></div>
+  @endif
   @if ($plan->check_result)
     <div style="font-size:13px;color:#374151;"><strong>Check:</strong> {{ $plan->check_location_label }} · {{ $plan->check_result_label }}@if ($plan->check_note) · {{ $plan->check_note }}@endif
       <span style="color:#6b7280;">({{ $plan->checked_by_name }}, {{ $plan->checked_at?->format('d M Y H:i') }})</span></div>
@@ -131,7 +224,7 @@
   @else
   <div style="overflow-x:auto;">
     <table class="sp-tbl">
-      <thead><tr><th>S/N</th><th>Beacon No.</th><th>X (Easting)</th><th>Y (Northing)</th></tr></thead>
+      <thead><tr><th>S/N</th><th>Beacon No.</th><th>X (Easting)</th><th>Y (Northing)</th><th>Z (Height)</th></tr></thead>
       <tbody>
         @forelse ($plan->referenceBeacons as $b)
           <tr>
@@ -139,9 +232,10 @@
             <td class="sp-mono">{{ $b->beacon_no }}</td>
             <td class="sp-mono">{{ $b->coord_x }}</td>
             <td class="sp-mono">{{ $b->coord_y }}</td>
+            <td class="sp-mono">{{ $b->coord_z ?? '—' }}</td>
           </tr>
         @empty
-          <tr><td colspan="4" style="color:#6b7280;">No reference beacons: this plan was uploaded before they were asked for.</td></tr>
+          <tr><td colspan="5" style="color:#6b7280;">No reference beacons: this plan was uploaded before they were asked for.</td></tr>
         @endforelse
       </tbody>
     </table>

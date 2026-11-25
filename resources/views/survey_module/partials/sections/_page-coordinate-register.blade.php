@@ -73,7 +73,7 @@
                     <th>Point</th>
                     <th style="text-align:right;">Easting (X)</th>
                     <th style="text-align:right;">Northing (Y)</th>
-                    <th style="text-align:right;">Elevation</th>
+                    <th style="text-align:right;">Z (Height)</th>
                     <th>File No.</th>
                     <th>Reference</th>
                     <th>Recorded</th>

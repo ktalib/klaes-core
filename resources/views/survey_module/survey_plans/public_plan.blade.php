@@ -25,6 +25,7 @@
   }
   $scaleChosen = $scale;
   $plot = null;
+  $road = ['lines' => [], 'labels' => []];
   if (count($beacons) >= 1) {
     $es = array_column($beacons, 'e'); $ns = array_column($beacons, 'n');
     $ce = (min($es) + max($es)) / 2; $cn = (min($ns) + max($ns)) / 2;
@@ -73,6 +74,10 @@
         'minText' => sprintf("%02d'", $min),
       ];
     }
+    // Access road (Kunle, 2026-11-22): double lines outside the road sides; their corner lines stop at the plot.
+    $road = \App\Services\Survey\PlanAccessRoad::drawing($pts, $sides, $roadSides ?? [], $roadStyle ?? [], (int) $scale, 2.6);
+    // Access road (Kunle, 2026-11-22): double lines outside the road sides; their corner lines stop at the plot.
+    $road = \App\Services\Survey\PlanAccessRoad::drawing($pts, $sides, $roadSides ?? [], $roadStyle ?? [], (int) $scale, 2.6);
     $plot = ['pts' => $pts, 'area' => abs($area) / 2, 'sides' => $sides, 'gx' => $gx, 'gy' => $gy];
   }
   $scaleText = $scale > 0 ? number_format($scale) : '';
@@ -135,16 +140,27 @@
   .bar select { font: 600 13px system-ui, sans-serif; padding: 6px 8px; border-radius: 8px; border: 0; }
   .bar .note { color: #fde68a; font-size: 12px; }
   .halo { paint-order: stroke; stroke: #fff; stroke-width: .7; stroke-linejoin: round; }
+  .bar button.off { background: #334155; }
+  /* Frame: Map puts the satellite picture under the drawing at the plan's scale (Kunle, 2026-11-21); Plain is the samples' look. */
+  .pp-map { position: absolute; overflow: hidden; background: #fff; }
+  #ppMap { position: absolute !important; inset: 0; width: 100%; height: 100%; }
+  .pp-map .maplibregl-ctrl-attrib { display: none; }
+  .pp-credit { position: absolute; font-size: 6pt; color: #555; text-align: right; }
 </style>
 </head>
 <body>
 <div class="bar noprint">
+  @if ($plot)
+    <span>Frame:</span>
+    <button type="button" data-pp-bg="map" class="off">Map</button>
+    <button type="button" data-pp-bg="plain">Plain</button>
+  @endif
   <span>Scale:</span>
   <select aria-label="Scale" onchange="var q = new URLSearchParams(location.search); q.set('scale', this.value); location.search = q.toString();">
     <option value="auto" @selected($scaleChosen === 0)>Auto{{ $scaleChosen === 0 && $scale > 0 ? ' (1:' . number_format($scale) . ')' : '' }}</option>
     @foreach ($scales as $sc)<option value="{{ $sc }}" @selected($scaleChosen === $sc)>1:{{ number_format($sc) }}</option>@endforeach
   </select>
-  <button type="button" onclick="window.print()">Print</button>
+  <button type="button" id="ppPrint" onclick="window.ppPrint ? window.ppPrint() : window.print()">Print</button>
   <span class="note">Print at 100% (Actual size), not "Fit to page", so the scale holds.</span>
 </div>
 @include('survey_module.survey_plans._print_graphics', ['printGraphics' => $printGraphics ?? null, 'pgSvg' => 'ppSvg',
@@ -191,6 +207,10 @@
     <text x="8.2" y="{{ $layout ? 35 : 45 }}" font-size="4" font-family="Arial">N</text>
   </svg>
 
+  @if ($plot)
+    <div class="pp-map" id="ppMapBox" aria-hidden="true" style="left:{{ $dx0 }}mm; top:{{ $dy0 }}mm; width:{{ $fw }}mm; height:{{ $fh }}mm; visibility:hidden;"><div id="ppMap"></div></div>
+    <div class="pp-credit" id="ppCredit" style="left:{{ $dx0 }}mm; top:{{ $dy0 + $fh + .5 }}mm; width:{{ $fw }}mm; visibility:hidden;"></div>
+  @endif
   {{-- The drawing --}}
   <svg id="ppSvg" class="abs" style="left:{{ $dx0 }}mm; top:{{ $dy0 }}mm; width:{{ $fw }}mm; height:{{ $fh }}mm; overflow:visible;" viewBox="0 0 {{ $fw }} {{ $fh }}" font-family="Arial, sans-serif">
     @if ($plot)
@@ -201,9 +221,11 @@
       @endif
       @foreach ($plot['sides'] as $s)
         @foreach (['extA', 'extB'] as $ek)
+          @continue(! isset($s[$ek]))
           <line x1="{{ round($s[$ek][0], 2) }}" y1="{{ round($s[$ek][1], 2) }}" x2="{{ round($s[$ek][2], 2) }}" y2="{{ round($s[$ek][3], 2) }}" stroke="#000" stroke-width=".25"/>
         @endforeach
       @endforeach
+      @include('survey_module.survey_plans._print_access_road', ['road' => $road, 'clipId' => 'ppRoadClip', 'fw' => $fw, 'fh' => $fh, 'fontSize' => 2.6])
       @foreach ($plot['sides'] as $s)
         <text data-pf="dist-{{ $loop->index }}" class="halo" x="{{ round($s['dist'][0], 2) }}" y="{{ round($s['dist'][1], 2) }}" font-size="2.8" text-anchor="middle" dominant-baseline="middle"
               fill="#d00" transform="rotate({{ round($s['rot'], 2) }} {{ round($s['dist'][0], 2) }} {{ round($s['dist'][1], 2) }})">{{ number_format($s['d'], 2) }}m</text>
@@ -218,8 +240,12 @@
         <text data-pf="area" class="halo" x="{{ $plot['gx'] }}" y="{{ $plot['gy'] + 3.5 }}" font-size="3" text-anchor="middle" text-decoration="underline">{{ $haText }}</text>
       @endif
       @foreach ($plot['pts'] as $i => $p)
-        @php $ddx = $p[0] - $plot['gx']; $ddy = $p[1] - $plot['gy']; @endphp
-        <text data-pf="beacon-{{ $i }}" class="halo" x="{{ $p[0] + ($ddx >= 0 ? 1.6 : -1.6) }}" y="{{ $p[1] + ($ddy >= 0 ? 4 : -1.8) }}" text-anchor="{{ $ddx >= 0 ? 'start' : 'end' }}" font-size="2.9">{{ $beacons[$i]['no'] ?? ($i + 1) }}</text>
+        @php
+          $ddx = $p[0] - $plot['gx']; $ddy = $p[1] - $plot['gy'];
+          // A beacon at the access road: its number inside the plot, off the road's lines.
+          $bl = $road['inside'][$i] ?? ['x' => $p[0] + ($ddx >= 0 ? 1.6 : -1.6), 'y' => $p[1] + ($ddy >= 0 ? 4 : -1.8), 'anchor' => $ddx >= 0 ? 'start' : 'end'];
+        @endphp
+        <text data-pf="beacon-{{ $i }}" class="halo" x="{{ $bl['x'] }}" y="{{ $bl['y'] }}" text-anchor="{{ $bl['anchor'] }}" font-size="2.9">{{ $beacons[$i]['no'] ?? ($i + 1) }}</text>
       @endforeach
     @else
       <text x="{{ $fw / 2 }}" y="{{ $fh / 2 }}" font-size="3.5" text-anchor="middle" fill="#666">No beacon co-ordinates on this plan yet: nothing to draw.</text>
@@ -301,5 +327,73 @@
     {{ $layout ? 'Plan prepared by ' . ($v('prepared_by') ?: PP::PREPARED_BY) : 'PLAN PREPARED BY ' . $up($v('prepared_by') ?: PP::PREPARED_BY) }}
   </div>
 </div>
+@if ($plot)
+<link rel="stylesheet" href="{{ asset('maps/vendor/maplibre-gl.css') }}">
+<script src="{{ asset('maps/vendor/maplibre-gl.js') }}"></script>
+<script src="{{ asset('maps/vendor/proj4.js') }}"></script>
+<script>
+(function () {
+  // Frame: Map or Plain (as on the Application Plan). The map is drawn the first time Map is chosen, centred on the
+  // plot at the plan's scale (1 mm on paper = scale / 1000 m); Print waits for its tiles, 20 s at most.
+  var sys = 'EPSG:' + @json($coordSystem ?? '26332'), scale = {{ (int) $scale }}, ce = {{ $ce }}, cn = {{ $cn }};
+  var box = document.getElementById('ppMap'), wrap = document.getElementById('ppMapBox'), credit = document.getElementById('ppCredit');
+  var btn = document.getElementById('ppPrint'), waiting = null, started = false;
+  window.ppPrint = function () {
+    if (!waiting) return window.print();
+    btn.textContent = 'Preparing…';
+    waiting.then(function () { btn.textContent = 'Print'; window.print(); });
+  };
+  var start = function () {
+    if (started) return; started = true;
+    var done; waiting = new Promise(function (res) { done = res; setTimeout(res, 20000); });
+    var MINNA = '+a=6378249.145 +rf=293.465 +towgs84=-92,-93,122,0,0,0,0 +units=m +no_defs';
+    if (!window.maplibregl || !window.proj4) { done(); return; }
+    proj4.defs('EPSG:26391', '+proj=tmerc +lat_0=4 +lon_0=4.5 +k=0.99975 +x_0=230738.26 +y_0=0 ' + MINNA);
+    proj4.defs('EPSG:26392', '+proj=tmerc +lat_0=4 +lon_0=8.5 +k=0.99975 +x_0=670553.98 +y_0=0 ' + MINNA);
+    proj4.defs('EPSG:26393', '+proj=tmerc +lat_0=4 +lon_0=12.5 +k=0.99975 +x_0=1110369.7 +y_0=0 ' + MINNA);
+    proj4.defs('EPSG:26332', '+proj=utm +zone=32 ' + MINNA);
+    proj4.defs('EPSG:32632', '+proj=utm +zone=32 +datum=WGS84 +units=m +no_defs');
+    if (!proj4.defs(sys)) { done(); return; }
+    var ll = proj4(sys, 'EPSG:4326', [ce, cn]);
+    var mpp = scale / 1000 * 25.4 / 96;
+    var zoom = Math.log2(2 * Math.PI * 6378137 * Math.cos(ll[1] * Math.PI / 180) / (512 * mpp));
+    var inside = function (b) { return b && ll[0] >= b[0] && ll[0] <= b[2] && ll[1] >= b[1] && ll[1] <= b[3]; };
+    var base = @json(url('/'));
+    var sets = [{ dir: '/tiles/kano-imagery', name: 'Kano imagery 0.5 m' }, { dir: '/tiles/kano-metro-ortho', name: 'Kano Metro orthophoto 7 cm' }];
+    Promise.all(sets.map(function (s) {
+      return fetch(base + s.dir + '/tiles.json').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+        .then(function (j) { s.info = j; return s; });
+    })).then(function () {
+      var style = { version: 8, sources: {
+        esri: { type: 'raster', tileSize: 256, maxzoom: 19, tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'] } },
+        layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#fff' } }, { id: 'esri', type: 'raster', source: 'esri' }] };
+      var used = ['Esri World Imagery'];
+      sets.forEach(function (s, i) {
+        if (!s.info || !inside(s.info.bounds)) return;
+        style.sources['k' + i] = { type: 'raster', tileSize: 256, bounds: s.info.bounds, minzoom: s.info.minzoom, maxzoom: s.info.maxzoom,
+          tiles: [base + s.dir + '/{z}/{x}/{y}.' + (s.info.format || 'webp')] };
+        style.layers.push({ id: 'k' + i, type: 'raster', source: 'k' + i });
+        used.unshift(s.name);
+      });
+      var map = new maplibregl.Map({ container: box, style: style, center: ll, zoom: zoom, interactive: false, attributionControl: false,
+        pixelRatio: Math.max(3, window.devicePixelRatio || 1), canvasContextAttributes: { preserveDrawingBuffer: true }, fadeDuration: 0 });
+      if (credit) credit.textContent = 'Map: ' + used.join(' / ');
+      map.once('idle', done);
+      map.on('error', function () { /* a missing tile leaves that square white; the drawing still prints */ });
+    });
+  };
+  document.querySelectorAll('[data-pp-bg]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var on = b.getAttribute('data-pp-bg') === 'map';
+      if (on) start();
+      wrap.style.visibility = on ? '' : 'hidden';
+      credit.style.visibility = on ? '' : 'hidden';
+      if (!on) waiting = null;
+      document.querySelectorAll('[data-pp-bg]').forEach(function (x) { x.classList.toggle('off', x !== b); });
+    });
+  });
+})();
+</script>
+@endif
 </body>
 </html>

@@ -76,7 +76,7 @@
     <div class="ks-rep-band b1"><i data-lucide="radio-tower" class="w-4 h-4"></i> Beacon Nos <small>{{ $beaconCoords->count() }} on the list</small></div>
     <div class="ks-card overflow-x-auto">
         <table class="ks-table">
-            <thead><tr><th>S/N</th><th>Beacon No.</th><th>Issued to you</th><th>Easting (X)</th><th>Northing (Y)</th></tr></thead>
+            <thead><tr><th>S/N</th><th>Beacon No.</th><th>Issued to you</th><th>Easting (X)</th><th>Northing (Y)</th><th>Height (Z)</th></tr></thead>
             <tbody>
                 @forelse ($beaconCoords as $c)
                     <tr>
@@ -85,9 +85,10 @@
                         <td><span class="ks-badge accepted">Yes · Used</span></td>
                         <td class="ks-num">{{ $D($c->easting) }}</td>
                         <td class="ks-num">{{ $D($c->northing) }}</td>
+                        <td class="ks-num">{{ $D($c->elevation) }}</td>
                     </tr>
                 @empty
-                    <tr><td colspan="5" class="ks-help" style="text-align:center;padding:18px;">No beacon on the List of Coordinates yet.</td></tr>
+                    <tr><td colspan="6" class="ks-help" style="text-align:center;padding:18px;">No beacon on the List of Coordinates yet.</td></tr>
                 @endforelse
             </tbody>
         </table>

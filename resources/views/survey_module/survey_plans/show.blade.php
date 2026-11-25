@@ -126,7 +126,7 @@
      1 Upload and 3 Final Survey Plan the surveyor who drew it, 2 Check the checking unit, 4 Sign the SG/DSG only.
      A stage that is not open to the person viewing is shown greyed, with who has it. --}}
 <div style="display:grid;gap:12px;">
-  @include('survey_module.survey_plans._plan_summary', ['originalUrl' => $original, 'planFileUrl' => route('survey-module.survey-plans.file', $plan), 'plotUrl' => $plotUrl, 'spTabs' => true, 'traverse' => $traverse])
+  @include('survey_module.survey_plans._plan_summary', ['originalUrl' => $original, 'planFileUrl' => route('survey-module.survey-plans.file', $plan), 'plotUrl' => $plotUrl, 'spTabs' => true, 'traverse' => $traverse, 'spCanReset' => $canReset ?? false])
 
   {{-- ============ Stage 1 · Upload: done on upload, preview only ============ --}}
   <div class="sp-box done">
@@ -136,16 +136,13 @@
       @if ($plan->file_path)<a class="btn btn-secondary btn-sm" href="{{ route('survey-module.survey-plans.file', $plan) }}" target="_blank" rel="noopener"><i class="fas fa-eye"></i> Preview plan</a>@endif
       @if ($isDigital)<a class="btn btn-secondary btn-sm" href="{{ $plotUrl }}" target="_blank" rel="noopener"><i class="fas fa-map-location-dot"></i> Preview on the map</a>@endif
     </div>
-    {{-- The marked plan under Stage 1 too (CR 201102026 item 1e). --}}
-    @if ($corrections->isNotEmpty())
-      <div style="display:grid;gap:6px;margin-top:10px;">@include('survey_module.survey_plans._marked_images', ['miFiles' => $corrections, 'miTitle' => 'Marked plan · corrections from ' . $plan->unit])</div>
-    @endif
+    {{-- No marked plan on Stage 1 (user, 2026-11-22): it is under Stage 3, Step 1. --}}
   </div>
 
   {{-- ============ Stage 2 · Check: the checking unit, back to the surveyor ============ --}}
-  @if ($stage === Plan::STAGE_UPLOADED && $canCheck)
+  @if ($plan->isStageOpen(2) && $canCheck)
     <div class="sp-section" x-data="{ result: @js(old('check_result', '')) }">
-      <h3><span class="ic"><i class="fas fa-ruler-combined"></i></span> Stage 2 · Check <small>{{ $plan->unit }}</small>@if (\App\Services\Survey\SurveyPlanStages::isAdminOverride(auth()->user(), $plan))<span title="You uploaded this plan. Super Admins may still act on it." style="margin-left:8px;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:11px;font-weight:700;vertical-align:middle;"><i class="fas fa-user-shield"></i> Admin override · own upload</span>@endif</h3>
+      <h3><span class="ic"><i class="fas fa-ruler-combined"></i></span> Stage 2 · Checking and Passing <small>{{ $plan->unit }}</small>@if (\App\Services\Survey\SurveyPlanStages::isAdminOverride(auth()->user(), $plan))<span title="You uploaded this plan. Super Admins may still act on it." style="margin-left:8px;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:11px;font-weight:700;vertical-align:middle;"><i class="fas fa-user-shield"></i> Admin override · own upload</span>@endif</h3>
       <form method="POST" action="{{ route('survey-module.survey-plans.corrections', $plan) }}" enctype="multipart/form-data" id="spCorrForm">
         @csrf
         @if ($spFrom)<input type="hidden" name="from" value="{{ $spFrom }}">@endif
@@ -260,15 +257,15 @@
         </div>
       </form>
     </div>
-  @elseif ($stage === Plan::STAGE_UPLOADED)
+  @elseif ($plan->isStageOpen(2))
     <div class="sp-box off">
-      <div class="h"><span class="n">2</span> Stage 2 · Check <span class="sub">{{ $plan->unit }}</span></div>
+      <div class="h"><span class="n">2</span> Stage 2 · Checking and Passing <span class="sub">{{ $plan->unit }}</span></div>
       <p>With {{ $plan->unit }} for checking.@if (\App\Services\Survey\SurveyPlanStages::isOwnPlan(auth()->user(), $plan)) You uploaded this plan, so its check is done by the checking unit.@endif</p>
     </div>
   @endif
 
   {{-- ============ Stage 3 · Final Survey Plan: the surveyor who drew it ============ --}}
-  @if ($stage === Plan::STAGE_CORRECTION && $canFinal)
+  @if ($plan->isStageOpen(3) && $canFinal)
     @php $hasCorrections = $plan->check_result === 'corrections' || ($plan->check_result === null && $corrections->isNotEmpty()); @endphp
     <div class="sp-section" x-data="{ produced: @js(old('produced', '')) }">
       <h3><span class="ic"><i class="fas fa-file-signature"></i></span> Stage 3 · Final Survey Plan <small>{{ $plan->uploaded_by_name }}</small></h3>
@@ -302,7 +299,7 @@
         </div>
       </form>
     </div>
-  @elseif ($stage === Plan::STAGE_CORRECTION)
+  @elseif ($plan->isStageOpen(3))
     <div class="sp-box off">
       <div class="h"><span class="n">3</span> Stage 3 · Final Survey Plan <span class="sub">{{ $plan->uploaded_by_name }}</span></div>
       <p>With {{ $plan->uploaded_by_name }}{{ $plan->source === 'portal' ? ' on the KN-MLPP-SG portal' : '' }} to {{ $plan->check_result === 'corrections' ? 'correct it, produce' : 'produce' }} the final survey plan and upload it.</p>
@@ -312,9 +309,9 @@
   @endif
 
   {{-- ============ Stage 4 · Sign: SG/DSG only ============ --}}
-  @if ($stage === Plan::STAGE_FINAL && $canSign)
+  @if ($plan->isStageOpen(4) && $canSign)
     <div class="sp-section" x-data="{ method: '{{ old('signing_method', 'manual') }}', got: false, printed: false, signed: false }">
-      <h3><span class="ic"><i class="fas fa-signature"></i></span> Stage 4 · Sign <small>SG/DSG only</small>@if (\App\Services\Survey\SurveyPlanStages::isAdminOverride(auth()->user(), $plan))<span title="You uploaded this plan. Super Admins may still act on it." style="margin-left:8px;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:11px;font-weight:700;vertical-align:middle;"><i class="fas fa-user-shield"></i> Admin override · own upload</span>@endif</h3>
+      <h3><span class="ic"><i class="fas fa-signature"></i></span> Stage 4 · Sign and Upload <small>SG/DSG only</small>@if (\App\Services\Survey\SurveyPlanStages::isAdminOverride(auth()->user(), $plan))<span title="You uploaded this plan. Super Admins may still act on it." style="margin-left:8px;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:11px;font-weight:700;vertical-align:middle;"><i class="fas fa-user-shield"></i> Admin override · own upload</span>@endif</h3>
       <form method="POST" action="{{ route('survey-module.survey-plans.sign', $plan) }}" enctype="multipart/form-data" style="display:grid;gap:12px;">
         @csrf
         @if ($spFrom)<input type="hidden" name="from" value="{{ $spFrom }}">@endif
@@ -353,9 +350,9 @@
         </div>
       </form>
     </div>
-  @elseif ($stage === Plan::STAGE_FINAL)
+  @elseif ($plan->isStageOpen(4))
     <div class="sp-box off">
-      <div class="h"><span class="n">4</span> Stage 4 · Sign <span class="sub">SG/DSG only</span></div>
+      <div class="h"><span class="n">4</span> Stage 4 · Sign and Upload <span class="sub">SG/DSG only</span></div>
       <p>With the SG/DSG to check, print, sign and upload.</p>
     </div>
   @endif
@@ -371,7 +368,7 @@
 @endsection
 
 @push('scripts')
-@if ($canCheck && $stage === Plan::STAGE_UPLOADED && $drawable)
+@if ($canCheck && $plan->isStageOpen(2) && $drawable)
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script>
 /*

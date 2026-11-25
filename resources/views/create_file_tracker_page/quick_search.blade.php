@@ -60,7 +60,7 @@
             </div>
             {{-- Hidden for now: Send File Search Request --}}
             <button type="button" class="js-fr-open ml-auto hidden items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-semibold text-white border border-white/30 transition-all"
-                title="Send a File Search Request to SCB Monitors">
+                title="Send a File Search Request to Registry Monitors">
                 <i data-lucide="send" class="h-3.5 w-3.5"></i>
                 Send File Search Request
             </button>
@@ -297,8 +297,8 @@
         const URL_CTX     = @json(request('url'));
         const CSRF        = "{{ csrf_token() }}";
         const IS_SUPER_ADMIN = @json(auth()->user()->isSuperAdmin());
-        // SCB Monitors receive File Search Requests — they don't raise them, so the
-        // "Send (Blind) Request to SCB Monitor" buttons are hidden for them. Everyone
+        // Registry Monitors receive File Search Requests — they don't raise them, so the
+        // "Send (Blind) Request to Registry Monitor" buttons are hidden for them. Everyone
         // else (incl. OFS ranked officers) sees them. OFS overrides the SCB hide —
         // an OFS user (even one who is also SCB) sees all.
         const IS_SCB_MONITOR = @json(auth()->user()->isFileSearchMonitor());
@@ -406,19 +406,21 @@
         // DCIV rule client-side.
         const isDcivFile = d => /DCIV Director/.test(d.next_action || '');
         // Which monitor a request for this file reaches (server: d.search_desk): an
-        // archive-range file goes to the Archive Monitor, the rest to the SCB Monitor.
+        // archive-range file goes to the Archive Monitor, the rest to the Registry Monitor.
         // Each has its own colour — Archive purple, SCB teal — as on the mobile app.
-        const frDesk = d => (d && d.search_desk === 'ARCHIVE') ? 'ARCHIVE' : 'SCB';
-        const monitorName = d => frDesk(d) === 'ARCHIVE' ? 'Archive Monitor' : 'SCB Monitor';
+        // KANGIS files (and land files kept in one) go to the KANGIS Registry Monitor (user, 2026-11-23), orange.
+        const frDesk = d => (d && (d.search_desk === 'ARCHIVE' || d.search_desk === 'KANGIS')) ? d.search_desk : 'SCB';
+        const monitorName = d => ({ ARCHIVE: 'Archive Monitor', KANGIS: 'KANGIS Registry Monitor' })[frDesk(d)] || 'Registry Monitor';
         const FR_DESK_THEME = {
+            KANGIS:  { btn: 'background:linear-gradient(135deg,#ea580c,#c2410c);', box: 'background:#fff7ed;border-color:#fed7aa;', head: 'color:#c2410c;', text: 'color:#7c2d12;' },
             ARCHIVE: { btn: 'background:linear-gradient(135deg,#9333ea,#7e22ce);', box: 'background:#faf5ff;border-color:#e9d5ff;', head: 'color:#7e22ce;', text: 'color:#581c87;' },
             SCB:     { btn: 'background:linear-gradient(135deg,#0d9488,#0f766e);', box: 'background:#f0fdfa;border-color:#99f6e4;', head: 'color:#0f766e;', text: 'color:#134e4a;' },
         };
         const frDeskTheme = d => FR_DESK_THEME[frDesk(d)];
         // The Next Action names a monitor (or the KANGIS / ST Registry wording, which still reaches one).
-        const isMonitorAction = d => !d.is_missing_file && /(SCB|Archive) Monitor|Send Request to (KANGIS|ST) Registry/.test(d.next_action || '');
+        const isMonitorAction = d => !d.is_missing_file && /(Registry|SCB|Archive) Monitor|Send Request to (KANGIS|ST) Registry/.test(d.next_action || '');   // also "KANGIS Registry Monitor"
         // The front desk can override that routing with the checkbox on the result card
-        // and send a normal File Search Request to the SCB Monitor pool instead — e.g. the
+        // and send a normal File Search Request to the Registry Monitor pool instead — e.g. the
         // DCIV Director is away, or the investigation is closed but the flag has not been
         // cleared yet. The override lives on the result object so actionButtons() and the
         // requester form both read the same switch. Nothing is overridden server-side:
@@ -512,7 +514,7 @@
                 d.registry = 'ST Registry';
             }
             if (d.status !== 'IN_TRANSIT' && typeof d.next_action === 'string') {
-                d.next_action = /^Send File Search Request to (SCB|Archive) Monitor$/.test(d.next_action)
+                d.next_action = /^Send File Search Request to (Registry|SCB|Archive) Monitor$/.test(d.next_action)
                     ? 'Send Request to ST Registry'
                     : d.next_action.replace(/Original Registry/g, 'ST Registry');
             }
@@ -596,7 +598,7 @@
             const fno = encodeURIComponent(d.file_number);
             if (d.status === 'IN_TRANSIT' && d.file_tracker_id) {
                 // Re-direct the request straight to the office currently holding the file
-                // (its last receiving officer) instead of routing it to the SCB Monitor.
+                // (its last receiving officer) instead of routing it to the Registry Monitor.
                 const showRedirect = d.can_redirect && CAN_SEND_FR;
                 if (showRedirect) {
                     const office = d.receiving_officer_name || d.current_location || 'Current Office';
@@ -1170,13 +1172,13 @@
             qsDigitalRequested = false;
             applyStRegistry(d);
             applyKangisContainer(d);
-            // A land file is usually kept inside its KANGIS file, so the request is
-            // worded as going to the KANGIS Registry (Next Action + Send button). Same
-            // when the KANGIS file itself is searched and it holds land files.
-            if (((Array.isArray(d.kangis_files) && d.kangis_files.length)
+            // A KANGIS file, or a land file kept inside one, goes to the KANGIS Registry
+            // Monitor (user, 2026-11-23; server: search_desk 'KANGIS'). Before, it was only
+            // worded "Send Request to KANGIS Registry" and still reached the Registry Monitor.
+            if ((d.search_desk === 'KANGIS' || (Array.isArray(d.kangis_files) && d.kangis_files.length)
                     || (Array.isArray(d.land_files) && d.land_files.length))
-                && /^Send File Search Request to (SCB|Archive) Monitor$/.test(d.next_action)) {
-                d.next_action = 'Send Request to KANGIS Registry';
+                && /^Send File Search Request to (Registry|SCB|Archive|KANGIS Registry) Monitor$/.test(d.next_action)) {
+                d.next_action = 'Send Request to KANGIS Registry Monitor';
             }
             // The KANGIS file holding this land file is out with an officer: the
             // request goes to that officer, not to the registry.
@@ -1734,7 +1736,7 @@
                             <input type="checkbox" data-dciv-override ${d.dciv_override ? 'checked' : ''}
                                 class="mt-0.5 h-4 w-4 shrink-0 rounded border-amber-300 text-amber-600 focus:ring-amber-500">
                             <span class="text-xs text-amber-900"><span class="font-bold">Override DCIV routing</span> —
-                                send this to the SCB Monitor as a normal File Search Request instead of re-directing it to the DCIV Director.</span>
+                                send this to the Registry Monitor as a normal File Search Request instead of re-directing it to the DCIV Director.</span>
                         </label>
                     </div>` : ''}
                     <div class="px-6 py-4 flex flex-wrap gap-2">${actionButtons(d)}</div>
@@ -2222,7 +2224,7 @@
                         <div class="font-semibold">This file has already been requested.</div>
                         <div class="text-xs mt-0.5">Requested by <span class="font-semibold">${esc(ex.requester_name || '—')}</span>${ex.requester_office ? ' · ' + esc(ex.requester_office) : ''}${ex.requester_department ? ' (' + esc(ex.requester_department) + ')' : ''}
                             ${ex.request_no ? '· ' + esc(ex.request_no) : ''} · ${esc(ex.status || '')}${ex.requested_at ? ' · ' + esc(ex.requested_at) : ''}.
-                            It has already been sent to ${ex.search_desk === 'ARCHIVE' ? 'the Archive Monitor' : 'SCB'}. You can update the requester details on the existing request instead of sending a duplicate.</div>
+                            It has already been sent to ${({ARCHIVE: 'the Archive Monitor', KANGIS: 'the KANGIS Registry Monitor'})[ex.search_desk] || 'the Registry Monitor'}. You can update the requester details on the existing request instead of sending a duplicate.</div>
                     </div>
                 </div>
                 <div class="mt-3 flex items-center gap-2">
@@ -2345,7 +2347,7 @@
                         ? `<span class="inline-flex items-center gap-2 rounded-lg bg-green-100 px-4 py-2 text-sm font-semibold text-green-800">
                         <i data-lucide="check" class="h-4 w-4"></i> Request ${reqNo} saved — file is on the Not With KLAES (NWK) list. Refer to ${(d._kangisApplied || d._stApplied) ? esc(d.redirect_registry || d.registry) : 'Original Registry'}.</span>`
                         : `<span class="inline-flex items-center gap-2 rounded-lg bg-green-100 px-4 py-2 text-sm font-semibold text-green-800">
-                        <i data-lucide="check" class="h-4 w-4"></i> File Request ${reqNo} sent to ${json.data?.search_desk === 'ARCHIVE' ? 'the Archive Monitor' : 'SCB Monitors'}</span>`;
+                        <i data-lucide="check" class="h-4 w-4"></i> File Request ${reqNo} sent to ${({ARCHIVE: 'the Archive Monitor', KANGIS: 'the KANGIS Registry Monitor'}[json.data?.search_desk] || 'Registry Monitors')}</span>`;
                     loadLog();
                 } else if (json.duplicate) {
                     showFrDuplicate(d, frBtn, json.existing || {});
@@ -2424,6 +2426,7 @@
         const qsIsImg = f => REG_IMG_EXT.includes((f.ext || '').toLowerCase());
         // False until "View Digital Copies" is clicked on the current result.
         let qsDigitalRequested = false;
+        let qsDigSource = { label: 'File Digital Library', folder: '', note: '' };
 
         // Show the button only. Clicking it loads the selected registry's digital copy
         // and the File Digital Library, which used to load with the result.
@@ -2468,6 +2471,8 @@
                 // file's pages on the next file's result.
                 if (!box.isConnected) return;
                 qsDigFiles = files;
+                // Where the pages came from: EDMS, or a scan folder found as the Indexed Files table finds it (2026-11-25).
+                qsDigSource = { label: (json && json.source) || 'File Digital Library', folder: (json && json.folder) || '', note: (json && json.note) || '' };
                 renderFsDigital();
             } catch (e) {
                 if (!box.isConnected) return;
@@ -2513,8 +2518,8 @@
                 <button type="button" data-dig-open class="group w-full flex items-center gap-3 rounded-xl border border-indigo-100 bg-indigo-50/40 px-3 py-2.5 text-left hover:bg-indigo-50 transition">
                     <span class="h-14 w-14 shrink-0 rounded-lg overflow-hidden border border-indigo-200 bg-white flex items-center justify-center">${coverInner}</span>
                     <span class="min-w-0 flex-1">
-                        <span class="flex items-center gap-1.5 text-[12px] font-bold text-indigo-700"><i data-lucide="images" class="h-3.5 w-3.5"></i> File Digital Library</span>
-                        <span class="block text-[11px] text-gray-500 mt-0.5">${n} page${n > 1 ? 's' : ''} in the digital library</span>
+                        <span class="flex items-center gap-1.5 text-[12px] font-bold text-indigo-700"><i data-lucide="images" class="h-3.5 w-3.5"></i> ${esc(qsDigSource.label)}</span>
+                        <span class="block text-[11px] text-gray-500 mt-0.5">${n} page${n > 1 ? 's' : ''} ${qsDigSource.label === 'File Digital Library' ? 'in the digital library' : (qsDigSource.folder ? 'in ' + esc(qsDigSource.folder) : 'scanned')}${qsDigSource.note ? ' · ' + esc(qsDigSource.note) : ''}</span>
                         <span class="block text-[11px] font-semibold text-indigo-600 mt-0.5"><i data-lucide="expand" class="inline h-3 w-3 mr-1 align-text-bottom"></i>Click to open gallery</span>
                     </span>
                     <i data-lucide="chevron-right" class="h-4 w-4 text-indigo-400 group-hover:translate-x-0.5 transition"></i>
@@ -2720,7 +2725,7 @@
         });
 
         // Re-direct an in-transit file's request straight to the office currently holding
-        // it (its last receiving officer) instead of routing it to the SCB Monitor.
+        // it (its last receiving officer) instead of routing it to the Registry Monitor.
         // Mirrors the Digital File Request "Send Request to {office}" redirect.
         const REDIRECT_URL = "{{ route('digital-request.store') }}";
         // `holder` ({officer, location, remarks}) overrides the file's own holder — used

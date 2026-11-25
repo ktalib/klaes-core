@@ -392,7 +392,7 @@ class ControlPointRegisterController extends Controller
     {
         $clean = fn ($v) => ($v = preg_replace('/\s+/', ' ', trim((string) $v))) === '' ? null : $v;
         foreach (['register_no', 'plan_no', 'surveyor_name', 'surveyor_registration', 'surveyor_name_other', 'teller_no',
-                  'coord_x', 'coord_y'] as $f) {
+                  'coord_x', 'coord_y', 'coord_z'] as $f) {
             $r->merge([$f => $clean($r->input($f))]);
         }
         // X = Easting, Y = Northing; a reversed pair is put right on save (CR 11112026-2 item 10).
@@ -415,6 +415,8 @@ class ControlPointRegisterController extends Controller
             'file_numbers.*'        => 'nullable|string|max:100',
             'coord_x'               => 'nullable|numeric|between:-99999999999999,99999999999999',
             'coord_y'               => 'nullable|numeric|between:-99999999999999,99999999999999',
+            // Z (height) is optional (user, 2026-11-22).
+            'coord_z'               => 'nullable|numeric|between:-99999,99999',
             'surveyor_choice'       => 'nullable|string|max:30',
             'surveyor_name_other'   => 'nullable|string|max:255',
             'surveyor_registration' => 'nullable|string|max:50',
@@ -428,6 +430,8 @@ class ControlPointRegisterController extends Controller
             'beacon_from.required'           => 'Enter the first control point number of the range.',
             'coord_x.numeric'                => 'X must be a number.',
             'coord_y.numeric'                => 'Y must be a number.',
+            'coord_z.numeric'                => 'Z (height) must be a number.',
+            'coord_z.between'                => 'Z (height) looks wrong: it is the height in metres.',
             'date_received.after_or_equal'   => 'Date received cannot be before the issue date.',
             'prop_district.required'          => 'The district is required.',
             'prop_district_other.required'    => 'Please specify the district.',
@@ -547,11 +551,11 @@ class ControlPointRegisterController extends Controller
             'type' => $x?->layout_type_label, 'file_number' => $x ? implode(', ', $x->fileNumberList()) : null, 'register_no' => $x?->register_no, 'plan_no' => $x?->plan_no,
             'surveyor' => $x?->surveyor_name, 'registration' => $x?->surveyor_registration, 'plot_no' => $x?->prop_plot,
             'district' => $x?->resolvedDistrict('prop_'), 'lga' => $x ? mb_strtoupper((string) \App\Support\AddressBuilder::resolve($x->prop_lga)) : null,
-            'location' => $x?->resolvedStreet('prop_'), 'x' => $x?->coord_x, 'y' => $x?->coord_y, 'teller' => $x?->teller_no,
+            'location' => $x?->resolvedStreet('prop_'), 'x' => $x?->coord_x, 'y' => $x?->coord_y, 'z' => $x?->coord_z, 'teller' => $x?->teller_no,
         ];
         $columns = [
             'type' => 'Type', 'file_number' => 'File No.', 'register_no' => 'Register No.', 'plan_no' => 'Plan No.', 'surveyor' => "Surveyor's Name",
-            'registration' => 'Registration', 'plot_no' => 'Plot No.', 'district' => 'District', 'lga' => 'LGA', 'location' => 'Location', 'x' => 'X', 'y' => 'Y', 'teller' => 'Teller No.',
+            'registration' => 'Registration', 'plot_no' => 'Plot No.', 'district' => 'District', 'lga' => 'LGA', 'location' => 'Location', 'x' => 'X', 'y' => 'Y', 'z' => 'Z', 'teller' => 'Teller No.',
         ];
 
         if ($r->query('view') === 'numbers') {

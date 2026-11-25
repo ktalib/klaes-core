@@ -32,8 +32,10 @@
     <div class="form-grid cols-3">
         <div class="sv-group"><i class="fas fa-file-alt"></i><span>Plan</span></div>
         <div class="form-group">
-            <label>Kind of plan <span class="text-red-500">*</span></label>
+            <label>Plan Type <span class="text-red-500">*</span></label>
             <select name="kind" id="ppKind" required data-no-search>
+                {{-- Application Plan here too (Kunle, 2026-11-22): picking it opens the Application Plan card on the same plan. --}}
+                @if (AP::installed())<option value="application">Application Plan</option>@endif
                 @foreach (PP::KINDS as $k)<option value="{{ $k }}">{{ PP::KIND_LABELS[$k] ?? $k }}</option>@endforeach
             </select>
         </div>
@@ -73,6 +75,8 @@
         </div>
         <div class="form-group" data-pp-kind="layout"><label>Total No. of Plots</label><input type="number" name="total_plots" min="1" step="1"></div>
         <div class="form-group" style="grid-column: span 2;"><label>Note</label><input type="text" name="note" maxlength="300" placeholder="e.g. D3496A-D3497A is 8.50m @162° 49'"></div>
+
+        @include('survey_module.survey_plans._plan_road_sides')
 
         <div class="sv-group"><i class="fas fa-user-tie"></i><span>Surveyor</span></div>
         {!! $ppPerson('surveyor', 'Surveyor') !!}
@@ -130,7 +134,23 @@
         });
         others();
     };
-    kind.addEventListener('change', kinds);
+    // Application Plan closes this card and opens that one; the other two kinds stay here and rename the card.
+    var kindSwitch = function () {
+        if (kind.value === 'application') {
+            if (!current || !window.spOpenApplicationPlan || !form.classList.contains('open')) return;
+            kind.value = @json(PP::KIND_SINGLE);
+            form.classList.remove('open');
+            if (window.spRoadKeep) window.spRoadKeep(form, current);
+            current.removeAttribute('data-pp-kind-set');
+            window.spOpenApplicationPlan(current);
+            return;
+        }
+        var head = form.closest('.sv-modal') && form.closest('.sv-modal').querySelector('.sv-modal-head h4');
+        if (head && kind.options[kind.selectedIndex]) head.textContent = kind.options[kind.selectedIndex].text;
+        kinds();
+    };
+    kind.addEventListener('change', kindSwitch);
+    if (window.jQuery) jQuery(form).on('change', '#ppKind', kindSwitch);
     form.querySelectorAll('[data-pp-other]').forEach(function (sel) { sel.addEventListener('change', others); });
     if (window.jQuery) jQuery(form).on('change', '[data-pp-other]', others);
 
@@ -155,7 +175,7 @@
                 el.value = hit ? hit.value : (val === '' ? '' : OTHER);
                 form.querySelector('[name="' + el.name + '_other"]').value = hit || val === '' ? '' : val;
             } else if (el.tagName === 'SELECT') {
-                el.value = Array.prototype.some.call(el.options, function (o) { return o.value === val; }) ? val : (el.name === 'kind' ? el.options[0].value : '');
+                el.value = Array.prototype.some.call(el.options, function (o) { return o.value === val && o.value !== 'application'; }) ? val : (el.name === 'kind' ? @json(PP::KIND_SINGLE) : '');
             } else {
                 el.value = val;
             }
@@ -170,6 +190,7 @@
         // Granted to / Plot No. follow the plan's file: filled from the records when blank, a saved value stays.
         var no = (d.file_number || '').trim();
         if (window.svFilePicker && no !== '' && ((d.granted_to || '').trim() === '' || (d.plot_no || '').trim() === '')) window.svFilePicker.apply('pp', no, true);
+        if (window.spRoadFill) window.spRoadFill(form, btn);
         window.svModal ? window.svModal.open('ppForm') : form.classList.add('open');
     };
     // The print opens in a new tab; keep what was typed on the row, so reopening shows it, and close the pop-up.
@@ -182,6 +203,7 @@
             if (el.hasAttribute('data-pp-other') && el.value === OTHER) d[el.name] = form.querySelector('[name="' + el.name + '_other"]').value.trim();
         });
         current.setAttribute('data-pp', JSON.stringify(d));
+        if (window.spRoadKeep) window.spRoadKeep(form, current);
         setTimeout(function () { form.classList.remove('open'); }, 50);
     });
 })();

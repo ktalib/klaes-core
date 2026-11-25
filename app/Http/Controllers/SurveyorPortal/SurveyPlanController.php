@@ -88,10 +88,40 @@ class SurveyPlanController extends Controller
     {
         abort_unless(Plan::installed(), 404);
         $method = $r->input('plan_method') === Plan::METHOD_DIGITAL ? Plan::METHOD_DIGITAL : Plan::METHOD_MANUAL;
-        $plan = $this->plans->store($this->plans->validated($r, false, $method), $r->file('plan_file'), null, $this->me());
+        $fields = $this->plans->validated($r, false, $method);
+        // Digital Plotting into a plotting layer of the surveyor's company (user, 2026-11-23: plotting layers on the
+        // portal, seen by the company and KLAES staff), as on KLAES: checked first, filled and linked to the plan.
+        $me = $this->me();
+        $plotting = null;
+        if ($method === Plan::METHOD_DIGITAL && ctype_digit((string) $r->input('plotting_layer')) && \App\Models\Survey\SurveyFeatureLayer::plottingInstalled() && \App\Models\Survey\SurveyFeatureLayer::portalInstalled()) {
+            $layer = \App\Models\Survey\SurveyFeatureLayer::findOrFail((int) $r->input('plotting_layer'));
+            $ours = $layer->portal_account_id && ($me->company_id ? (int) $layer->portal_company_id === (int) $me->company_id
+                : (int) $layer->portal_account_id === (int) $me->id && ! $layer->portal_company_id);
+            abort_unless($ours, 404);
+            $plotting = app(\App\Services\Survey\PlottingLayers::class)->validated($layer, $r->input('plotting_layer_data'));
+        }
+        $plan = $this->plans->store($fields, $r->file('plan_file'), null, $me);
+        // The map's Layout View goes in with the plan (user, 2026-11-25: saved per plan).
+        if ($method === Plan::METHOD_DIGITAL) {
+            app(\App\Services\Survey\PlanLayouts::class)->saveWithNewPlan($plan, $r->input('map_layout'), null, 'portal');
+        }
+        $also = '';
+        if ($plotting) {
+            try {
+                $company = $me->company_id ? trim((string) \Illuminate\Support\Facades\DB::connection('sqlsrv')->table('survey_companies')->where('id', $me->company_id)->value('name')) : '';
+                $by = mb_substr(trim($me->holder_name ?: $me->name) . ($company !== '' ? " ($company)" : '') . ' · KN-MLPP-SG', 0, 255);
+                $res = \Illuminate\Database\Eloquent\Model::withoutEvents(fn () => app(\App\Services\Survey\PlottingLayers::class)
+                    ->save($plotting, $plan->id, null, ['portal_account_id' => $me->id, 'created_by' => null, 'updated_by' => null], $by));
+                $also = " The plotting is in {$plotting['parent']->name}: {$res['points']} new beacon(s), {$res['lines']} new line(s)"
+                    . ($res['polygon'] === 'added' ? ', the plot' : ($res['polygon'] === 'kept' ? ', the plot (already there)' : '')) . '.';
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('Portal Digital Plotting: the plotting layer was not filled', ['plan' => $plan->id, 'layer' => $plotting['parent']->id, 'error' => $e->getMessage()]);
+                $also = " The plotting could not be saved into {$plotting['parent']->name}: " . ($e instanceof \Illuminate\Validation\ValidationException ? collect($e->errors())->flatten()->first() : 'please try again from the map.');
+            }
+        }
 
         return redirect()->route('surveyor-portal.survey-plans.index', ['method' => $method])
-            ->with('status', "{$plan->upload_ref} " . ($plan->isDigital() ? 'plotted' : 'uploaded') . " and sent to {$plan->unit}.");
+            ->with('status', "{$plan->upload_ref} " . ($plan->isDigital() ? 'plotted' : 'uploaded') . " and sent to {$plan->unit}." . $also);
     }
 
     /** The surveyor's own plan: its stage, reference beacons, corrections and signed copy (CR 11112026-2). */

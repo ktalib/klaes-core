@@ -1564,9 +1564,19 @@ class IndexedFileTableController extends Controller
                 $best = $label;
             }
         }
+        if (isset($best['shelf'])) {
+            return $best['shelf'];
+        }
 
-        return $best['shelf'] ?? null;
+        // Last fallback (user, 2026-11-24: some shelf records were deleted, so the shelf map
+        // imported from the CSV workbooks stands in): the rack/shelf that the file number's
+        // series and serial fall in, as File Archive already shows. Shown, never saved.
+        $this->shelfLocator ??= app(\App\Services\ShelfRackLocator::class);
+
+        return $this->shelfLocator->resolve($item->file_number ?? null, $item->registry ?? null);
     }
+
+    private ?\App\Services\ShelfRackLocator $shelfLocator = null;
 
     private function resolveCreatorName($rawCreatedBy, Collection $creators): string
     {
@@ -2405,6 +2415,7 @@ class IndexedFileTableController extends Controller
                 'deleted_transaction_total' => $preview['deleted_transaction_total'],
                 'scan_total'        => $preview['scan_total'],
                 'bill_total'        => $preview['bill_total'],
+                'block'             => $preview['block'] ?? null,
             ],
         ]);
     }
@@ -2430,13 +2441,25 @@ class IndexedFileTableController extends Controller
 
         $reason = trim((string) $request->input('reason', ''));
         $duplicateOf = trim((string) $request->input('duplicate_of', ''));
+        // Block files ticked in the dialog (user, 2026-11-24); absent for a file not in a block.
+        $blockMembers = array_values(array_filter(
+            array_map(fn ($k) => is_scalar($k) ? trim((string) $k) : '', (array) $request->input('block_members', [])),
+            fn ($k) => $k !== ''
+        ));
 
         try {
-            $result = $service->move(
-                $fileId,
-                $reason !== '' ? $reason : null,
-                $duplicateOf !== '' ? $duplicateOf : null
-            );
+            $result = $request->has('block_members')
+                ? $service->moveBlockSelection(
+                    $fileId,
+                    $blockMembers,
+                    $reason !== '' ? $reason : null,
+                    $duplicateOf !== '' ? $duplicateOf : null
+                )
+                : $service->move(
+                    $fileId,
+                    $reason !== '' ? $reason : null,
+                    $duplicateOf !== '' ? $duplicateOf : null
+                );
         } catch (\Throwable $e) {
             Log::error('Failed to move indexed file to indexing duplicates', [
                 'file_indexing_id' => $fileId,
@@ -2478,6 +2501,39 @@ class IndexedFileTableController extends Controller
                     ),
                     'dependencies' => $result['dependencies'],
                 ], 409);
+
+            case 'invalid_selection':
+                return response()->json([
+                    'success' => false,
+                    'message' => $result['message'],
+                ], 422);
+
+            case 'selection':
+                Cache::forget('indexed_files_old_kangis_lookup');
+                $movedCount = count($result['moved']);
+                $message = sprintf(
+                    '%d of the block\'s files moved to indexing duplicates; %d stay in the block.',
+                    $movedCount,
+                    $result['kept']
+                );
+                if ($result['failed']) {
+                    $message .= sprintf(
+                        ' %s could not be moved (%s), so the files after it were not moved either.',
+                        $result['failed']['file_number'],
+                        $result['failed']['message'] ?: $result['failed']['status']
+                    );
+                }
+
+                return response()->json([
+                    'success' => $movedCount > 0,
+                    'message' => $message,
+                    'block' => [
+                        'type' => $result['type'],
+                        'moved' => $result['moved'],
+                        'failed' => $result['failed'],
+                        'kept' => $result['kept'],
+                    ],
+                ], $movedCount > 0 ? 200 : 409);
         }
 
         $counts = $result['counts'];

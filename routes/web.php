@@ -1750,6 +1750,9 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'blind-scanning'], fu
     Route::post('/delete-file', [App\Http\Controllers\BlindScanningController::class, 'apiDeleteFile'])->name('blind-scanning.delete-file');
     // A whole uploaded folder, admin only (user, 2026-10-30): moved to edms-deleted, records removed.
     Route::post('/delete-folder', [App\Http\Controllers\BlindScanningController::class, 'apiDeleteFolder'])->name('blind-scanning.delete-folder');
+    // Folder action menu (user, 2026-11-24): Move to NR and Assign FileNo, admin or the folder's uploader.
+    Route::post('/move-folder', [App\Http\Controllers\BlindScanningController::class, 'apiMoveFolder'])->name('blind-scanning.move-folder');
+    Route::post('/assign-folder-fileno', [App\Http\Controllers\BlindScanningController::class, 'apiAssignFolderFileNo'])->name('blind-scanning.assign-folder-fileno');
     Route::post('/convert-to-upload', [App\Http\Controllers\BlindScanningController::class, 'convertToUpload'])->name('blind-scanning.convert-to-upload');
     Route::get('/{id}', [App\Http\Controllers\BlindScanningController::class, 'show'])->where('id', '[0-9]+')->name('blind-scanning.show');
     Route::delete('/{id}', [App\Http\Controllers\BlindScanningController::class, 'destroy'])->where('id', '[0-9]+')->name('blind-scanning.destroy');

@@ -576,6 +576,12 @@
                 <input type="number" name="coord_y" value="{{ $val('coord_y') !== null ? (float) $val('coord_y') : '' }}" step="any" inputmode="decimal"
                        placeholder="e.g. 1325678.450" class="@error('coord_y') is-invalid @enderror" />
             </div>
+            <div>
+                {{-- Z (height), straight after Y; optional, as not every beacon has one (user, 2026-11-22). --}}
+                <label>Z (Height) <span class="br-sub" style="display:inline;">optional</span></label>
+                <input type="number" name="coord_z" value="{{ $val('coord_z') !== null ? (float) $val('coord_z') : '' }}" step="any" inputmode="decimal"
+                       placeholder="e.g. 478.250" class="@error('coord_z') is-invalid @enderror" />
+            </div>
         </div>
     </fieldset>
 
@@ -774,6 +780,7 @@
                     <th>Location</th>
                     <th>X</th>
                     <th>Y</th>
+                    <th>Z</th>
                     <th>Teller No.</th>
                     <th>Amount (₦)</th>
                     <th>Date Received</th>
@@ -789,7 +796,7 @@
                     @include('survey_module.partials.sections._beacon_issue_rows', ['entries' => collect(), 'group' => $g, 'groupNo' => $loop->iteration])
                 @empty
                     <tr>
-                        <td colspan="23" style="text-align:center;padding:28px;color:var(--gray-500);">
+                        <td colspan="24" style="text-align:center;padding:28px;color:var(--gray-500);">
                             <i class="fas fa-map-pin" style="font-size:24px;display:block;margin-bottom:8px;opacity:.4;"></i>
                             No beacon issues recorded{{ request()->hasAny(['q', 'layout', 'year', 'quarter', 'month', 'status']) ? ' for this selection' : ' yet' }}.
                             @if ($brCan['create'])<a href="#" onclick="brOpenNew();return false;">Record one</a>.@endif
@@ -825,6 +832,7 @@
                     <th>Location</th>
                     <th>X</th>
                     <th>Y</th>
+                    <th>Z</th>
                     <th>Teller No.</th>
                     <th>Issue Entry</th>
                 </tr>
@@ -848,6 +856,7 @@
                         <td>{{ $line ? ($line->resolvedStreet('prop_') ?: '—') : '—' }}</td>
                         <td style="white-space:nowrap;">{{ $line?->coord_x !== null ? rtrim(rtrim(number_format((float) $line?->coord_x, 4, '.', ''), '0'), '.') : '—' }}</td>
                         <td style="white-space:nowrap;">{{ $line?->coord_y !== null ? rtrim(rtrim(number_format((float) $line?->coord_y, 4, '.', ''), '0'), '.') : '—' }}</td>
+                        <td style="white-space:nowrap;">{{ $line?->coord_z !== null ? rtrim(rtrim(number_format((float) $line?->coord_z, 4, '.', ''), '0'), '.') : '—' }}</td>
                         <td>{{ $line?->teller_no ?: '—' }}</td>
                         <td style="white-space:nowrap;">
                             @if ($line)
@@ -859,7 +868,7 @@
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="17" style="text-align:center;padding:28px;color:var(--gray-500);">
+                        <td colspan="18" style="text-align:center;padding:28px;color:var(--gray-500);">
                             No beacon numbers{{ request()->hasAny(['q', 'layout', 'year', 'quarter', 'month', 'status']) ? ' for this selection' : ' issued yet' }}.
                         </td>
                     </tr>
@@ -1726,7 +1735,7 @@
     function brGroupNote(tr, text) {
         var row = document.createElement('tr'), cell = document.createElement('td');
         row.className = 'br-more'; row.dataset.brGroup = tr.dataset.series;
-        cell.colSpan = 23; cell.textContent = text; row.appendChild(cell);
+        cell.colSpan = 24; cell.textContent = text; row.appendChild(cell);
         return row;
     }
     function brGroupFetch(tr, url, after) {
@@ -1818,7 +1827,7 @@
                     var pager = document.createElement('tr'), cell = document.createElement('td');
                     pager.className = 'br-num-pager';
                     if (tr.dataset.brGroup) pager.dataset.brGroup = tr.dataset.brGroup;
-                    cell.colSpan = 23;
+                    cell.colSpan = 24;
                     var info = document.createElement('span');
                     info.textContent = 'Numbers ' + d.from.toLocaleString() + '–' + d.to.toLocaleString() + ' of ' + d.total.toLocaleString() + ' · page ' + d.page + ' of ' + d.pages;
                     var mk = function (label, target, disabled) {
@@ -1838,7 +1847,7 @@
             })
             .catch(function () {
                 var row = document.createElement('tr'), cell = document.createElement('td');
-                row.className = 'br-num-pager'; cell.colSpan = 23; cell.textContent = 'The numbers could not be loaded. Close and try again.';
+                row.className = 'br-num-pager'; cell.colSpan = 24; cell.textContent = 'The numbers could not be loaded. Close and try again.';
                 row.appendChild(cell); tr.after(row);
             })
             .finally(function () { btn.querySelector('i').className = btn.getAttribute('aria-expanded') === 'true' ? 'fas fa-chevron-up' : 'fas fa-chevron-down'; });

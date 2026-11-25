@@ -209,7 +209,7 @@
     .sig-row {
       display: flex;
       justify-content: space-between;
-      margin: 1.1cm 0 0.35cm;
+      margin: 0.9cm 0 0.25cm;
       font-size: 9.5pt;
     }
 
@@ -228,7 +228,17 @@
     .approval-bar {
       display: flex;
       align-items: center;
-      margin: 0.9cm 0 0.35cm;
+      margin: 0.7cm 0 0.35cm;
+    }
+
+    /* The approval half (banner to Commissioner) prints as one piece. Page 1 was
+       running about 5px over A4 when Location wrapped to a second line, which put
+       the Honourable Commissioner row alone on page 2; the spacing above was
+       tightened for that, and a record with longer text now moves the whole block
+       rather than stranding its last signature. */
+    .approval-block {
+      page-break-inside: avoid;
+      break-inside: avoid;
     }
 
     .approval-bar hr {
@@ -253,7 +263,7 @@
     .red-text {
       color: #b00000;
       font-weight: bold;
-      margin: 0.8cm 0 0.5cm;
+      margin: 0.6cm 0 0.4cm;
       font-size: 10pt;
     }
 
@@ -538,6 +548,7 @@
   </div>
   @endif
 
+  <div class="approval-block">
   <div class="approval-bar">
     <hr />
     <div class="approval-green">
@@ -601,6 +612,7 @@
     </div>
   </div>
   @endif
+  </div>
 
 </div>
 

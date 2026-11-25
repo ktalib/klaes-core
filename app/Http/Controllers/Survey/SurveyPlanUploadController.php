@@ -126,10 +126,33 @@ class SurveyPlanUploadController extends Controller
     {
         abort_unless(Plan::installed(), 404);
         $method = $r->input('plan_method') === Plan::METHOD_DIGITAL ? Plan::METHOD_DIGITAL : Plan::METHOD_MANUAL;
-        $plan = $this->plans->store($this->plans->validated($r, true, $method), $r->file('plan_file'), Auth::user());
+        $fields = $this->plans->validated($r, true, $method);
+        // Digital Plotting into a plotting layer (Daniel via the user, 2026-11-22): its Points, Lines and Polygon go
+        // with the submission, linked to the plan. Checked before the plan is saved.
+        $plotting = null;
+        if ($method === Plan::METHOD_DIGITAL && ctype_digit((string) $r->input('plotting_layer')) && \App\Models\Survey\SurveyFeatureLayer::plottingInstalled()) {
+            $layer = \App\Models\Survey\SurveyFeatureLayer::findOrFail((int) $r->input('plotting_layer'));
+            $plotting = app(\App\Services\Survey\PlottingLayers::class)->validated($layer, $r->input('plotting_layer_data'));
+        }
+        $plan = $this->plans->store($fields, $r->file('plan_file'), Auth::user());
+        // The map's Layout View made before the plan existed goes in with it (user, 2026-11-25: saved per plan).
+        if ($method === Plan::METHOD_DIGITAL) {
+            app(\App\Services\Survey\PlanLayouts::class)->saveWithNewPlan($plan, $r->input('map_layout'), Auth::id(), 'web');
+        }
+        $also = '';
+        if ($plotting) {
+            try {
+                $res = app(\App\Services\Survey\PlottingLayers::class)->save($plotting, $plan->id, Auth::user());
+                $also = " The plotting is in {$plotting['parent']->name}: {$res['points']} new beacon(s), {$res['lines']} new line(s)"
+                    . ($res['polygon'] === 'added' ? ', the plot' : ($res['polygon'] === 'kept' ? ', the plot (already there)' : '')) . '.';
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('Digital Plotting: the plotting layer was not filled', ['plan' => $plan->id, 'layer' => $plotting['parent']->id, 'error' => $e->getMessage()]);
+                $also = " The plotting could not be saved into {$plotting['parent']->name}: " . ($e instanceof \Illuminate\Validation\ValidationException ? collect($e->errors())->flatten()->first() : 'please try again from the map.');
+            }
+        }
 
         return redirect()->route('survey-module.survey-plans.index', ['method' => $method])
-            ->with('success', "{$plan->upload_ref} " . ($plan->isDigital() ? 'plotted' : 'uploaded') . " and sent to {$plan->unit}.");
+            ->with('success', "{$plan->upload_ref} " . ($plan->isDigital() ? 'plotted' : 'uploaded') . " and sent to {$plan->unit}." . $also);
     }
 
     /** The plan file, from the private disk. */
@@ -210,7 +233,7 @@ class SurveyPlanUploadController extends Controller
     public function checkPlan(Plan $plan)
     {
         $plan->load('referenceBeacons');
-        $row = fn ($b) => ['beacon_no' => (string) $b->beacon_no, 'x' => (string) $b->coord_x, 'y' => (string) $b->coord_y, 'source' => (string) $b->source];
+        $row = fn ($b) => ['beacon_no' => (string) $b->beacon_no, 'x' => (string) $b->coord_x, 'y' => (string) $b->coord_y, 'z' => (string) $b->coord_z, 'source' => (string) $b->source];
         $beacons = $plan->referenceBeacons->values();
         $place = collect([$plan->plot_no ? 'plot ' . $plan->plot_no : null, $plan->district, $plan->lga])->filter()->implode(', ');
         if ($plan->isDigital()) {
@@ -290,6 +313,8 @@ class SurveyPlanUploadController extends Controller
             'coordSystem' => $plan->coord_system ?: '26332',
             'coordSystemLabel' => $plan->coord_system_label ?: Plan::COORD_SYSTEMS['26332'],
             'printGraphics' => $this->printGraphicsFor($plan, 'application'),
+            'roadSides' => \App\Services\Survey\PlanAccessRoad::selected($plan),
+            'roadStyle' => \App\Services\Survey\PlanAccessRoad::style($plan),
         ]);
     }
 
@@ -305,6 +330,19 @@ class SurveyPlanUploadController extends Controller
      * Save the Map Graphics of one print (Kunle, 2026-11-21): text, arrows, boxes and north arrows, and the plan
      * labels taken off it. For looks only: the plan's beacons, area and checks are not touched.
      */
+    /** The map's Layout View of this plan (user, 2026-11-25: saved per plan). */
+    public function layout(Plan $plan, \App\Services\Survey\PlanLayouts $layouts)
+    {
+        return response()->json(['data' => $layouts->get($plan)]);
+    }
+
+    public function saveLayout(Request $r, Plan $plan, \App\Services\Survey\PlanLayouts $layouts)
+    {
+        $r->validate(['layout' => 'required']);
+
+        return response()->json(['data' => $layouts->save($plan, $r->input('layout'), Auth::id(), 'web'), 'message' => 'Layout saved.']);
+    }
+
     public function savePrintGraphics(Request $r, Plan $plan, string $print)
     {
         $G = \App\Models\Survey\SurveyPlanPrintGraphic::class;
@@ -347,8 +385,11 @@ class SurveyPlanUploadController extends Controller
             'pp' => \App\Models\Survey\SurveyPublicPlan::entriesFor($plan),
             'beacons' => $plan->referenceBeacons
                 ->map(fn ($b) => ['no' => (string) $b->beacon_no, 'e' => $b->coord_x, 'n' => $b->coord_y])->all(),
+            'coordSystem' => $plan->coord_system ?: '26332',
             'coordSystemLabel' => $plan->coord_system_label ?: Plan::COORD_SYSTEMS['26332'],
             'planRef' => $plan->upload_ref,
+            'roadSides' => \App\Services\Survey\PlanAccessRoad::selected($plan),
+            'roadStyle' => \App\Services\Survey\PlanAccessRoad::style($plan),
             'printGraphics' => $this->printGraphicsFor($plan, (\App\Models\Survey\SurveyPublicPlan::entriesFor($plan)['kind'] ?? '') === \App\Models\Survey\SurveyPublicPlan::KIND_LAYOUT ? 'composite' : 'final'),
         ]);
     }
@@ -383,7 +424,7 @@ class SurveyPlanUploadController extends Controller
             $rules[$k . '_other'] = ['nullable', 'required_if:' . $k . ',' . $AP::OTHER, 'string', 'max:120'];
         }
         $d = $r->validate($rules, [
-            'kind.required' => 'Choose the kind of plan: Final Survey Plan or Layout (Composite) Plan.',
+            'kind.required' => 'Choose the Plan Type: Final Survey Plan or Final Survey Plan (Composite).',
             'scale.in' => 'Choose a scale from the list, or Auto.',
             'survey_date.date' => 'Date must be a date.',
             'total_plots.integer' => 'Total No. of Plots must be a whole number.',
@@ -394,6 +435,9 @@ class SurveyPlanUploadController extends Controller
             'tp_no_other.required_if' => 'Specify the TP No.',
             '*_other.required_if' => 'Specify the name.',
         ], $PP::FIELDS + ['tp_no_other' => 'Specify TP No.']);
+        // The access road sides (Kunle, 2026-11-22): kept on the plan, shared by all three prints.
+        \App\Services\Survey\PlanAccessRoad::saveFromForm($plan, $r->input('road_sides'));
+        \App\Services\Survey\PlanAccessRoad::saveStyleFromForm($plan, $r->only(['road_label', 'road_width', 'road_pos', 'road_offset', 'road_size']));
         foreach ($PP::PEOPLE_FIELDS as $k) {
             if (($d[$k] ?? null) === $AP::OTHER) $d[$k] = $AP::matchChoice(\App\Services\CadastralDept\Normalise::text($d[$k . '_other']), $people);
         }
@@ -493,6 +537,9 @@ class SurveyPlanUploadController extends Controller
             'plan_no_other.required_if' => 'Specify the Plan No.',
         ], $AP::FIELDS + ['purpose_other' => 'Specify purpose', 'plan_no_other' => 'Specify Plan No.', 'surveyed_by_other' => 'Specify Surveyed by', 'checked_by_other' => 'Specify Checked by', 'passed_by_other' => 'Specify Passed by']);
         $d['map_sheet'] = collect([$d['ap_sheet_metric'] ?? null, $d['ap_sheet_imperial'] ?? null])->filter()->implode(' / ');
+        // The access road sides (Kunle, 2026-11-22): kept on the plan, shared by all three prints.
+        \App\Services\Survey\PlanAccessRoad::saveFromForm($plan, $r->input('road_sides'));
+        \App\Services\Survey\PlanAccessRoad::saveStyleFromForm($plan, $r->only(['road_label', 'road_width', 'road_pos', 'road_offset', 'road_size']));
         foreach ($AP::PEOPLE_FIELDS as $k) {
             if (($d[$k] ?? null) === $AP::OTHER) $d[$k] = $AP::matchChoice(\App\Services\CadastralDept\Normalise::text($d[$k . '_other']), $people);
         }
@@ -539,6 +586,7 @@ class SurveyPlanUploadController extends Controller
             'canCheck' => Stages::isChecker($u, $plan),
             'canSign'  => Stages::isSigner($u, $plan),
             'canFinal' => Stages::isStaffUploader($u, $plan),
+            'canReset' => Stages::canReset($u, $plan),
             'traverse' => app(\App\Services\Survey\PlanTraverseSheet::class)->lines($plan),
         ]);
     }
@@ -563,6 +611,18 @@ class SurveyPlanUploadController extends Controller
             (array) $r->input('markups', []), $r->file('correction_file'));
 
         return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', "{$plan->upload_ref} checked and sent back to {$plan->uploaded_by_name} for the final survey plan.");
+    }
+
+    /** Stage Reset (user, 2026-11-22): set a done stage back, with the stages after it; a reason is required. */
+    public function resetStage(Request $r, Plan $plan, Stages $stages)
+    {
+        abort_unless(Stages::canReset(Auth::user(), $plan), 403, 'Only the SG/DSG, the head of the unit or a Super Admin can reset a stage.');
+        $data = $r->validate(['stage' => 'required|integer|between:2,4', 'reason' => 'required|string|max:1000'],
+            ['reason.required' => 'Say why the stage is being reset.']);
+        $stages->reset($plan, Auth::user(), (int) $data['stage'], $data['reason']);
+
+        return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))
+            ->with('success', "{$plan->upload_ref} is back at stage {$data['stage']} (" . Plan::STAGES[(int) $data['stage']] . ').');
     }
 
     /** The old "No corrections" button: now the same check, without corrections. */

@@ -25,7 +25,7 @@ class SurveyExportMapBeacons extends Command
         $skipped = 0;
         foreach (['survey_beacon_register' => 'B', 'survey_control_point_register' => 'C'] as $table => $kind) {
             $rows = $db->table($table)->whereNull('deleted_at')->whereNotNull('coord_x')->whereNotNull('coord_y')
-                ->orderBy('beacon_from')->get(['beacon_from', 'coord_x', 'coord_y', 'plan_no', 'prop_district', 'prop_district_other']);
+                ->orderBy('beacon_from')->get(['beacon_from', 'coord_x', 'coord_y', 'coord_z', 'plan_no', 'prop_district', 'prop_district_other']);
             foreach ($rows as $r) {
                 $x = (float) $r->coord_x;
                 $y = (float) $r->coord_y;
@@ -34,7 +34,7 @@ class SurveyExportMapBeacons extends Command
                     continue;
                 }
                 $district = trim((string) ($r->prop_district === 'Other' ? $r->prop_district_other : $r->prop_district));
-                $out[] = [trim((string) $r->beacon_from), round($x, 3), round($y, 3), $kind, (string) $r->plan_no, $district];
+                $out[] = [trim((string) $r->beacon_from), round($x, 3), round($y, 3), $kind, (string) $r->plan_no, $district, $r->coord_z === null ? null : round((float) $r->coord_z, 4)];
             }
         }
 
@@ -43,7 +43,7 @@ class SurveyExportMapBeacons extends Command
         file_put_contents($path, json_encode([
             'generated' => now()->format('Y-m-d H:i'),
             'grid' => 'Minna / UTM zone 32N',
-            'fields' => ['beacon', 'x', 'y', 'kind', 'plan_no', 'district'],
+            'fields' => ['beacon', 'x', 'y', 'kind', 'plan_no', 'district', 'z'],
             'rows' => $out,
         ], JSON_UNESCAPED_UNICODE));
         $this->info(count($out) . " beacons written to $path ($skipped left out: not a valid Easting/Northing pair).");

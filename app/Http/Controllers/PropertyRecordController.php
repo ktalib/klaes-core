@@ -3922,6 +3922,20 @@ class PropertyRecordController extends Controller
                         'updated_at' => now(),
                     ];
 
+                    // An existing row saved with a blank Reg Date / Time keeps what it holds
+                    // (reg_date, and on pra deeds_date / on CofO transaction_time, which the
+                    // remaps below fill from these). Writing the transaction date there invented
+                    // registration dates (user, 2026-11-23). An LGA-issued OP is dateless on
+                    // purpose, so for it a blank still clears.
+                    if ($recordId && strtoupper(trim((string) ($transaction['op_source'] ?? ''))) !== 'LGA') {
+                        if (trim((string) ($transaction['reg_date'] ?? '')) === '') {
+                            unset($propertyData['reg_date']);
+                        }
+                        if (trim((string) ($transaction['reg_time'] ?? '')) === '') {
+                            unset($propertyData['reg_time']);
+                        }
+                    }
+
                     $partyFields = $this->getPartyFieldsFromTransaction($transaction);
                     $propertyData = array_merge($propertyData, $partyFields);
 

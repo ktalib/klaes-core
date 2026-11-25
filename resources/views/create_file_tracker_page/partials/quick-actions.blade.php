@@ -232,7 +232,7 @@
         }
         if (d.can_send_fr) {
             out.push(`<button type="button" data-fr class="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
-                <i data-lucide="send" class="h-4 w-4"></i> Send File Search Request to SCB Monitor</button>`);
+                <i data-lucide="send" class="h-4 w-4"></i> Send File Search Request to Registry Monitor</button>`);
         }
         return out.join('');
     }
@@ -340,10 +340,10 @@
             const json = await res.json();
             if (json.success) {
                 frBtn.outerHTML = `<span class="inline-flex items-center gap-2 rounded-lg bg-green-100 px-4 py-2 text-sm font-semibold text-green-800">
-                    <i data-lucide="check" class="h-4 w-4"></i> File Request ${esc(json.data?.request_no || '')} sent to ${json.data?.search_desk === 'ARCHIVE' ? 'the Archive Monitor' : 'SCB Monitors'}</span>`;
+                    <i data-lucide="check" class="h-4 w-4"></i> File Request ${esc(json.data?.request_no || '')} sent to ${({ARCHIVE: 'the Archive Monitor', KANGIS: 'the KANGIS Registry Monitor'}[json.data?.search_desk] || 'Registry Monitors')}</span>`;
             } else if (json.duplicate) {
                 const ex = json.existing || {};
-                frBtn.disabled = false; frBtn.innerHTML = '<i data-lucide="send" class="h-4 w-4"></i> Send File Search Request to SCB Monitor';
+                frBtn.disabled = false; frBtn.innerHTML = '<i data-lucide="send" class="h-4 w-4"></i> Send File Search Request to Registry Monitor';
                 const ok = confirm(
                     'This file has already been requested.\n\n' +
                     'Requested by: ' + (ex.requester_name || '—') +
@@ -377,7 +377,7 @@
 
 @include('create_file_tracker_page.partials.fr-modal')
 
-{{-- Live toast when an SCB Monitor responds (Found / Not Found) to a File Request you raised --}}
+{{-- Live toast when an Registry Monitor responds (Found / Not Found) to a File Request you raised --}}
 <script>
 (function () {
     const LIST_URL = "{{ url('notifications/api') }}";

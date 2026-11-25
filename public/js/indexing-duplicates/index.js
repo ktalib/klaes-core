@@ -92,6 +92,7 @@ function renderRows(rows) {
           <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-mono font-semibold bg-slate-100 text-slate-600 border border-slate-200"
                 title="Original file_indexings.id">${dash(row.file_indexing_id)}</span>
           ${row.source === 'manual' ? `<span style="margin-left:4px;display:inline-block;padding:1px 6px;border-radius:9999px;background:#ffe4e6;color:#9f1239;font-size:10px;font-weight:700;" title="Captured by hand: never indexed, nothing to reverse">Manual</span>` : ''}
+          ${row.source === 'block_entry' ? `<span style="margin-left:4px;display:inline-block;padding:1px 6px;border-radius:9999px;background:#e0e7ff;color:#3730a3;font-size:10px;font-weight:700;" title="One file of a Land Block, moved out of block record #${escapeHtml(row.file_indexing_id)}; the block record stays live">Block entry</span>` : ''}
         </td>
         <td class="px-4 py-3 whitespace-nowrap">
           <span class="font-semibold text-slate-800">${escapeHtml(row.file_number)}</span>

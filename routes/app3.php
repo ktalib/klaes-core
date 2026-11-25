@@ -1357,7 +1357,7 @@ Route::middleware(['auth'])->group(function () {
         // How far a previous split print of these ids got, so the print dialog can
         // offer to resume run 2 instead of reprinting the Originals.
         Route::post('/batch-print-status', [\App\Http\Controllers\LandRofoController::class, 'batchPrintStatus'])->name('batch-print-status');
-        // MASTER DELETE — un-issues the RofO and leaves the recommendation standing.
+        // MASTER DELETE — erases the recommendation and its RofO (if generated).
         // Supper Admin only, and the operator has to type the file number back;
         // both are enforced in the controller, not here.
         Route::delete('/{id}/master-destroy', [\App\Http\Controllers\LandRofoController::class, 'masterDestroy'])->name('master-destroy');

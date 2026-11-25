@@ -858,7 +858,7 @@ class UserController extends Controller
                  | and an unused column costs nothing next to an irreversible schema change.
                  */
                 $user->dfr_permissions = isset($request->dfr_permissions) ? implode(',', $request->dfr_permissions) : null;
-                $user->fr_permissions = in_array($request->input('fr_permissions'), ['SCB', 'ARCHIVE'], true) ? $request->input('fr_permissions') : null;
+                $user->fr_permissions = in_array($request->input('fr_permissions'), ['SCB', 'ARCHIVE', 'KANGIS'], true) ? $request->input('fr_permissions') : null;
                 $user->created_by = Auth::id(); // Users list: Created By
                 $user->save();
 
@@ -1150,7 +1150,7 @@ class UserController extends Controller
                 // See store(): user_actions is dead and is no longer written. Leaving the
                 // stored value alone means editing a user does not quietly erase it either.
                 $user->dfr_permissions = isset($request->dfr_permissions) ? implode(',', $request->dfr_permissions) : null;
-                $user->fr_permissions = in_array($request->input('fr_permissions'), ['SCB', 'ARCHIVE'], true) ? $request->input('fr_permissions') : null;
+                $user->fr_permissions = in_array($request->input('fr_permissions'), ['SCB', 'ARCHIVE', 'KANGIS'], true) ? $request->input('fr_permissions') : null;
                 if ($request->filled('password')) {
                     $user->password = Hash::make($request->password);
                 }

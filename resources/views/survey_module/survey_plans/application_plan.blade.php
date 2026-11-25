@@ -14,6 +14,8 @@
   if (! empty($ap['date'])) { try { $ap['date'] = \Illuminate\Support\Carbon::parse($ap['date'])->format('j F Y'); } catch (\Throwable $e) {} }
   if (isset($ap['amount_paid']) && is_numeric($ap['amount_paid'])) $ap['amount_paid'] = '₦' . number_format((float) $ap['amount_paid'], 2);
   $beacons = array_values(array_filter($beacons ?? [], fn ($b) => is_numeric($b['e'] ?? null) && is_numeric($b['n'] ?? null)));
+  // A closing beacon that repeats the first (same point) would draw a 0.00m side, as on the Final Survey Plan print.
+  if (count($beacons) > 2 && abs($beacons[0]['e'] - end($beacons)['e']) < 0.001 && abs($beacons[0]['n'] - end($beacons)['n']) < 0.001) array_pop($beacons);
   $v = fn ($k) => trim((string) ($ap[$k] ?? ''));
 
   // Frame in mm (as on the printed form); the drawing area keeps a margin inside it.
@@ -25,6 +27,7 @@
   }
   $scaleChosen = $scale;   // 0 = Auto, before Auto picks one
   $plot = null;
+  $road = ['lines' => [], 'labels' => []];
   if (count($beacons) >= 1) {
     $es = array_column($beacons, 'e'); $ns = array_column($beacons, 'n');
     $ce = (min($es) + max($es)) / 2; $cn = (min($ns) + max($ns)) / 2;
@@ -81,6 +84,8 @@
         'minText' => sprintf("%02d'", $min),
       ];
     }
+    // Access road (Kunle, 2026-11-22): double lines outside the road sides; their corner lines stop at the plot.
+    $road = \App\Services\Survey\PlanAccessRoad::drawing($pts, $sides, $roadSides ?? [], $roadStyle ?? [], (int) $scale, 2.4);
     $plot = ['pts' => $pts, 'ce' => $ce, 'cn' => $cn, 'area' => abs($area) / 2, 'sides' => $sides];
   }
   $scaleText = $scale > 0 ? number_format($scale) : '';
@@ -243,6 +248,7 @@
             @endif
           @endforeach
         @endforeach
+        @include('survey_module.survey_plans._print_access_road', ['road' => $road, 'clipId' => 'apRoadClip', 'fw' => $fw, 'fh' => $fh, 'fontSize' => 2.4])
         @foreach ($plot['sides'] as $s)
           {{-- Distance inside; bearing outside as degrees (first beacon) and minutes (last beacon). --}}
           <text data-pf="dist-{{ $loop->index }}" class="halo" x="{{ round($s['dist'][0], 2) }}" y="{{ round($s['dist'][1], 2) }}" font-size="2.4" text-anchor="middle" dominant-baseline="middle"
@@ -264,8 +270,12 @@
         @endif
         @foreach ($plot['pts'] as $i => $p)
           <circle cx="{{ $p[0] }}" cy="{{ $p[1] }}" r=".9" fill="#fff" stroke="#000" stroke-width=".35"/>
-          @php $dx = $p[0] - $gx; $dy = $p[1] - $gy; @endphp
-          <text data-pf="beacon-{{ $i }}" class="halo" x="{{ $p[0] + ($dx >= 0 ? 1.6 : -1.6) }}" y="{{ $p[1] + ($dy >= 0 ? 3.6 : -1.6) }}" text-anchor="{{ $dx >= 0 ? 'start' : 'end' }}" font-size="2.6" font-weight="700">{{ $beacons[$i]['no'] ?? ($i + 1) }}</text>
+          @php
+            $dx = $p[0] - $gx; $dy = $p[1] - $gy;
+            // A beacon at the access road: its number inside the plot, off the road's lines.
+            $bl = $road['inside'][$i] ?? ['x' => $p[0] + ($dx >= 0 ? 1.6 : -1.6), 'y' => $p[1] + ($dy >= 0 ? 3.6 : -1.6), 'anchor' => $dx >= 0 ? 'start' : 'end'];
+          @endphp
+          <text data-pf="beacon-{{ $i }}" class="halo" x="{{ $bl['x'] }}" y="{{ $bl['y'] }}" text-anchor="{{ $bl['anchor'] }}" font-size="2.6" font-weight="700">{{ $beacons[$i]['no'] ?? ($i + 1) }}</text>
         @endforeach
 
         </g>

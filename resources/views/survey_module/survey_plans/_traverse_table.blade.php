@@ -9,7 +9,7 @@
 <div style="display:grid;gap:10px;">
   <div style="font-size:13px;color:#374151;display:flex;gap:16px;flex-wrap:wrap;">
     <span><strong>Reference beacon:</strong> <span class="sp-mono">{{ $tvRef?->beacon_no ?: '—' }}</span>
-      @if ($tvRef) · X <span class="sp-mono">{{ $tvRef->coord_x }}</span> · Y <span class="sp-mono">{{ $tvRef->coord_y }}</span>@endif</span>
+      @if ($tvRef) · X <span class="sp-mono">{{ $tvRef->coord_x }}</span> · Y <span class="sp-mono">{{ $tvRef->coord_y }}</span>@if ($tvRef->coord_z !== null && $tvRef->coord_z !== '') · Z <span class="sp-mono">{{ $tvRef->coord_z }}</span>@endif @endif</span>
     <span><strong>Coordinate system:</strong> {{ $tvPlan->coord_system_label ?: '—' }}</span>
     @if (isset($tvPd['closing_error_m']))<span><strong>Closing error:</strong> {{ number_format((float) $tvPd['closing_error_m'], 3) }} m</span>@endif
     @if (isset($tvPd['area_m2']))<span><strong>Area:</strong> {{ number_format((float) $tvPd['area_m2'], 2) }} m²</span>@endif

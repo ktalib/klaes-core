@@ -73,8 +73,40 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         // Add layer > Geodatabase: its catalog, then the layers picked (Recording 5, 2026-11-16).
         Route::post('/gdb-catalog', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'gdbCatalog'])->middleware('throttle:20,1')->name('gdb-catalog');
         Route::post('/gdb-catalog/read', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'gdbCatalogRead'])->middleware('throttle:60,1')->name('gdb-catalog.read');
+        // Feature layers on the maps (Create Feature, 2026-11-22): shared layer definitions, shapes and their attributes.
+        Route::get('/feature-layers', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'index'])->name('feature-layers.index');
+        // Domains (2026-11-23): KLAES lookup lists + domains created / imported on the maps, for feature layer fields.
+        Route::get('/feature-domains', [\App\Http\Controllers\Survey\FeatureDomainController::class, 'index'])->name('feature-domains.index');
+        Route::get('/feature-domains/values', [\App\Http\Controllers\Survey\FeatureDomainController::class, 'values'])->name('feature-domains.values');
+        Route::post('/feature-domains', [\App\Http\Controllers\Survey\FeatureDomainController::class, 'store'])->middleware('throttle:60,1')->name('feature-domains.store');
+        Route::put('/feature-domains/{domain}', [\App\Http\Controllers\Survey\FeatureDomainController::class, 'update'])->whereNumber('domain')->name('feature-domains.update');
+        Route::delete('/feature-domains/{domain}', [\App\Http\Controllers\Survey\FeatureDomainController::class, 'destroy'])->whereNumber('domain')->name('feature-domains.destroy');
+        Route::post('/feature-layers', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'store'])->middleware('throttle:60,1')->name('feature-layers.store');
+        // Create Feature > Save to this computer (Kunle, 2026-11-23): the layer as a zipped Shapefile or File Geodatabase.
+        Route::post('/feature-layers/export', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'export'])->middleware('throttle:30,1')->name('feature-layers.save-file');   // POST: builds the file from the layer sent, stores nothing
+        Route::put('/feature-layers/{layer}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'update'])->whereNumber('layer')->name('feature-layers.update');
+        Route::delete('/feature-layers/{layer}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'destroy'])->whereNumber('layer')->name('feature-layers.destroy');
+        Route::post('/feature-layers/{layer}/features', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'storeFeature'])->whereNumber('layer')->middleware('throttle:240,1')->name('feature-layers.features.store');
+        // A plotting layer: the plotting saved into its Points, Lines and Polygon at once (Daniel via the user, 2026-11-22).
+        Route::put('/feature-layers/{layer}/display', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'saveDisplay'])->whereNumber('layer')->name('feature-layers.display');   // 2026-11-24
+        Route::get('/map-settings', [\App\Http\Controllers\Survey\MapLayerSettingsController::class, 'index'])->name('map-settings.index');
+        Route::put('/map-settings/{key}', [\App\Http\Controllers\Survey\MapLayerSettingsController::class, 'update'])->where('key', '[A-Za-z0-9_.:\-]{1,80}')->middleware('throttle:240,1')->name('map-settings.update');
+        Route::put('/feature-layers/{layer}/representation', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'saveRepresentation'])->whereNumber('layer')->name('feature-layers.representation');   // 2026-11-24
+        Route::post('/feature-layers/{layer}/representation/assign', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'assignRule'])->whereNumber('layer')->middleware('throttle:60,1')->name('feature-layers.representation.assign');
+        Route::post('/feature-layers/{layer}/plot', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'plot'])->whereNumber('layer')->middleware('throttle:60,1')->name('feature-layers.plot');
+        Route::post('/layer-features/{feature}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'updateFeature'])->whereNumber('feature')->name('feature-layers.features.update');
+        Route::delete('/layer-features/{feature}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'destroyFeature'])->whereNumber('feature')->name('feature-layers.features.destroy');
+        Route::get('/layer-features/{feature}/attachment/{field}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'attachment'])->whereNumber('feature')->where('field', '[A-Za-z][A-Za-z0-9_]*')->name('feature-layers.attachment');
         // Kano GIS layers (F:\GIS Data) for the card's Layers panel, signed-in only (2026-11-15).
         Route::get('/gis-tiles/{layer}.pmtiles', [\App\Http\Controllers\Survey\GisTilesController::class, 'show'])->where('layer', '[a-z-]+')->name('gis-tiles');
+        // Their attribute tables, every row a page at a time (Kunle, 2026-11-23).
+        Route::get('/gis-tables/{layer}', [\App\Http\Controllers\Survey\GisTablesController::class, 'index'])->where('layer', '[a-z-]+')->middleware('throttle:240,1')->name('gis-tables');
+        // Table Options on the GIS tables (2026-11-24): select by filter/attributes, rows by fid, CSV export.
+        Route::get('/gis-tables/{layer}/preview', [\App\Http\Controllers\Survey\GisTablesController::class, 'preview'])->where('layer', '[a-z-]+')->middleware('throttle:120,1')->name('gis-tables.preview');
+        Route::get('/gis-tables/{layer}/select', [\App\Http\Controllers\Survey\GisTablesController::class, 'select'])->where('layer', '[a-z-]+')->middleware('throttle:240,1')->name('gis-tables.select');
+        Route::get('/gis-tables/{layer}/rows', [\App\Http\Controllers\Survey\GisTablesController::class, 'rows'])->where('layer', '[a-z-]+')->middleware('throttle:240,1')->name('gis-tables.rows');
+        Route::get('/gis-tables/{layer}/export', [\App\Http\Controllers\Survey\GisTablesController::class, 'export'])->where('layer', '[a-z-]+')->middleware('throttle:60,1')->name('gis-tables.export');
+        Route::get('/gis-tables/{layer}/{fid}', [\App\Http\Controllers\Survey\GisTablesController::class, 'feature'])->where('layer', '[a-z-]+')->whereNumber('fid')->middleware('throttle:240,1')->name('gis-tables.feature');
         Route::get('/signing', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'signing'])->name('signing');
         // Survey Plan Check (user, 2026-11-12): blank, or filled in from an uploaded plan.
         Route::get('/check', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'check'])->name('check');
@@ -88,12 +120,16 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::get('/{plan}/public-plan', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'publicPlan'])->whereNumber('plan')->name('public-plan');
         Route::post('/{plan}/public-plan', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'savePublicPlan'])->whereNumber('plan')->name('public-plan.save');
         // Map Graphics on those prints, for looks only (Kunle, 2026-11-21).
+        // The map's Layout View, saved per plan (user, 2026-11-25).
+        Route::get('/{plan}/layout', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'layout'])->whereNumber('plan')->name('layout');
+        Route::put('/{plan}/layout', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'saveLayout'])->whereNumber('plan')->middleware('throttle:120,1')->name('layout.save');
         Route::post('/{plan}/print-graphics/{print}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'savePrintGraphics'])->whereNumber('plan')->where('print', 'application|final|composite')->name('print-graphics.save');
         Route::get('/portal', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'portalPlans'])->name('portal');
         Route::get('/{plan}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'show'])->whereNumber('plan')->name('show');
         Route::post('/{plan}/corrections', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'corrections'])->whereNumber('plan')->name('corrections');
         Route::post('/{plan}/pass', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'pass'])->whereNumber('plan')->name('pass');
         Route::post('/{plan}/final', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'final'])->whereNumber('plan')->name('final');
+        Route::post('/{plan}/reset-stage', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'resetStage'])->whereNumber('plan')->name('reset-stage');
         Route::post('/{plan}/sign', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'sign'])->whereNumber('plan')->name('sign');
         Route::get('/{plan}/files/{file}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'stageFile'])->whereNumber(['plan', 'file'])->name('stage-file');
         // A Digital Plotting's traverse + reference beacon details, CSV (Kunle, 2026-11-17).
@@ -627,7 +663,7 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
 | login routes sit outside `auth` so a signed-out officer is not bounced to the
 | desktop login; RequireLoginOtp still asks for the sign-in code.
 */
-Route::prefix('survey-module/mobile')->name('survey-module.mobile.')->group(function () {
+Route::middleware(['survey.mobile.enabled'])->prefix('survey-module/mobile')->name('survey-module.mobile.')->group(function () {
     Route::middleware([\App\Http\Middleware\RememberSurveyMobileApp::class])->group(function () {
         // Offline support: keep the app-specific context for the worker and manifest.
         Route::get('/sw.js', [MobileOfflineController::class, 'serviceWorker'])->name('sw');

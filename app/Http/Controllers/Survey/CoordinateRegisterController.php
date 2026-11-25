@@ -88,7 +88,7 @@ class CoordinateRegisterController extends Controller
     public function export(Request $r)
     {
         return $this->exportRecords($r, fn () => $this->filtered($r)->orderBy('source')->orderBy('point_id')->get(), [
-            'source' => 'Source', 'point' => 'Point', 'easting' => 'Easting (X)', 'northing' => 'Northing (Y)', 'elevation' => 'Elevation',
+            'source' => 'Source', 'point' => 'Point', 'easting' => 'Easting (X)', 'northing' => 'Northing (Y)', 'elevation' => 'Z (Height)',
             'file_number' => 'File No.', 'reference' => 'Reference', 'recorded' => 'Recorded',
         ], fn ($p) => [
             'source' => self::SOURCES[$p->source] ?? $p->source, 'point' => $p->point_id, 'easting' => $p->easting, 'northing' => $p->northing, 'elevation' => $p->elevation,
@@ -129,13 +129,13 @@ class CoordinateRegisterController extends Controller
             "'beacon' AS source, n.beacon_no AS point_id, CASE WHEN LEFT(LTRIM(n.beacon_no), 1) LIKE '[A-Za-z]' THEN UPPER(LEFT(LTRIM(n.beacon_no), 1)) ELSE '#' END AS group_letter,
              CAST(COALESCE(n.coord_y, CASE WHEN r.total_issued = 1 THEN r.coord_y END) AS decimal(18,4)) AS northing,
              CAST(COALESCE(n.coord_x, CASE WHEN r.total_issued = 1 THEN r.coord_x END) AS decimal(18,4)) AS easting,
-             CAST(n.coord_z AS decimal(18,4)) AS elevation, r.file_number, CONCAT('Line ', r.id, CASE WHEN r.beacon_to IS NOT NULL AND r.beacon_to <> r.beacon_from THEN CONCAT(' (', r.beacon_from, ' to ', r.beacon_to, ')') ELSE '' END) AS reference,
+             CAST(COALESCE(n.coord_z, CASE WHEN r.total_issued = 1 THEN r.coord_z END) AS decimal(18,4)) AS elevation, r.file_number, CONCAT('Line ', r.id, CASE WHEN r.beacon_to IS NOT NULL AND r.beacon_to <> r.beacon_from THEN CONCAT(' (', r.beacon_from, ' to ', r.beacon_to, ')') ELSE '' END) AS reference,
              CAST(r.issue_date AS datetime) AS recorded_at, CAST(r.id AS nvarchar(40)) AS link, CAST(r.layout_type AS nvarchar(20)) AS layout_type,
              CASE WHEN n.used = 1 OR (n.coord_x IS NOT NULL AND n.coord_y IS NOT NULL) OR (r.total_issued = 1 AND r.coord_x IS NOT NULL AND r.coord_y IS NOT NULL) THEN 'used' ELSE 'issued' END AS beacon_state");
 
         $control = $db->table('survey_control_point_register')->whereNull('deleted_at')->whereNotNull('coord_x')->whereNotNull('coord_y')->selectRaw(
             "'control' AS source, beacon_from AS point_id, CASE WHEN LEFT(LTRIM(beacon_from), 1) LIKE '[A-Za-z]' THEN UPPER(LEFT(LTRIM(beacon_from), 1)) ELSE '#' END AS group_letter, CAST(coord_y AS decimal(18,4)) AS northing, CAST(coord_x AS decimal(18,4)) AS easting,
-             CAST(NULL AS decimal(18,4)) AS elevation, file_number, CONCAT('Line ', id, CASE WHEN beacon_to IS NOT NULL THEN CONCAT(' (', beacon_from, ' to ', beacon_to, ')') ELSE '' END) AS reference,
+             CAST(coord_z AS decimal(18,4)) AS elevation, file_number, CONCAT('Line ', id, CASE WHEN beacon_to IS NOT NULL THEN CONCAT(' (', beacon_from, ' to ', beacon_to, ')') ELSE '' END) AS reference,
              CAST(issue_date AS datetime) AS recorded_at, CAST(id AS nvarchar(40)) AS link, CAST(NULL AS nvarchar(20)) AS layout_type, CAST(NULL AS nvarchar(10)) AS beacon_state");
 
         $lpkn = $db->table('survey_lpkn_coordinates as c')->join('survey_lpkn as l', 'l.id', '=', 'c.survey_lpkn_id')

@@ -45,13 +45,23 @@
 <nav class="flex flex-wrap gap-2 mb-4" aria-label="Registration categories">
     <a class="btn {{ $registrationTab === 'companies' ? 'btn-primary' : 'btn-outline' }}"
        href="{{ $registrationUrl('companies') }}" @if ($registrationTab === 'companies') aria-current="page" @endif>
-        Company Registrations <span class="ml-1">({{ number_format($companyApplications->total()) }})</span>
+        Company Registrations <span class="ml-1">({{ number_format(($approvalCounts['companies']->awaiting ?? 0) + ($approvalCounts['companies']->decided ?? 0)) }})</span>
     </a>
     <a class="btn {{ $registrationTab === 'surveyors' ? 'btn-primary' : 'btn-outline' }}"
        href="{{ $registrationUrl('surveyors') }}" @if ($registrationTab === 'surveyors') aria-current="page" @endif>
-        Surveyor Registrations <span class="ml-1">({{ number_format($accounts->total()) }})</span>
+        Surveyor Registrations <span class="ml-1">({{ number_format(($approvalCounts['surveyors']->awaiting ?? 0) + ($approvalCounts['surveyors']->decided ?? 0)) }})</span>
     </a>
 </nav>
+{{-- Awaiting Approval / Approved under Companies and under Surveyors (user, 2026-11-22). --}}
+@php
+    $apC = $approvalCounts[$registrationTab] ?? null;
+    $apTab = 'display:inline-flex;align-items:center;gap:6px;padding:8px 16px;border-radius:999px;font-size:13px;font-weight:700;text-decoration:none;border:1.5px solid ';
+    $apUrl = fn ($t) => route('survey-module.beacon-requests.index', ['tab' => 'registrations', 'registration_tab' => $registrationTab] + ($t === 'approved' ? ['approval' => 'approved'] : []));
+@endphp
+<div style="display:flex;gap:8px;margin:0 0 12px;">
+    <a href="{{ $apUrl('awaiting') }}" style="{{ $apTab }}{{ $approvalTab === 'awaiting' ? '#2563eb;background:#2563eb;color:#fff;' : '#cbd5e1;background:#fff;color:#334155;' }}">Awaiting Approval <span style="opacity:.85;">({{ number_format($apC->awaiting ?? 0) }})</span></a>
+    <a href="{{ $apUrl('approved') }}" style="{{ $apTab }}{{ $approvalTab === 'approved' ? '#2563eb;background:#2563eb;color:#fff;' : '#cbd5e1;background:#fff;color:#334155;' }}">Approved <span style="opacity:.85;">({{ number_format($apC->decided ?? 0) }})</span></a>
+</div>
 @endif
 
 <div class="page-header">
@@ -86,19 +96,25 @@
 @endif
 <form method="GET" class="table-toolbar">
     @if ($tab !== 'requests')<input type="hidden" name="tab" value="{{ $tab }}" />@endif
+    @if ($tab === 'registrations')
+        <input type="hidden" name="registration_tab" value="{{ $registrationTab }}" />
+        @if ($approvalTab === 'approved')<input type="hidden" name="approval" value="approved" />@endif
+    @endif
     @if ($tab === 'requests' && request('state') === 'issued')<input type="hidden" name="state" value="issued" />@endif
     <div class="left" style="flex-wrap:wrap;gap:8px;">
         @php $fs = 'padding:8px 14px;border:1.5px solid var(--gray-300);border-radius:var(--radius-sm);font-family:var(--font);font-size:14px;background:#fff;'; @endphp
         <input type="text" name="q" value="{{ request('q') }}" placeholder="Name, company, number…" style="{{ $fs }}width:240px;" />
+        @if (! ($tab === 'registrations' && $approvalTab === 'awaiting'))
         <select name="status" style="{{ $fs }}">
             <option value="">All Status</option>
-            @foreach ($tab === 'maps' ? \App\Models\Sdi\SdiMapRequest::STATUS_LABELS : ($tab === 'requests' ? ['Submitted', 'Issued', 'Accepted', 'Rejected'] : ['pending' => 'Waiting', 'active' => 'Approved', 'rejected' => 'Not approved']) as $v => $l)
+            @foreach ($tab === 'maps' ? \App\Models\Sdi\SdiMapRequest::STATUS_LABELS : ($tab === 'requests' ? ['Submitted', 'Issued', 'Accepted', 'Rejected'] : ['active' => 'Approved', 'rejected' => 'Not approved'] + ($registrationTab === 'surveyors' ? ['suspended' => 'Suspended'] : [])) as $v => $l)
                 @php $val = is_int($v) ? $l : $v; @endphp
                 <option value="{{ $val }}" @selected($status === $val)>{{ $l }}</option>
             @endforeach
         </select>
+        @endif
         <button class="btn btn-secondary" type="submit"><i class="fas fa-filter"></i> Filter</button>
-        @if ($filtered)<a class="btn btn-outline btn-sm" href="{{ $tab === 'registrations' ? $registrationUrl($registrationTab) : $tabUrl($tab) }}">Clear</a>@endif
+        @if ($filtered)<a class="btn btn-outline btn-sm" href="{{ $tab === 'registrations' ? $apUrl($approvalTab) : $tabUrl($tab) }}">Clear</a>@endif
     </div>
 </form>
 
@@ -369,22 +385,22 @@
 @if ($registrationTab === 'companies')
 <section class="mb-6">
     <div class="flex items-center justify-between mb-3">
-        <h2 class="text-lg font-semibold">Company Registrations</h2>
-        <span class="text-sm text-gray-500">{{ number_format($companyApplications->total()) }} companies · {{ number_format($stats['pendingCompanies']) }} awaiting review</span>
+        <h2 class="text-lg font-semibold">Company Registrations · {{ $approvalTab === 'approved' ? 'Approved' : 'Awaiting Approval' }}</h2>
+        <span class="text-sm text-gray-500">{{ number_format($companyApplications->total()) }} companies</span>
     </div>
     <div class="table-wrapper">
         <div class="table-scroll">
             <table>
                 <thead>
                     <tr>
-                        <th>S/N</th><th>Prefix</th><th>Company</th><th>RC No.</th><th>Phone</th><th>Email</th><th>Address</th><th>Submitted</th><th>Status</th><th style="width:48px;"></th>
+                        <th style="white-space:nowrap;"><input type="checkbox" class="sv-batch-all" style="margin-right:6px;vertical-align:middle;" aria-label="Select all companies on this page">S/N</th><th>Prefix</th><th>Company</th><th>RC No.</th><th>Phone</th><th>Email</th><th>Address</th><th>Submitted</th><th>Status</th><th style="width:48px;"></th>
                     </tr>
                 </thead>
                 <tbody>
                     @forelse ($companyApplications as $c)
                         @php $companyStatus = $c->status ?: ($c->is_active ? 'approved' : 'inactive'); @endphp
                         <tr>
-                            <td>{{ $companyApplications->firstItem() + $loop->index }}</td>
+                            <td style="white-space:nowrap;"><input type="checkbox" class="sv-batch-check" style="margin-right:6px;vertical-align:middle;" value="{{ $c->id }}" data-name="{{ $c->name }}" data-can-approve="{{ $c->status === 'pending' ? 1 : 0 }}" aria-label="Select {{ $c->name }}">{{ $companyApplications->firstItem() + $loop->index }}</td>
                             <td style="font-family:monospace;font-weight:700;">{{ $c->beacon_letters ?: '—' }}</td>
                             <td>{{ $c->name }}</td>
                             <td>{{ $c->company_rc_no ?: '—' }}</td>
@@ -422,7 +438,7 @@
                             </td>
                         </tr>
                     @empty
-                        <tr><td colspan="11" style="text-align:center;padding:28px;color:var(--gray-500);">No company registrations{{ $filtered ? ' for this selection' : ' yet' }}.</td></tr>
+                        <tr><td colspan="11" style="text-align:center;padding:28px;color:var(--gray-500);">{{ $approvalTab === 'approved' ? 'No approved companies' : 'No companies awaiting approval' }}{{ $filtered ? ' for this selection' : '' }}.</td></tr>
                     @endforelse
                 </tbody>
             </table>
@@ -433,6 +449,7 @@
         </div>
     </div>
 </section>
+@include('survey_module.beacon_requests._batch_approve', ['batchRoute' => route('survey-module.beacon-requests.companies.approve', '__ID__'), 'batchLabel' => 'companies'])
 @endif
 
 @if ($registrationTab === 'surveyors')
@@ -441,14 +458,28 @@
         <table>
             <thead>
                 <tr>
-                    <th>S/N</th><th>Passport</th><th>Registration ID</th><th>Surveyor ID</th><th>Date</th><th>Type</th><th>Company</th><th>RC No.</th><th>Surveyor's Name</th><th>SURCON No.</th>
+                    <th style="white-space:nowrap;"><input type="checkbox" class="sv-batch-all" style="margin-right:6px;vertical-align:middle;" aria-label="Select all surveyors on this page">S/N</th><th>Passport</th><th>Registration ID</th><th>Surveyor ID</th><th>Date</th><th>Type</th><th>Company</th><th>RC No.</th><th>Surveyor's Name</th><th>SURCON No.</th>
                     <th>Phone</th><th>Email</th><th>Address</th><th>Status</th><th style="width:48px;"></th>
                 </tr>
             </thead>
             <tbody>
+                @php $prevCompanyKey = null; @endphp
                 @forelse ($accounts as $a)
+                    {{-- Grouped by company (user, 2026-11-24): a header row opens each company. --}}
+                    @php $companyKey = \App\Http\Controllers\Survey\BeaconRequestController::accountCompanyKey($a); @endphp
+                    @if ($companyKey !== $prevCompanyKey)
+                        @php $companyTotal = $companyCounts[$companyKey] ?? 0; @endphp
+                        <tr style="background:#f1f5f9;">
+                            <td colspan="15" style="padding:8px 12px;border-top:2px solid #cbd5e1;">
+                                <i data-lucide="building-2" class="w-4 h-4" style="display:inline-block;vertical-align:-3px;color:#475569;"></i>
+                                <strong style="color:#0f172a;">{{ $a->company_name ?: 'No company' }}</strong>
+                                @if ($a->company_rc_no)<span style="color:#64748b;margin-left:8px;">{{ $a->company_rc_no }}</span>@endif
+                                <span style="margin-left:8px;display:inline-block;padding:1px 8px;border-radius:9999px;background:#e0e7ff;color:#3730a3;font-size:11px;font-weight:700;">{{ $companyTotal }} {{ $companyTotal === 1 ? 'surveyor' : 'surveyors' }}</span>                            </td>
+                        </tr>
+                        @php $prevCompanyKey = $companyKey; @endphp
+                    @endif
                     <tr>
-                        <td>{{ $accounts->firstItem() + $loop->index }}</td>
+                        <td style="white-space:nowrap;"><input type="checkbox" class="sv-batch-check" style="margin-right:6px;vertical-align:middle;" value="{{ $a->id }}" data-name="{{ $a->name }}" data-can-approve="{{ $a->status === 'pending' ? 1 : 0 }}" aria-label="Select {{ $a->name }}">{{ $accounts->firstItem() + $loop->index }}</td>
                         <td>
                             {{-- Passport photograph given at registration (2026-11-05); opens full size. --}}
                             @if ($a->passport_path)
@@ -526,7 +557,7 @@
                         </td>
                     </tr>
                 @empty
-                    <tr><td colspan="15" style="text-align:center;padding:28px;color:var(--gray-500);">No registrations{{ $filtered ? ' for this selection' : ' yet' }}.</td></tr>
+                    <tr><td colspan="15" style="text-align:center;padding:28px;color:var(--gray-500);">{{ $approvalTab === 'approved' ? 'No approved surveyors' : 'No surveyors awaiting approval' }}{{ $filtered ? ' for this selection' : '' }}.</td></tr>
                 @endforelse
             </tbody>
         </table>
@@ -536,6 +567,7 @@
         <div class="pagination">{{ $accounts->links() }}</div>
     </div>
 </div>
+@include('survey_module.beacon_requests._batch_approve', ['batchRoute' => route('survey-module.beacon-requests.accounts.approve', '__ID__'), 'batchLabel' => 'surveyors'])
 
 <form method="POST" id="accReject" action="" class="farmer-entry-form" data-sv-modal="Do Not Approve" data-sv-modal-size="sm">
     @csrf

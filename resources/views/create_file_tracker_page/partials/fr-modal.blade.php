@@ -5,14 +5,14 @@
         <div class="bg-white rounded-xl shadow-2xl overflow-hidden">
             <div class="flex items-center justify-between px-6 py-4 bg-gradient-to-r from-blue-600 to-blue-700">
                 <h3 class="text-white font-semibold flex items-center gap-2">
-                    <i data-lucide="send" class="h-5 w-5"></i> Send File Search Request to SCB Monitors
+                    <i data-lucide="send" class="h-5 w-5"></i> Send File Search Request to Registry Monitors
                 </h3>
                 <button type="button" data-fr-close class="text-white/80 hover:text-white">
                     <i data-lucide="x" class="h-5 w-5"></i>
                 </button>
             </div>
             <div class="p-6 space-y-4">
-                <p class="text-xs text-gray-500">Routes a physical-search request to all SCB Monitors via the mobile app and email.</p>
+                <p class="text-xs text-gray-500">Routes a physical-search request to all Registry Monitors via the mobile app and email.</p>
                 <div>
                     <label class="block text-sm font-semibold text-gray-700 mb-1">File Number <span class="text-red-500">*</span></label>
                     <div class="flex gap-2">
@@ -58,7 +58,7 @@
     const feedback = document.getElementById('fr-feedback');
     if (!modal) return;
 
-    // Resolved metadata captured silently (location/status power the SCB Monitor email).
+    // Resolved metadata captured silently (location/status power the Registry Monitor email).
     let resolved = { current_location: null, status: null };
 
     const esc = v => (v == null ? '' : String(v)).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -145,7 +145,7 @@
             });
             const json = await res.json();
             if (json.success) {
-                note('ok', `File Request ${json.data?.request_no || ''} sent to ${json.data?.search_desk === 'ARCHIVE' ? 'the Archive Monitor' : 'SCB Monitors'}.`);
+                note('ok', `File Request ${json.data?.request_no || ''} sent to ${({ARCHIVE: 'the Archive Monitor', KANGIS: 'the KANGIS Registry Monitor'}[json.data?.search_desk] || 'Registry Monitors')}.`);
                 fno.value=''; ftitle.value=''; resolved = { current_location:null, status:null };
             } else if (json.duplicate) {
                 noteDuplicate(fileNumber, json.existing || {});

@@ -12,7 +12,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
- * SCB Monitor (mobile-only file searcher) endpoints for the Quick Search &
+ * Registry Monitor (mobile-only file searcher) endpoints for the Quick Search &
  * File Location module. Reuses the shared FileLocationResolver so the mobile
  * search returns the exact same five-outcome payload as the web.
  */
@@ -260,7 +260,7 @@ class MobileFileSearchController extends Controller
                 // Which monitor a request for this file goes to: 'ARCHIVE' | 'SCB'.
                 'search_desk'      => $result['search_desk'] ?? 'SCB',
                 // Flag set when this file number exists in the missing_files table.
-                // When true, the "Send Blind Request to SCB Monitor" button changes to
+                // When true, the "Send Blind Request to Registry Monitor" button changes to
                 // "Send Blind Request to the Original Registry" and saves without SCB.
                 'is_missing_file'  => (bool) ($result['is_missing_file'] ?? false),
                 // True when a FileIndexing row exists for this file number. Combined
@@ -393,7 +393,7 @@ class MobileFileSearchController extends Controller
 
     /**
      * GET /api/mobile/file-requests
-     * Open File Requests for the authenticated SCB Monitor (assigned to them
+     * Open File Requests for the authenticated Registry Monitor (assigned to them
      * or unassigned/broadcast).
      */
     public function index(Request $request): JsonResponse
@@ -467,7 +467,7 @@ class MobileFileSearchController extends Controller
     }
 
     /**
-     * "Requests Today" summary for the SCB Monitor's File Search card — mirrors the
+     * "Requests Today" summary for the Registry Monitor's File Search card — mirrors the
      * web Quick Search tile. Found / Not Found are what this monitor *resolved
      * today* (by responded_at), so a request raised earlier but answered this
      * morning counts; Awaiting is what was *raised today* with no response yet.
@@ -510,7 +510,7 @@ class MobileFileSearchController extends Controller
 
     /**
      * GET /api/mobile/file-requests/log
-     * FSR History for the authenticated SCB Monitor — every File Search Request
+     * FSR History for the authenticated Registry Monitor — every File Search Request
      * routed to them (assigned or broadcast) that has been handled (FOUND/
      * NOT_FOUND/CLOSED), with the requester, file location, status and outcome.
      * Still-open requests (PENDING/SEARCHING) live in the Open inbox, not here.
@@ -737,7 +737,7 @@ class MobileFileSearchController extends Controller
     }
 
     /**
-     * Limit a request query to the user's own desk: the SCB Monitor never sees Archive
+     * Limit a request query to the user's own desk: the Registry Monitor never sees Archive
      * requests and the Archive Monitor never sees SCB ones. Super Admins see both.
      */
     protected function deskScope($query, Request $request)
@@ -772,7 +772,7 @@ class MobileFileSearchController extends Controller
             // Blind requests split FOUND into two outcomes:
             // indexed (can log) vs for indexing (wait for indexing).
             'found_type'     => 'nullable|in:indexed,indexing',
-            // When marking Not Found, the SCB Monitor must say which kind it is.
+            // When marking Not Found, the Registry Monitor must say which kind it is.
             'not_found_type' => 'required_if:result,not_found|nullable|in:missing,pending',
         ]);
 
@@ -868,7 +868,7 @@ class MobileFileSearchController extends Controller
                     'property_location' => $indexing->property_description ?? null,
                     'reported_by'      => $monitor->id ?? null,
                     'reported_by_name' => $monitor ? trim(($monitor->first_name ?? '') . ' ' . ($monitor->last_name ?? '')) : null,
-                    'remarks'          => trim('Reported Not Found (Missing) by the SCB Monitor on ' . $fr->request_no . '.'
+                    'remarks'          => trim('Reported Not Found (Missing) by the Registry Monitor on ' . $fr->request_no . '.'
                         . (!empty($validated['note']) ? ' Note: ' . $validated['note'] : '')),
                     'status'           => MissingFile::STATUS_MISSING,
                     'source'           => $fr->source ?: FileSearchRequest::SOURCE_QUICK_SEARCH,
@@ -887,7 +887,7 @@ class MobileFileSearchController extends Controller
                 'file_search_request',
                 "File Request {$fr->request_no}: " . ($found ? 'Found' : 'Not Found' . ($notFoundType ? " ({$notFoundType})" : '')),
                 "File {$fr->file_number} was marked " . ($found ? 'FOUND' : 'NOT FOUND' . ($notFoundType ? " — {$notFoundType}" : '')) . ' by the '
-                    . ($fr->deskOrDefault() === FileSearchRequest::DESK_ARCHIVE ? 'Archive' : 'SCB') . ' Monitor.'
+                    . FileSearchRequest::monitorName($fr->deskOrDefault()) . '.'
                     . (!empty($validated['note']) ? " Note: {$validated['note']}" : ''),
                 ['request_id' => $fr->id, 'request_no' => $fr->request_no, 'file_number' => $fr->file_number],
                 ['module' => 'file_search_request']
@@ -966,7 +966,7 @@ class MobileFileSearchController extends Controller
                 $fr->requester_user_id,
                 'file_search_request',
                 "File Request {$fr->request_no}: response reverted",
-                "The SCB Monitor reverted the earlier response for file {$fr->file_number}. It is awaiting a fresh physical check.",
+                "The Registry Monitor reverted the earlier response for file {$fr->file_number}. It is awaiting a fresh physical check.",
                 ['request_id' => $fr->id, 'request_no' => $fr->request_no, 'file_number' => $fr->file_number],
                 ['module' => 'file_search_request']
             );

@@ -306,8 +306,8 @@ return [
             'sample' => [
                 'FileNo(s)' => 'RES-2016-3546',
             ],
-            'template' => 'Your File Request including [FileNo(s)] has been received & your request has been forwarded to our SCB Monitor for onward retrieval. You will be updated accordingly, let us know immediately if this request was not placed by you. Thank you',
-            'fallback' => 'KLAES: Your file request for [FileNo(s)] has been received and forwarded to the SCB Monitor for retrieval.',
+            'template' => 'Your File Request including [FileNo(s)] has been received & your request has been forwarded to our Registry Monitor for onward retrieval. You will be updated accordingly, let us know immediately if this request was not placed by you. Thank you',
+            'fallback' => 'KLAES: Your file request for [FileNo(s)] has been received and forwarded to the Registry Monitor for retrieval.',
         ],
 
         SmsSetting::KEY_FILE_REQUEST_LOGGED => [

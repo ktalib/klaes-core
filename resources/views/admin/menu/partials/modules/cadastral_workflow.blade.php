@@ -131,6 +131,15 @@
             return '<a href="' . e($url) . '" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 ' . ($on ? 'active' : '') . '">'
                 . '<i data-lucide="' . e($icon) . '" class="' . $size . '"></i><span>' . e($label) . '</span>' . $badge . '</a>';
         };
+        // A charting list with the e-Charting map as its other tab (user, 2026-11-24: "Add the Map here as a Tab"):
+        // its tab card (tab_cards: cad-chart-<desk>-<queue>) offers the list or the map; the map opened from it
+        // carries desk + queue so this entry stays lit. GIS keeps its own e-Charting entry.
+        $cadChart = function (string $desk, string $queue, string $label, string $icon, bool $on, string $badge = '') use ($cadLink, $cadDeskUrl) {
+            $map = request()->routeIs('survey-module.survey-plans.digital') && request()->query('url') === 'cadastral-charting'
+                && request()->query('desk') === $desk && request()->query('queue') === $queue;
+            return str_replace('<a ', '<a data-tab-card="cad-chart-' . e($desk) . '-' . e($queue) . '" ',
+                $cadLink($label, $cadDeskUrl($desk, $queue), $icon, $on || $map, $badge));
+        };
         // A collapsible group header; its entries go in the matching data-content div.
         $cadGroup = function (string $key, string $label, string $icon, bool $sub = false) {
             $size = $sub ? 'h-3.5 w-3.5' : 'h-4 w-4';
@@ -194,7 +203,11 @@
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="cadastralDept-ad_information">
           @if($cadDesk('ad_information'))
             @foreach (['fmc' => ['File Movement Card (FMC)', 'id-card'], 'first_charting' => ['1st Charting (Direct Allocation Files)', 'route']] as $cadQKey => [$cadQLabel, $cadQIcon])
-              {!! $cadLink($cadLabel('ad_information', $cadQKey, $cadQLabel), $cadDeskUrl('ad_information', $cadQKey), $cadQIcon, $cadDeskOn('ad_information', $cadQKey), $cadBadge($cadCount('ad_information', $cadQKey), $cadQLabel)) !!}
+              @if($cadQKey === 'first_charting')
+                {!! $cadChart('ad_information', $cadQKey, $cadLabel('ad_information', $cadQKey, $cadQLabel), $cadQIcon, $cadDeskOn('ad_information', $cadQKey), $cadBadge($cadCount('ad_information', $cadQKey), $cadQLabel)) !!}
+              @else
+                {!! $cadLink($cadLabel('ad_information', $cadQKey, $cadQLabel), $cadDeskUrl('ad_information', $cadQKey), $cadQIcon, $cadDeskOn('ad_information', $cadQKey), $cadBadge($cadCount('ad_information', $cadQKey), $cadQLabel)) !!}
+              @endif
             @endforeach
             {!! $cadLink('Job Book', route('cadastral-module.survey-jobs.index'), 'book-open', request()->routeIs('cadastral-module.survey-jobs.*')) !!}
           @endif
@@ -218,7 +231,7 @@
             {!! $cadGroup('cadastralDept-ad_report-charting', 'Charting', 'map', true) !!}
             <div class="pl-3 mt-1 mb-1 space-y-0.5 hidden" data-content="cadastralDept-ad_report-charting">
               @foreach (['charting_first' => '1st Charting (Conversion Files)', 'charting_second' => '2nd Charting (Direct Allocation Files)'] as $cadQKey => $cadQLabel)
-                {!! $cadLink($cadLabel('ad_report', $cadQKey, $cadQLabel), $cadDeskUrl('ad_report', $cadQKey), 'corner-down-right', $cadDeskOn('ad_report', $cadQKey), $cadBadge($cadCount('ad_report', $cadQKey), $cadQLabel)) !!}
+                {!! $cadChart('ad_report', $cadQKey, $cadLabel('ad_report', $cadQKey, $cadQLabel), 'corner-down-right', $cadDeskOn('ad_report', $cadQKey), $cadBadge($cadCount('ad_report', $cadQKey), $cadQLabel)) !!}
               @endforeach
             </div>
           @endif
@@ -252,7 +265,7 @@
         {{-- h. Drawing & Charting (updated workflow, 2026-10-15) --}}
         {!! $cadGroup('cadastralDept-ad_drawing', 'Drawing & Charting', 'pencil-ruler') !!}
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="cadastralDept-ad_drawing">
-          {!! $cadLink($cadLabel('ad_drawing', 'final_charting', 'Final Charting'), $cadDeskUrl('ad_drawing', 'final_charting'), 'pen-tool', $cadDeskOn('ad_drawing', 'final_charting') || $cadDeskOn('ad_drawing'), $cadBadge($cadCount('ad_drawing', 'final_charting'), 'Final Charting')) !!}
+          {!! $cadChart('ad_drawing', 'final_charting', $cadLabel('ad_drawing', 'final_charting', 'Final Charting'), 'pen-tool', $cadDeskOn('ad_drawing', 'final_charting') || $cadDeskOn('ad_drawing'), $cadBadge($cadCount('ad_drawing', 'final_charting'), 'Final Charting')) !!}
           {!! $cadApproval('ad_drawing', 'AD CAD D&C') !!}
         </div>
       @endif
@@ -263,6 +276,10 @@
         {!! $cadGroup('cadastral-gis', 'GIS', 'globe') !!}
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="cadastral-gis">
           @if($cadDesk('cadastral_gis'))
+            {{-- The Digital Plotting map for the GIS desk (user, 2026-11-22), named e-Charting and put
+                 first (user, 2026-11-23); Digital Map was taken off this sidebar the same day.
+                 Whoever has GIS sees it, no new role. ?url= only decides which sidebar lights the entry. --}}
+            {!! $cadLink('e-Charting', route('survey-module.survey-plans.digital') . '?url=cadastral', 'map-pinned', request()->routeIs('survey-module.survey-plans.digital') && request()->query('url') === 'cadastral') !!}
             {{-- The Cadastral GIS Unit's buffer analysis (transcript, 2026-10-16); AD GIS sends to KAMMA / Physical Planning. --}}
             {!! $cadLink($cadLabel('cadastral_gis', 'buffer', 'Buffer Analysis'), $cadDeskUrl('cadastral_gis', 'buffer'), 'radius', $cadDeskOn('cadastral_gis', 'buffer') || $cadDeskOn('cadastral_gis'), $cadBadge($cadCount('cadastral_gis', 'buffer'), 'Buffer Analysis')) !!}
             {!! $cadApproval('cadastral_gis', 'AD GIS') !!}

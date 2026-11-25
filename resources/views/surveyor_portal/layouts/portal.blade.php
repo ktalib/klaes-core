@@ -170,9 +170,9 @@
                     : (request()->routeIs('surveyor-portal.survey-plans.index') && in_array((int) request('stage'), [2, 3], true) ? (int) request('stage') : ($spOnPlans ? 1 : 0));
                 $spItems = [
                     [1, 'Upload Survey Plan', 'file-up', route('surveyor-portal.survey-plans.index'), true, null],
-                    [2, 'Check', 'search-check', route('surveyor-portal.survey-plans.index', ['stage' => 2]), $spChecked > 0, $spChecked],
+                    [2, 'Checking and Passing', 'search-check', route('surveyor-portal.survey-plans.index', ['stage' => 2]), $spChecked > 0, $spChecked],
                     [3, 'Final Survey Plan', 'file-signature', route('surveyor-portal.survey-plans.index', ['stage' => 3]), true, $spAwaitingFinal],
-                    [4, 'Signed', 'file-check-2', route('surveyor-portal.survey-plans.signed'), $spSigned > 0, $spSigned],
+                    [4, 'Sign and Upload', 'file-check-2', route('surveyor-portal.survey-plans.signed'), $spSigned > 0, $spSigned],
                 ];
             @endphp
             <div class="ks-side-group {{ $spOnPlans ? 'in' : '' }}"><i data-lucide="upload" class="w-[18px] h-[18px]"></i> Survey Plan Management</div>

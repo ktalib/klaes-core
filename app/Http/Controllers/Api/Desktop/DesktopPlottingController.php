@@ -52,10 +52,30 @@ class DesktopPlottingController extends Controller
             return response()->json(['data' => ['id' => $done->id, 'upload_ref' => $done->upload_ref, 'unit' => $done->unit], 'repeat' => true]);
         }
         $r->merge(['plan_method' => Plan::METHOD_DIGITAL]);
-        $plan = $plans->store($plans->validated($r, true, Plan::METHOD_DIGITAL), $r->file('plan_file'), $r->user());
+        $fields = $plans->validated($r, true, Plan::METHOD_DIGITAL);
+        // Into a plotting layer too (Kunle, 2026-11-23: "where is the plotting layer here?"), as on the web: checked
+        // before the plan is saved; its Points, Lines and Polygon are linked to the plan.
+        $plotting = null;
+        if (ctype_digit((string) $r->input('plotting_layer')) && \App\Models\Survey\SurveyFeatureLayer::plottingInstalled()) {
+            $layer = \App\Models\Survey\SurveyFeatureLayer::findOrFail((int) $r->input('plotting_layer'));
+            $plotting = app(\App\Services\Survey\PlottingLayers::class)->validated($layer, $r->input('plotting_layer_data'));
+        }
+        $plan = $plans->store($fields, $r->file('plan_file'), $r->user());
         Cache::put($key, $plan->id, now()->addDays(60));
+        // The map's Layout View goes in with the plan (user, 2026-11-25: saved per plan).
+        app(\App\Services\Survey\PlanLayouts::class)->saveWithNewPlan($plan, $r->input('map_layout'), $r->user()->id, 'desktop');
+        $also = '';
+        if ($plotting) {
+            try {
+                $res = app(\App\Services\Survey\PlottingLayers::class)->save($plotting, $plan->id, $r->user());
+                $also = " The plotting is in {$plotting['parent']->name}: {$res['points']} new beacon(s), {$res['lines']} new line(s)" . ($res['polygon'] === 'added' ? ', the plot' : '') . '.';
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('Desktop Digital Plotting: the plotting layer was not filled', ['plan' => $plan->id, 'error' => $e->getMessage()]);
+                $also = " The plotting could not be saved into {$plotting['parent']->name}: " . ($e instanceof \Illuminate\Validation\ValidationException ? collect($e->errors())->flatten()->first() : 'try again from the map.');
+            }
+        }
 
         return response()->json(['data' => ['id' => $plan->id, 'upload_ref' => $plan->upload_ref, 'unit' => $plan->unit],
-            'message' => "{$plan->upload_ref} plotted and sent to {$plan->unit}."], 201);
+            'message' => "{$plan->upload_ref} plotted and sent to {$plan->unit}." . $also], 201);
     }
 }

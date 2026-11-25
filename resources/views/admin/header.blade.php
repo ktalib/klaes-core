@@ -315,11 +315,11 @@
           <div><h3>KLAES-GIS (KANGIS)</h3><p>The Geospatial &amp; Title Foundation.</p></div>
         </article>
         <article class="pillar">
-          <span class="module-logo module-logo--metro"><img src="{{ asset('assets/logo/KLAES-METRO.jpeg') }}" alt="KLAES-METRO"></span>
+          <span class="module-logo module-logo--metro"><img src="{{ asset('assets/logo/KLAES-METRO-KAMMA.png') }}" alt="KLAES-METRO"></span>
           <div><h3>KLAES-METRO</h3><p>The urban engine for KAMMA/Physical Planning.</p></div>
         </article>
         <article class="pillar">
-          <span class="module-logo module-logo--control"><img src="{{ asset('assets/logo/KLAES-CONTROL.jpeg') }}" alt="KLAES-CONTROL"></span>
+          <span class="module-logo module-logo--control"><img src="{{ asset('assets/logo/KLAES-CONTROL-KADCA.png') }}" alt="KLAES-CONTROL"></span>
           <div><h3>KLAES-CONTROL</h3><p>The regulatory shield for KADCA.</p></div>
         </article>
         <article class="pillar">

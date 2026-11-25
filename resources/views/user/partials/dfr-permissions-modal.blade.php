@@ -70,7 +70,7 @@
                         {{ $frDesk === 'SCB' ? 'checked' : '' }}
                         class="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-400">
                     <div>
-                        <span class="text-sm font-semibold text-gray-800">{{ __('SCB Monitor (File Searcher)') }}</span>
+                        <span class="text-sm font-semibold text-gray-800">{{ __('Registry Monitor (File Searcher)') }}</span>
                         <span class="block text-xs text-gray-500">{{ __('Receives Registry (Pool Office) File Requests on the mobile app') }}</span>
                     </div>
                 </label>
@@ -81,6 +81,15 @@
                     <div>
                         <span class="text-sm font-semibold text-gray-800">{{ __('Archive Monitor (File Searcher)') }}</span>
                         <span class="block text-xs text-gray-500">{{ __('Receives Archive File Requests on the mobile app') }}</span>
+                    </div>
+                </label>
+                <label class="mt-2 flex items-center gap-3 p-3 rounded-xl border border-gray-200 bg-gray-50 hover:border-orange-300 hover:bg-orange-50 cursor-pointer transition">
+                    <input type="checkbox" name="fr_permissions" value="KANGIS" data-fr-desk
+                        {{ $frDesk === 'KANGIS' ? 'checked' : '' }}
+                        class="h-4 w-4 rounded border-gray-300 text-orange-600 focus:ring-orange-400">
+                    <div>
+                        <span class="text-sm font-semibold text-gray-800">{{ __('KANGIS Registry Monitor (File Searcher)') }}</span>
+                        <span class="block text-xs text-gray-500">{{ __('Receives every KANGIS File Request (KANGIS files and the land files kept in them)') }}</span>
                     </div>
                 </label>
             </div>

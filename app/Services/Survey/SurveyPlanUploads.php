@@ -168,6 +168,7 @@ class SurveyPlanUploads
             $no = strtoupper(trim(preg_replace('/\s+/', ' ', (string) ($b['beacon_no'] ?? ''))));
             $x = trim(str_replace([',', ' '], '', (string) ($b['x'] ?? '')));
             $y = trim(str_replace([',', ' '], '', (string) ($b['y'] ?? '')));
+            $z = trim(str_replace([',', ' '], '', (string) ($b['z'] ?? '')));
             if ($no === '' && $x === '' && $y === '') {
                 continue;
             }
@@ -176,10 +177,14 @@ class SurveyPlanUploads
             if (! is_numeric($x) || ! is_numeric($y)) {
                 $errors["beacons.$i"] = "Beacon {$n}: X and Y must be numbers.";
             }
+            if ($z !== '' && ! is_numeric($z)) {
+                $errors["beacons.$i"] = "Beacon {$n}: Z (height) must be a number, or left blank.";
+            }
             $rows[] = [
                 'beacon_no' => mb_substr($no !== '' ? $no : 'X' . $n, 0, 60),
                 'coord_x'   => mb_substr($x, 0, 40),
                 'coord_y'   => mb_substr($y, 0, 40),
+                'coord_z'   => $z === '' ? null : mb_substr($z, 0, 40),
                 'source'    => $digitized ? 'digitized' : (in_array($b['source'] ?? '', ['captured', 'extant'], true) ? $b['source'] : 'typed'),
             ];
         }
@@ -228,6 +233,16 @@ class SurveyPlanUploads
             'closing_error_m' => $num($in['closing_error'] ?? null, 0, 1e6),
             'area_m2' => $num($in['area'] ?? null, 0, 1e12),
             'beacons' => count($beacons),
+            // Access road (Kunle, 2026-11-22): the plot sides it runs along (side i = beacon i to the next) and the
+            // roads drawn on the map, X / Y in the plan's system. The printed plan draws the road on those sides.
+            'road_sides' => PlanAccessRoad::cleanSides($in['road_sides'] ?? [], count($beacons)),
+            // The road's label and width as set on the map (Road properties), for the prints.
+            'road_style' => PlanAccessRoad::cleanStyle($in['road_style'] ?? []),
+            'roads' => collect(array_slice((array) ($in['roads'] ?? []), 0, 20))
+                ->map(fn ($r) => collect(array_slice((array) $r, 0, 500))
+                    ->filter(fn ($c) => is_array($c) && is_numeric($c[0] ?? null) && is_numeric($c[1] ?? null))
+                    ->map(fn ($c) => [round((float) $c[0], 3), round((float) $c[1], 3)])->values()->all())
+                ->filter(fn ($r) => count($r) >= 2)->values()->all(),
         ];
     }
 
@@ -246,10 +261,13 @@ class SurveyPlanUploads
             $no = strtoupper(trim(preg_replace('/\s+/', ' ', (string) ($b['beacon_no'] ?? ''))));
             $x = trim(str_replace([',', ' '], '', (string) ($b['x'] ?? '')));
             $y = trim(str_replace([',', ' '], '', (string) ($b['y'] ?? '')));
+            // Z (height) is optional (user, 2026-11-22).
+            $z = trim(str_replace([',', ' '], '', (string) ($b['z'] ?? '')));
             if ($no === '' && $x === '' && $y === '') {
                 continue;
             }
             [$x, $y] = SurveyCoordinates::orient($x, $y);   // X = Easting, Y = Northing (item 10)
+            if ($z !== '' && ! is_numeric($z)) $errors["beacons.$i.z"] = 'Reference coordinate: Z (height) must be a number, or left blank.';
             $n = count($rows) + 1;
             if ($no === '') $errors["beacons.$i.beacon_no"] = 'Reference coordinate: enter the beacon number.';
             if (! is_numeric($x)) $errors["beacons.$i.x"] = 'Reference coordinate: X must be a number.';
@@ -258,6 +276,7 @@ class SurveyPlanUploads
                 'beacon_no' => mb_substr($no, 0, 60),
                 'coord_x'   => mb_substr($x, 0, 40),
                 'coord_y'   => mb_substr($y, 0, 40),
+                'coord_z'   => $z === '' ? null : mb_substr($z, 0, 40),
                 'source'    => in_array($b['source'] ?? '', ['captured', 'extant'], true) ? $b['source'] : 'typed',
             ];
         }

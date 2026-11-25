@@ -14,7 +14,7 @@ use Illuminate\Support\Facades\Schema;
  *
  * Given a file number, returns a definitive location + status + next action so
  * that no search ever ends without a clear outcome. Shared by the web Quick
- * Search and the SCB Monitor mobile endpoints.
+ * Search and the Registry Monitor mobile endpoints.
  *
  * Precedence:
  *   1. file_tracker.status = ACTIVE -> logged out -> IN_TRANSIT (ground truth:
@@ -38,7 +38,7 @@ class FileLocationResolver
     public const STATUS_NOT_FOUND   = 'FILE_NOT_FOUND';
     public const STATUS_REFER       = 'REFER_TO_ORIGINAL_REGISTRY';
 
-    // SCB-response outcome statuses (set when an SCB Monitor replies Found / Not Found).
+    // SCB-response outcome statuses (set when an Registry Monitor replies Found / Not Found).
     public const STATUS_IN_ARCHIVE_FOUND     = 'IN_ARCHIVE_FOUND';
     public const STATUS_IN_ARCHIVE_NOT_FOUND = 'IN_ARCHIVE_NOT_FOUND';
     public const STATUS_IN_POOL_FOUND        = 'IN_POOL_OFFICE_FOUND';
@@ -887,6 +887,41 @@ class FileLocationResolver
         return (bool) preg_match('/^ST[-\/ ]/i', trim($fileNumber));
     }
 
+    /**
+     * Which monitor a File Request for this file goes to:
+     *  - 'KANGIS' (KANGIS Registry Monitor, user 2026-11-23): a KANGIS file, or a land file kept inside one;
+     *  - 'ARCHIVE': an archive-range number (user, 2026-11-20);
+     *  - 'SCB' (Registry Monitor): everything else.
+     * The ST Registry wins over KANGIS (an ST file, or a land / KANGIS file that has an ST file), as on Quick Search.
+     */
+    public function searchDeskFor(string $fileNumber, ?FileIndexing $indexing = null): string
+    {
+        $fileNumber = trim($fileNumber);
+        try {
+            if ($fileNumber !== '' && !$this->isStFileNumber($fileNumber)) {
+                $indexing = $indexing ?: FileIndexing::where('file_number', $fileNumber)
+                    ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))->first();
+                // Only whether a KANGIS file holds it (the numbers, not where each one is now: that is slow).
+                $kangis = $this->isKangisFileNumber($fileNumber) || ($indexing && $this->isKangisIndexing($indexing))
+                    || !empty($this->kangisContainerNumbers([$fileNumber])[strtoupper($fileNumber)]);
+                // ST wins: a KANGIS (or land) file that has an ST file goes to the ST Registry wording, Registry Monitor.
+                if ($kangis && !$this->stFilesFor($fileNumber)) {
+                    return 'KANGIS';
+                }
+            }
+        } catch (\Throwable $e) {
+            report($e);   // fall back to the range rule
+        }
+
+        return (($this->matchRange($fileNumber)['zone'] ?? null) === 'archive') ? 'ARCHIVE' : 'SCB';
+    }
+
+    /** A KANGIS file number (KNML / MLKN / MNKL / KNGP / KN + digits), as Quick Search reads them. */
+    public function isKangisFileNumber(string $fileNumber): bool
+    {
+        return (bool) preg_match('/^(KNML|MLKN|MNKL|KNGP|KN\s*\d)/i', trim($fileNumber));
+    }
+
     /** True when the indexing row belongs to the KANGIS registry. */
     public function isKangisIndexing(FileIndexing $indexing): bool
     {
@@ -1015,7 +1050,7 @@ class FileLocationResolver
 
         // Check if this file number exists in the missing_files table (marked as
         // missing/not-yet-found). When it does, the status is overridden to MISSING_FILE,
-        // and the "Send Blind Request to SCB Monitor" button changes to
+        // and the "Send Blind Request to Registry Monitor" button changes to
         // "Send Blind Request to the Original Registry" instead,
         // and the record saves without sending the request to the SCB.
         $merged['is_missing_file'] = $this->hasOpenMissingReport($fileNumber);
@@ -1040,13 +1075,16 @@ class FileLocationResolver
         }
 
         // Which monitor searches for this file: an archive-range number goes to the
-        // Archive Monitor, everything else to the SCB Monitor (user, 2026-11-20; see
+        // Archive Monitor, everything else to the Registry Monitor (user, 2026-11-20; see
         // FileSearchRequest::deskForFile). The action names that monitor.
-        $merged['search_desk'] = (($this->matchRange($fileNumber)['zone'] ?? null) === 'archive') ? 'ARCHIVE' : 'SCB';
-        if ($merged['search_desk'] === 'ARCHIVE' && is_string($merged['next_action'])) {
+        // KANGIS files, and land files kept inside one, go to the KANGIS Registry Monitor
+        // (user, 2026-11-23); see searchDeskFor().
+        $merged['search_desk'] = $this->searchDeskFor($fileNumber, ($merged['indexing'] ?? null) instanceof FileIndexing ? $merged['indexing'] : null);
+        if ($merged['search_desk'] !== 'SCB' && is_string($merged['next_action'])) {
+            $name = $merged['search_desk'] === 'KANGIS' ? 'KANGIS Registry Monitor' : 'Archive Monitor';
             $merged['next_action'] = str_replace(
-                ['SCB Monitor', 'Awaiting SCB feedback'],
-                ['Archive Monitor', 'Awaiting Archive Monitor feedback'],
+                ['Registry Monitor', 'Awaiting SCB feedback'],
+                [$name, "Awaiting {$name} feedback"],
                 $merged['next_action']
             );
         }
@@ -1444,7 +1482,7 @@ class FileLocationResolver
      * A file routed to the DCIV Registry — either because that IS its own
      * registry, or because it is flagged dciv_status=1 (linked as a related
      * file on a DCIV investigation via master_dciv_links) — is searched by the
-     * DCIV Director rather than the generic SCB Monitor pool, so the action
+     * DCIV Director rather than the generic Registry Monitor pool, so the action
      * label reflects that instead.
      *
      * @return array{next_action:string, slip_variant:?string, can_send_fr:bool, can_log:bool, is_blind:bool}
@@ -1454,7 +1492,7 @@ class FileLocationResolver
         $base = ['next_action' => '', 'slip_variant' => null, 'can_send_fr' => false, 'can_log' => false, 'is_blind' => false];
 
         $isDciv = $isDciv || (is_string($registry) && stripos($registry, 'DCIV') !== false);
-        $searcher = $isDciv ? 'DCIV Director' : 'SCB Monitor';
+        $searcher = $isDciv ? 'DCIV Director' : 'Registry Monitor';
 
         return array_merge($base, match ($status) {
             self::STATUS_IN_TRANSIT =>

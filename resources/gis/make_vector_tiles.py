@@ -24,6 +24,7 @@ MINNA_UTM32 = '+proj=utm +zone=32 +a=6378249.145 +rf=293.465 +towgs84=-92,-93,12
 WGS_UTM32 = 'EPSG:32632'
 
 PUBLIC_PARCEL_FIELDS = ['plotNo', 'blockNo', 'tpPlanNo', 'approvedPlanNo', 'layoutName', 'districtName', 'lgaName']
+LGA_FIELDS = ['NAME_1', 'Headquarte', 'STATENAME', 'Geo_Politi', 'Population', 'MALE_POP', 'FEML_POP', 'Area_km2']
 
 LAYERS = {
     # name: (source, layer, crs, fields or None = all, minzoom, maxzoom)
@@ -31,7 +32,9 @@ LAYERS = {
     'kano_parcels_public': (GDB, 'Plot_Parcel', MINNA_UTM32, PUBLIC_PARCEL_FIELDS, 12, 16),
     'kano_beacons': (GDB, 'Beacon_Name', MINNA_UTM32, ['beaconName'], 13, 16),
     'kano_roads': (os.path.join(G, 'Kano Roads', 'kano_roads.shp'), None, WGS_UTM32, ['NAME', 'CATEGORY'], 10, 16),
-    'kano_lga': (os.path.join(G, 'KANO_METRO', 'shp', 'LGA.shp'), None, WGS_UTM32, ['name', 'label'], 6, 14),
+    # The 44 LGAs and the state outline, WGS 84 (user, 2026-11-24: new files; the Kano Metro LGA.shp had 18).
+    'kano_lga': (os.path.join(G, 'kano_lgas', 'Kano_LGAs.shp'), None, 'EPSG:4326', LGA_FIELDS, 5, 14),
+    'kano_state': (os.path.join(G, 'Kanostateboundary', 'Kano.shp'), None, 'EPSG:4326', None, 4, 12),
     'kano_control_beacons': (os.path.join(G, 'KANO_METRO', 'BEACONS.shp'), None, WGS_UTM32,
                              ['PILLAR_NO', 'LGA', 'LOCATION', 'N', 'E', 'H'], 8, 16),
 }

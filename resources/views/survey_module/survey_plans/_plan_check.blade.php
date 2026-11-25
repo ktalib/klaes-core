@@ -13,11 +13,11 @@
   // After a failed upload, the entered system and reference come back.
   if ($spcMode === 'upload' && ! $spcPrefill && (old('coord_system') || old('beacons'))) {
       $ob = (array) (old('beacons')[0] ?? []);
-      $spcPrefill = ['sys' => old('coord_system'), 'ref' => ['beacon_no' => $ob['beacon_no'] ?? '', 'x' => $ob['x'] ?? '', 'y' => $ob['y'] ?? '', 'source' => $ob['source'] ?? '']];
+      $spcPrefill = ['sys' => old('coord_system'), 'ref' => ['beacon_no' => $ob['beacon_no'] ?? '', 'x' => $ob['x'] ?? '', 'y' => $ob['y'] ?? '', 'z' => $ob['z'] ?? '', 'source' => $ob['source'] ?? '']];
   }
   // Digital Plotting: after a failed send, the plotted beacons come back as X / Y rows.
   if ($spcMode === 'digital' && ! $spcPrefill && (old('coord_system') || old('beacons'))) {
-      $spcPrefill = ['sys' => old('coord_system'), 'ref' => null, 'others' => collect((array) old('beacons'))->map(fn ($b) => ['beacon_no' => $b['beacon_no'] ?? '', 'x' => $b['x'] ?? '', 'y' => $b['y'] ?? '', 'source' => $b['source'] ?? ''])->values()->all()];
+      $spcPrefill = ['sys' => old('coord_system'), 'ref' => null, 'others' => collect((array) old('beacons'))->map(fn ($b) => ['beacon_no' => $b['beacon_no'] ?? '', 'x' => $b['x'] ?? '', 'y' => $b['y'] ?? '', 'z' => $b['z'] ?? '', 'source' => $b['source'] ?? ''])->values()->all()];
   }
   $spcDigital = $spcMode === 'digital';
   // Review (Kunle, 2026-11-18): a plan opened for checking. The checker is not plotting: the system and the reference
@@ -30,12 +30,25 @@
   $spcErrors = isset($errors) ? collect($errors->getMessages())->filter(fn ($m, $k) => str_starts_with($k, 'beacons') || $k === 'coord_system')->flatten() : collect();
 @endphp
 @php
+    // Feature layers (Create Feature, 2026-11-22): KLAES maps only; the portal does not get them.
+    // Layer tools: KLAES staff get the shared layers; the KN-MLPP-SG portal gets layers kept on the surveyor's own computer
+    // only (user, 2026-11-23), never KLAES's shared layers.
+    $spcFlPortal = request()->routeIs('surveyor-portal.*');
+    $spcFlUrl = $spcFlPortal ? route('surveyor-portal.survey-plans.feature-layers.index')
+        : (\App\Models\Survey\SurveyFeatureLayer::installed() ? route('survey-module.survey-plans.feature-layers.index') : null);
+    $spcFlPlan = isset($plan) && $plan instanceof \App\Models\Survey\SurveyPlanUpload ? $plan->id : '';
+@endphp
+@php
     // Kano GIS layers (2026-11-15): the portal gets the parcels without file numbers / deeds details.
     $spcGisUrl = request()->routeIs('surveyor-portal.*')
         ? route('surveyor-portal.survey-plans.gis-tiles', ['layer' => '__LAYER__'])
         : route('survey-module.survey-plans.gis-tiles', ['layer' => '__LAYER__']);
+    // Their attribute tables, every row (Kunle, 2026-11-23).
+    $spcGisTableUrl = request()->routeIs('surveyor-portal.*')
+        ? route('surveyor-portal.survey-plans.gis-tables', ['layer' => '__LAYER__'])
+        : route('survey-module.survey-plans.gis-tables', ['layer' => '__LAYER__']);
 @endphp
-<div class="spc @if ($spcReview) spc-review @endif" id="spc" data-review="{{ $spcReview ? '1' : '0' }}" data-gdb-catalog="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog') : route('survey-module.survey-plans.gdb-catalog') }}" data-gdb-read="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog.read') : route('survey-module.survey-plans.gdb-catalog.read') }}" data-csrf="{{ csrf_token() }}" data-column-picker="off" data-mode="{{ $spcMode }}" data-search="{{ $spcSearchUrl }}" data-gis="{{ $spcGisUrl }}" data-gis-full="{{ request()->routeIs('surveyor-portal.*') ? '0' : '1' }}" data-prefill='@json($spcPrefill)'>
+<div class="spc @if ($spcReview) spc-review @endif" id="spc" @if ($spcFlUrl) data-fl="{{ $spcFlUrl }}" data-fl-plan="{{ $spcFlPortal ? '' : $spcFlPlan }}" @if ($spcFlPortal) data-fl-portal="1" @endif @endif data-review="{{ $spcReview ? '1' : '0' }}" @if ($spcFlPlan !== '' && ! $spcFlPortal && \App\Models\Survey\SurveyPlanLayout::installed()) data-layout="{{ route('survey-module.survey-plans.layout', $spcFlPlan) }}" @endif data-gdb-catalog="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog') : route('survey-module.survey-plans.gdb-catalog') }}" data-gdb-read="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog.read') : route('survey-module.survey-plans.gdb-catalog.read') }}" data-csrf="{{ csrf_token() }}" data-column-picker="off" data-mode="{{ $spcMode }}" data-search="{{ $spcSearchUrl }}" data-gis="{{ $spcGisUrl }}" data-gis-table="{{ $spcGisTableUrl }}"data-gis-full="{{ request()->routeIs('surveyor-portal.*') ? '0' : '1' }}" data-prefill='@json($spcPrefill)'>
   {{-- Coloured top bar with Refresh and Reset, as on the FC commissioning card (user, 2026-11-15).
        Refresh reloads the Beacon Register and redraws, keeping what is typed; Reset clears what was entered. --}}
   <div class="spc-topbar">
@@ -59,7 +72,20 @@
   <div class="spc-group"><span class="n">1</span><span>Reference coordinate system <span class="spc-req">*</span></span><span class="aside">The X / Y on the plan are read in this system.</span></div>
   <input type="hidden" id="spc-coord" @if (in_array($spcMode, ['upload', 'digital'], true)) name="coord_system" @endif value="">
   {{-- Two halves (user, 2026-11-12): the systems on the left, the NTM vs UTM chart on the right. --}}
-  <div class="spc-sysrow">
+  {{-- In the Entry card beside the map the three systems are a dropdown, for room (user, 2026-11-22); it ticks the radios below. --}}
+  <select class="spc-sys-sel" id="spc-sysSel" aria-label="Reference coordinate system">
+    <option value="minna">Minna / UTM Zone 32N (EPSG:26332)</option>
+    <option value="ntm">NTM · Nigerian Transverse Mercator (Minna datum)</option>
+    <option value="utm">UTM · Universal Transverse Mercator (WGS 84)</option>
+  </select>
+  {{-- The systems fold under one card (user, 2026-11-24): "Set Map Coordinate System" with the system in use; a click
+       opens the full choice below, and choosing a system folds it again. --}}
+  <button type="button" class="spc-syscard" id="spc-sysCard" aria-expanded="false" aria-controls="spc-sysRow">
+    <i class="fas fa-globe-africa spc-syscard-ic" aria-hidden="true"></i>
+    <span class="spc-syscard-t"><b>Set Map Coordinate System</b><small id="spc-sysCardNow">Minna / UTM Zone 32N (EPSG:26332)</small></span>
+    <span class="spc-syscard-go">Change <i class="fas fa-chevron-down" aria-hidden="true"></i></span>
+  </button>
+  <div class="spc-sysrow folded" id="spc-sysRow">
   <div class="spc-sys" role="radiogroup" aria-label="Coordinate system">
     <div class="spc-opt">
       <input type="radio" name="spc_sys" value="minna" id="spc-sysMinna" data-sys checked>
@@ -129,7 +155,7 @@
   <p class="spc-note">One reference beacon. Search the Beacon No. list: a beacon in the Beacon Register fills X and Y for you. If it is not listed, type the number, pick <b>Not listed</b>, and enter X (Easting) and Y (Northing) as on the plan. <b>Go to point</b> takes the map there.</p>
   <div class="spc-bt">
     <table>
-      <thead><tr><th style="text-align:center">#</th><th>Beacon No.</th><th>X (Easting)</th><th>Y (Northing)</th><th></th></tr></thead>
+      <thead><tr><th style="text-align:center">#</th><th>Beacon No.</th><th>X (Easting)</th><th>Y (Northing)</th><th>Z (Height)</th><th></th></tr></thead>
       <tbody id="spc-refRows"></tbody>
     </table>
   </div>
@@ -162,10 +188,11 @@
         <input type="text" id="spc-trStartOther" class="spc-tother" maxlength="60" placeholder="Specify the beacon number" aria-label="Specify the From beacon" hidden></div>
       <input type="text" id="spc-trStartX" inputmode="decimal" placeholder="X (Easting)" aria-label="From X (Easting)">
       <input type="text" id="spc-trStartY" inputmode="decimal" placeholder="Y (Northing)" aria-label="From Y (Northing)">
+      <input type="text" id="spc-trStartZ" inputmode="decimal" placeholder="Z (optional)" aria-label="From Z (Height), optional">
     </div>
     <div class="spc-bt">
       <table class="spc-trav-table">
-        <thead><tr><th>Line</th><th>From Beacon</th><th>X</th><th>Y</th><th>Bearing</th><th>Distance (m)</th><th>To Beacon</th><th>X</th><th>Y</th><th></th></tr></thead>
+        <thead><tr><th>Line</th><th>From Beacon</th><th>X</th><th>Y</th><th>Z</th><th>Bearing</th><th>Distance (m)</th><th>To Beacon</th><th>X</th><th>Y</th><th>Z</th><th></th></tr></thead>
         <tbody id="spc-travRows"></tbody>
       </table>
     </div>
@@ -178,7 +205,7 @@
   </div>
   <div class="spc-bt" id="spc-svXY">
     <table>
-      <thead><tr><th style="text-align:center">#</th><th>Beacon No.</th><th>X (Easting)</th><th>Y (Northing)</th><th></th></tr></thead>
+      <thead><tr><th style="text-align:center">#</th><th>Beacon No.</th><th>X (Easting)</th><th>Y (Northing)</th><th>Z (Height)</th><th></th></tr></thead>
       <tbody id="spc-svRows"></tbody>
     </table>
   </div>
@@ -228,13 +255,18 @@
         <span class="sep" aria-hidden="true"></span>
         <button type="button" class="mb" id="spc-mapFit" title="Full extent: zoom to the beacons" aria-label="Full extent"><i class="fas fa-expand"></i></button>
       </div>
-      <div class="tb" id="spc-tools">
+      <div class="tb" id="spc-tools" role="group" aria-label="Features">
         <span class="grip" aria-hidden="true"></span>
+        {{-- Features (Kunle, 2026-11-23, Recording 88): Point / Line / Polygon / Access road go into a feature layer, chosen
+             first; graphics are on the Draw toolbar beside it, never mixed with features. --}}
+        <span class="tb-lbl" aria-hidden="true">Features</span>
         {{-- Select + Delete (CR 201102026 item 1b): pick a drawn shape or graphic on the map, then Delete. --}}
         <button type="button" class="mb" data-tool="select" title="Select a shape or graphic on the map; then Delete removes it" aria-label="Select"><i class="fas fa-arrow-pointer"></i></button>
-        <button type="button" class="mb" data-tool="point" title="Add a point" aria-label="Add a point"><i class="fas fa-location-dot"></i></button>
-        <button type="button" class="mb" data-tool="line" title="Draw a line" aria-label="Draw a line"><i class="fas fa-bezier-curve"></i></button>
-        <button type="button" class="mb" data-tool="polygon" title="Mark out a parcel" aria-label="Mark out a parcel"><i class="fas fa-draw-polygon"></i></button>
+        <button type="button" class="mb" data-tool="point" title="Point feature: asks which point layer it goes into" aria-label="Point feature"><i class="fas fa-location-dot"></i></button>
+        <button type="button" class="mb" data-tool="line" title="Line feature: asks which line layer it goes into" aria-label="Line feature"><i class="fas fa-bezier-curve"></i></button>
+        <button type="button" class="mb" data-tool="polygon" title="Polygon feature: asks which polygon layer it goes into (or this plan's plot, digitized)" aria-label="Polygon feature"><i class="fas fa-draw-polygon"></i></button>
+        {{-- Access road (Kunle, 2026-11-22): double lines with ACCESS ROAD inside; the plot sides it runs along go with the plotting. --}}
+        <button type="button" class="mb" data-tool="road" title="Access road: click along the middle of the road, double-click to finish. Shown as double lines with ACCESS ROAD inside" aria-label="Draw an access road"><i class="fas fa-road"></i></button>
         <span class="sep" aria-hidden="true"></span>
         <label class="mb tg" title="Snap to beacons and lines"><input type="checkbox" id="spc-snap" checked><i class="fas fa-magnet"></i><span class="sr">Snap</span></label>
         <span class="sep" aria-hidden="true"></span>
@@ -244,12 +276,51 @@
       </div>
       {{-- Map Graphics (CR 201102026 item 1g): notes for looks only (text such as FARMLAND or ROAD, arrows, boxes, a north
            arrow), as on a printed plan. Not part of the plotting: never sent with the plan, never exported. --}}
-      <div class="tb" id="spc-gfx" role="group" aria-label="Map graphics">
+      {{-- The Draw toolbar, as ArcMap's (Kunle, 2026-11-23, Recording 88): graphics only, kept in the Map graphics and
+           Map Annotations layers of the Layers panel; double-click one for its Properties, right-click for its menu. --}}
+      <div class="tb" id="spc-gfx" role="group" aria-label="Draw (graphics)">
         <span class="grip" aria-hidden="true"></span>
-        <button type="button" class="mb" data-tool="g-text" title="Map Graphics · Text: click where it goes, then type it" aria-label="Graphic text"><i class="fas fa-font"></i></button>
-        <button type="button" class="mb" data-tool="g-arrow" title="Map Graphics · Arrow: click the start, then the end" aria-label="Graphic arrow"><i class="fas fa-arrow-right-long"></i></button>
-        <button type="button" class="mb" data-tool="g-box" title="Map Graphics · Box: click one corner, then the opposite one" aria-label="Graphic box"><i class="fas fa-vector-square"></i></button>
-        <button type="button" class="mb" data-tool="g-north" title="Map Graphics · North arrow: click where it goes" aria-label="Graphic north arrow"><i class="fas fa-location-arrow" style="transform:rotate(-45deg)"></i></button>
+        <span class="tb-lbl" aria-hidden="true">Draw</span>
+        <button type="button" class="mb" data-tool="g-box" title="Graphic · Rectangle: click one corner, then the opposite one" aria-label="Graphic rectangle"><i class="far fa-square"></i></button>
+        <button type="button" class="mb" data-tool="g-poly" title="Graphic · Polygon: click the corners; double-click or Enter to finish" aria-label="Graphic polygon"><i class="fas fa-draw-polygon" style="opacity:.75"></i></button>
+        <button type="button" class="mb" data-tool="g-circle" title="Graphic · Circle: click the centre, then a point on the edge" aria-label="Graphic circle"><i class="far fa-circle"></i></button>
+        <button type="button" class="mb" data-tool="g-ellipse" title="Graphic · Ellipse: click one corner of its box, then the opposite one" aria-label="Graphic ellipse"><i class="far fa-circle" style="transform:scaleX(1.45)"></i></button>
+        <button type="button" class="mb" data-tool="g-line" title="Graphic · Line: click the points; double-click or Enter to finish" aria-label="Graphic line"><i class="fas fa-slash"></i></button>
+        <button type="button" class="mb" data-tool="g-curve" title="Graphic · Curve: click the points it bends through; double-click or Enter to finish" aria-label="Graphic curve"><i class="fas fa-wave-square"></i></button>
+        <button type="button" class="mb" data-tool="g-free" title="Graphic · FreeHand: press and drag" aria-label="Graphic freehand"><i class="fas fa-signature"></i></button>
+        <button type="button" class="mb" data-tool="g-marker" title="Graphic · Marker: click where it goes" aria-label="Graphic marker"><i class="fas fa-circle" style="font-size:8px"></i></button>
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" class="mb" data-tool="g-text" title="Graphic · Text: click where it goes; its Properties open to type it" aria-label="Graphic text"><i class="fas fa-font"></i></button>
+        <button type="button" class="mb" data-tool="g-arrow" title="Graphic · Arrow: click the start, then the end" aria-label="Graphic arrow"><i class="fas fa-arrow-right-long"></i></button>
+        <button type="button" class="mb" data-tool="g-north" title="Graphic · North arrow: click where it goes" aria-label="Graphic north arrow"><i class="fas fa-location-arrow" style="transform:rotate(-45deg)"></i></button>
+      </div>
+      {{-- Layout toolbar, as ArcMap's (user, 2026-11-25): shown in Layout View only. The page, its data frame and the
+           elements (Insert) are drawn by survey-plan-check.js; Export makes a PNG or PDF of the page. --}}
+      <div class="tb" id="spc-layoutTb" role="group" aria-label="Layout" hidden>
+        <span class="grip" aria-hidden="true"></span>
+        <span class="tb-lbl" aria-hidden="true">Layout</span>
+        <button type="button" class="mb" id="spc-loInsert" title="Insert: Title, Text, Neatline, Legend, North Arrow, Scale Bar, Scale Text, Picture" aria-haspopup="menu"><i class="fas fa-square-plus"></i><span class="tb-txt">Insert</span><i class="fas fa-caret-down" style="font-size:10px"></i></button>
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" class="mb" id="spc-loIn" title="Zoom in on the page" aria-label="Zoom in on the page"><i class="fas fa-magnifying-glass-plus"></i></button>
+        <button type="button" class="mb" id="spc-loOut" title="Zoom out on the page" aria-label="Zoom out on the page"><i class="fas fa-magnifying-glass-minus"></i></button>
+        <button type="button" class="mb" id="spc-loPan" title="Pan the page: drag it" aria-label="Pan the page" aria-pressed="false"><i class="fas fa-hand"></i></button>
+        <button type="button" class="mb" id="spc-loWhole" title="Zoom to the whole page" aria-label="Zoom to the whole page"><i class="fas fa-file"></i></button>
+        <button type="button" class="mb" id="spc-loActual" title="Zoom to 100%" aria-label="Zoom to 100%"><span class="tb-txt" style="font-size:11px">1:1</span></button>
+        <select id="spc-loZoom" class="lo-sel" title="Page zoom" aria-label="Page zoom"></select>
+        <span class="sep" aria-hidden="true"></span>
+        <select id="spc-loPaper" class="lo-sel" title="Page size and orientation" aria-label="Page size and orientation">
+          <option value="A4-portrait">A4 Portrait</option><option value="A4-landscape">A4 Landscape</option>
+          <option value="A3-portrait">A3 Portrait</option><option value="A3-landscape">A3 Landscape</option>
+          <option value="A2-portrait">A2 Portrait</option><option value="A2-landscape">A2 Landscape</option>
+          <option value="Letter-portrait">Letter Portrait</option><option value="Letter-landscape">Letter Landscape</option></select>
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" class="mb" id="spc-loExport" title="Export the page: PNG or PDF" aria-haspopup="menu"><i class="fas fa-file-export"></i><span class="tb-txt">Export</span><i class="fas fa-caret-down" style="font-size:10px"></i></button>
+        <span class="lo-status" id="spc-loStatus" aria-live="polite"></span>
+      </div>
+      {{-- Data View (the map) and Layout View (the page, for export), as ArcMap's two views (user, 2026-11-25). --}}
+      <div class="spc-viewtabs" role="tablist" aria-label="View">
+        <button type="button" role="tab" id="spc-viewData" aria-selected="true" title="Data View: the map"><i class="fas fa-globe"></i> Data View</button>
+        <button type="button" role="tab" id="spc-viewLayout" aria-selected="false" title="Layout View: the map on a page, for export"><i class="far fa-file"></i> Layout View</button>
       </div>
     </div>
     <div class="spc-mapbar" role="toolbar" aria-label="Map tools">
@@ -272,7 +343,8 @@
         <button type="button" class="mb" id="spc-sideBtn" title="Put the coordinate system and the beacons beside the map, for more room"><i class="fas fa-table-columns"></i> Entry beside map</button></div>
       <input type="file" id="spc-lyrFile" accept=".zip,.shp,.dbf,.prj,.cpg,.geojson,.json,.kml" multiple hidden>
       <span class="grow"></span>
-      <span class="gridtag" id="spc-scaleTag" title="The map scale at the centre of the map"></span>
+      {{-- The scale can be typed (user, 2026-11-25): 1:2500, 2500 or 1:2,500 + Enter, or picked from the list. --}}
+      <span class="spc-scalebox" id="spc-scaleBox" title="The map scale at the centre of the map: type one (e.g. 1:2500) and press Enter, or pick one from the list"><label for="spc-scaleTag">Scale</label><input type="text" id="spc-scaleTag" autocomplete="off" spellcheck="false" aria-label="Map scale"><button type="button" id="spc-scaleList" aria-label="Pick a scale" aria-haspopup="menu"><i class="fas fa-caret-down"></i></button></span>
       <span class="gridtag" id="spc-gridtag"></span>
       <button type="button" class="full" id="spc-mapFull" title="Full screen"><i class="fas fa-up-right-and-down-left-from-center"></i> <span>Full screen</span></button>
     </div>

@@ -1651,8 +1651,11 @@
       tbody.appendChild(trUp);
     }
 
-    // Admins delete whole file folders, one level inside a registry (Survey_Registry_Raw/CO-1-2022), 2026-10-30.
-    const canDeleteFolder = !!data.isAdmin && /^[^/]+_Raw$/i.test(currentSrvPath || '');
+    // File folders, one level inside a registry (Survey_Registry_Raw/CO-1-2022), get the action menu:
+    // Move to NR and Assign FileNo (admin or uploader; non-admins only list their own folders), and
+    // Delete for admins (2026-10-30). The server checks each again.
+    const inRegistry = /^[^/]+_Raw$/i.test(currentSrvPath || '');
+    srvFolderAdmin = !!data.isAdmin;
     const items = data.items || [];
     // If no items and at root, DataTables will show its own empty message.
     // However, if we're in a sub-path, we always have the 'Go Back' row.
@@ -1666,10 +1669,9 @@
             <td class="p-3">${item.files ? item.files + ' file(s)' : '-'}</td>
             <td class="p-3">${fmtDate(item.mtime)}</td>
             <td class="p-3">${escapeHtml(item.uploaded_by || '-')}</td>
-            <td class="p-3">${canDeleteFolder ? `<button class="btn srv-del-folder text-xs text-red-600 border-red-200 hover:bg-red-50" title="Delete this folder (admin)"><i class="fa-regular fa-trash-can mr-1"></i>Delete</button>` : ''}</td>
+            <td class="p-3">${inRegistry ? `<button type="button" class="srv-folder-actions-btn inline-flex h-8 w-8 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-600 hover:bg-gray-100" aria-label="Actions" title="Actions" data-folder="${escapeHtml(currentSrvPath + '/' + item.name)}" data-name="${escapeHtml(item.name)}" data-files="${item.files || ''}"><i data-lucide="more-vertical" class="h-4 w-4"></i></button>` : ''}</td>
           `);
           tr.querySelector('.srv-nav').addEventListener('click', () => fetchServerList((currentSrvPath ? currentSrvPath + '/' : '') + item.name));
-          tr.querySelector('.srv-del-folder')?.addEventListener('click', () => deleteServerFolder(currentSrvPath + '/' + item.name, item.name, item.files));
           tbody.appendChild(tr);
         } else {
           const href = item.href || '#';
@@ -1714,6 +1716,212 @@
     });
 
     clearPreview();
+    if (window.lucide) lucide.createIcons();
+  }
+
+  // ---- File folder action menu (Move to NR, Assign FileNo, Delete), 2026-11-24.
+  // One menu on <body>, positioned at the clicked trigger, so the table's
+  // overflow and DataTables redraws never clip or orphan it.
+  let srvFolderAdmin = false;
+  let srvMenuTarget = null;
+  const srvFolderMenu = document.createElement('div');
+  srvFolderMenu.id = 'srvFolderActionsMenu';
+  srvFolderMenu.setAttribute('role', 'menu');
+  srvFolderMenu.className = 'hidden fixed z-[70] w-52 overflow-hidden rounded-md border border-gray-200 bg-white py-1 shadow-lg';
+  document.body.appendChild(srvFolderMenu);
+
+  function closeSrvFolderMenu() {
+    srvFolderMenu.classList.add('hidden');
+    srvMenuTarget = null;
+  }
+
+  function openSrvFolderMenu(button) {
+    srvMenuTarget = { folder: button.dataset.folder, name: button.dataset.name, files: button.dataset.files };
+    const item = (action, icon, label, cls) => `
+      <button type="button" role="menuitem" data-folder-action="${action}"
+              class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm ${cls || 'text-gray-700 hover:bg-gray-100'}">
+        <i data-lucide="${icon}" class="h-4 w-4"></i>${label}
+      </button>`;
+    srvFolderMenu.innerHTML = item('move', 'folder-symlink', 'Move to NR')
+      + item('assign', 'file-pen-line', 'Assign FileNo')
+      + (srvFolderAdmin ? '<div class="my-1 border-t border-gray-100"></div>' + item('delete', 'trash-2', 'Delete Folder', 'text-red-700 hover:bg-red-50') : '');
+    if (window.lucide) lucide.createIcons();
+
+    srvFolderMenu.style.visibility = 'hidden';
+    srvFolderMenu.classList.remove('hidden');
+    const anchor = button.getBoundingClientRect();
+    const { width, height } = srvFolderMenu.getBoundingClientRect();
+    const margin = 8;
+    let top = anchor.bottom + 4;
+    if (top + height > window.innerHeight - margin) top = Math.max(margin, anchor.top - height - 4);
+    srvFolderMenu.style.left = Math.max(margin, Math.min(anchor.right - width, window.innerWidth - width - margin)) + 'px';
+    srvFolderMenu.style.top = top + 'px';
+    srvFolderMenu.style.visibility = '';
+  }
+
+  document.addEventListener('click', (event) => {
+    const trigger = event.target.closest('.srv-folder-actions-btn');
+    if (trigger) {
+      event.preventDefault();
+      event.stopPropagation();
+      const sameOpen = srvMenuTarget && srvMenuTarget.folder === trigger.dataset.folder && !srvFolderMenu.classList.contains('hidden');
+      sameOpen ? closeSrvFolderMenu() : openSrvFolderMenu(trigger);
+      return;
+    }
+    if (!srvFolderMenu.contains(event.target)) closeSrvFolderMenu();
+  }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSrvFolderMenu(); });
+  window.addEventListener('resize', closeSrvFolderMenu);
+  window.addEventListener('scroll', closeSrvFolderMenu, true);
+
+  srvFolderMenu.addEventListener('click', (event) => {
+    const choice = event.target.closest('[data-folder-action]');
+    if (!choice || !srvMenuTarget) return;
+    event.stopPropagation();
+    const target = srvMenuTarget;
+    closeSrvFolderMenu();
+    if (choice.dataset.folderAction === 'move') moveServerFolder(target);
+    else if (choice.dataset.folderAction === 'assign') assignServerFolderFileNo(target);
+    else if (choice.dataset.folderAction === 'delete' && srvFolderAdmin) deleteServerFolder(target.folder, target.name, target.files);
+  });
+
+  const API_MOVE_FOLDER = "{{ route('blind-scanning.move-folder') }}";
+  const API_ASSIGN_FOLDER_FILENO = "{{ route('blind-scanning.assign-folder-fileno') }}";
+
+  // POST a folder change; a registry "warn" asks once and resends with registry_confirmed.
+  async function postFolderChange(url, body) {
+    const send = async (payload) => {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': CSRF_TOKEN },
+        body: JSON.stringify(payload),
+      });
+      return { res, data: await res.json().catch(() => ({})) };
+    };
+    Swal.fire({ title: 'Working…', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    let { res, data } = await send(body);
+    if (res.status === 409 && data.registry_mismatch && data.registry_mismatch.level === 'warn') {
+      const ok = await Swal.fire({ icon: 'warning', title: 'Check the registry', text: data.error, showCancelButton: true, confirmButtonText: 'Yes, continue' });
+      if (!ok.isConfirmed) return null;
+      Swal.fire({ title: 'Working…', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+      ({ res, data } = await send({ ...body, registry_confirmed: 1 }));
+    }
+    // Move to NR: the registry's folder already holds every page (same content).
+    if (res.status === 409 && data.already_there) {
+      await Swal.fire({
+        icon: 'info',
+        title: 'Already there',
+        width: 640,
+        html: `<p class="text-sm text-left">${escapeHtml(data.error || '')}</p>${folderPageTable(data.files || [], 'Already in ' + (data.to || ''))}`,
+      });
+      return null;
+    }
+    if (!res.ok || !data.ok) {
+      await Swal.fire({ icon: 'error', title: 'Not changed', text: data.error || ('HTTP ' + res.status) });
+      return null;
+    }
+    return data;
+  }
+
+  // Pages of a Move to NR into an existing folder: [{file, same_as}] or [{from, to}].
+  function folderPageTable(rows, heading) {
+    if (!rows.length) return '';
+    const body = rows.map((r, i) => `<tr style="border-top:1px solid #e2e8f0;"><td style="padding:4px 6px;color:#64748b;">${i + 1}</td>
+        <td style="padding:4px 6px;">${escapeHtml(r.file || r.from)}</td><td style="padding:4px 6px;">${escapeHtml(r.same_as || r.to)}</td></tr>`).join('');
+    const second = rows[0].same_as !== undefined ? 'Same page as' : 'Saved as';
+    return `<p class="text-left font-semibold" style="margin:12px 0 4px;font-size:12px;">${escapeHtml(heading)}</p>
+      <div style="max-height:220px;overflow:auto;border:1px solid #e2e8f0;border-radius:6px;">
+        <table style="width:100%;font-size:12px;text-align:left;"><thead style="background:#f8fafc;"><tr>
+          <th style="padding:4px 6px;">S/N</th><th style="padding:4px 6px;">Page</th><th style="padding:4px 6px;">${second}</th></tr></thead>
+        <tbody>${body}</tbody></table></div>`;
+  }
+
+  async function afterFolderChange(data, title) {
+    if (data.merged) {
+      const kept = (data.already_there || []).length;
+      await Swal.fire({
+        icon: 'success',
+        title: 'Added to the existing folder',
+        width: 640,
+        html: `<p class="text-sm text-left">${escapeHtml(data.to)} already existed, so ${data.files} new page(s) from ${escapeHtml(data.from)} were added to it.
+            ${kept ? `${kept} page(s) were already there and stay in ${escapeHtml(data.from)}; delete that folder once you have checked them.` : (data.source_removed ? `${escapeHtml(data.from)} is now empty and was removed.` : '')}</p>
+          ${folderPageTable(data.added || [], 'Added')}
+          ${folderPageTable(data.already_there || [], 'Already there (left in ' + data.from + ')')}`,
+      });
+    } else {
+      await Swal.fire({ icon: 'success', title, text: `${data.from} → ${data.to} (${data.files} file(s)).`, timer: 4000 });
+    }
+    await Promise.all([fetchServerList(currentSrvPath).catch(() => {}), fetchLogs().catch(() => {})]);
+    if (typeof loadAggregates === 'function') loadAggregates();
+  }
+
+  // Move to NR: the registries are the page's own Registry list.
+  async function moveServerFolder(target) {
+    const current = target.folder.split('/')[0];
+    const options = {};
+    document.querySelectorAll('#registryType option').forEach((o) => {
+      if (!o.value || o.disabled) return;
+      if (o.textContent.trim().replace(/\s+/g, '_') + '_Raw' === current) return; // the one it is in
+      options[o.value] = o.textContent.trim();
+    });
+    const { value: form } = await Swal.fire({
+      title: 'Move to NR',
+      html: `
+        <div class="text-left text-sm space-y-3">
+          <p>Moves <strong>${escapeHtml(target.name)}</strong> out of <strong>${escapeHtml(current)}</strong> into another registry's blind-scan folder.</p>
+          <label class="block font-medium">Move to <span class="text-red-600">*</span></label>
+          <select id="bsMoveRegistry" class="swal2-select" style="margin:0;width:100%">
+            <option value="">Select a registry…</option>
+            ${Object.entries(options).map(([v, t]) => `<option value="${escapeHtml(v)}">${escapeHtml(t)}</option>`).join('')}
+          </select>
+          <label class="block font-medium">Reason</label>
+          <input id="bsMoveReason" class="swal2-input" style="margin:0;width:100%" maxlength="500" placeholder="e.g. Scanned into the wrong registry">
+        </div>`,
+      showCancelButton: true,
+      confirmButtonText: 'Move Folder',
+      focusConfirm: false,
+      preConfirm: () => {
+        const registry = document.getElementById('bsMoveRegistry').value;
+        if (!registry) { Swal.showValidationMessage('Select the registry to move it to.'); return false; }
+        return { registry, reason: document.getElementById('bsMoveReason').value.trim() };
+      },
+    });
+    if (!form) return;
+    const data = await postFolderChange(API_MOVE_FOLDER, { folder: target.folder, ...form });
+    if (data) await afterFolderChange(data, 'Folder moved');
+  }
+
+  // Assign FileNo: the number comes from the file number selector, never typed.
+  function assignServerFolderFileNo(target) {
+    if (typeof GlobalFileNoModal === 'undefined') {
+      Swal.fire({ icon: 'error', title: 'Unavailable', text: 'The file number selector did not load. Refresh the page.' });
+      return;
+    }
+    GlobalFileNoModal.open({
+      initialTab: 'mls',
+      callback: async (fileData) => {
+        const fileNumber = String((fileData && fileData.fileNumber) || '').trim();
+        if (typeof GlobalFileNoModal.close === 'function') GlobalFileNoModal.close();
+        if (!fileNumber) return;
+        const { value: form } = await Swal.fire({
+          title: 'Assign FileNo',
+          html: `
+            <div class="text-left text-sm space-y-3">
+              <p>Renames the folder <strong>${escapeHtml(target.name)}</strong> to <strong>${escapeHtml(fileNumber)}</strong>
+                 in ${escapeHtml(target.folder.split('/')[0])}; its pages then carry that file number.</p>
+              <label class="block font-medium">Reason</label>
+              <input id="bsAssignReason" class="swal2-input" style="margin:0;width:100%" maxlength="500" placeholder="e.g. Scanned under the wrong file number">
+            </div>`,
+          showCancelButton: true,
+          confirmButtonText: 'Assign FileNo',
+          focusConfirm: false,
+          preConfirm: () => ({ reason: document.getElementById('bsAssignReason').value.trim() }),
+        });
+        if (!form) return;
+        const data = await postFolderChange(API_ASSIGN_FOLDER_FILENO, { folder: target.folder, file_number: fileNumber, ...form });
+        if (data) await afterFolderChange(data, 'FileNo assigned');
+      },
+    });
   }
 
   async function deleteServerFolder(folderPath, name, files) {

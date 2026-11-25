@@ -394,11 +394,12 @@ function attachVersionButtons(rows) {
 }
 
 function versionLabel(version) {
-  const who = version.by ? escapeHtml(version.by) : 'unknown';
+  // No editor recorded (a data fix): the name is left blank, never "unknown".
+  const who = version.by ? ` by ${escapeHtml(version.by)}` : '';
   const when = version.at ? ` &middot; ${escapeHtml(version.at)}` : '';
-  if (version.kind === 'indexed') return `Indexed by ${who}${when}`;
-  if (version.kind === 'earliest') return `Earliest saved state, by ${who}${when}`;
-  return `Edited by ${who}${when}`;
+  if (version.kind === 'indexed') return `Indexed${who}${when}`;
+  if (version.kind === 'earliest') return `Earliest saved state${who ? ',' + who : ''}${when}`;
+  return `Edited${who}${when}`;
 }
 
 // A version row's cells, drawn by the table's own row builder.
@@ -3959,6 +3960,101 @@ async function handleMoveTransaction(button) {
  * left untouched — before anything is removed. The operator must also pick the
  * file this one duplicates, via the shared file number selector.
  */
+/**
+ * The block checklist inside the Move to Indexing Duplicates card: one row per file in
+ * the block (S/N, box, File No., Holder, Plot No., District, LGA, Location). `picked`
+ * holds the ticked keys and survives the card re-opening after the file number picker.
+ */
+function renderMoveBlockChecklist(block, picked, fileNumber) {
+  const isLand = block.type === 'land';
+  const rows = block.files.map((f, i) => {
+    const tags = [
+      f.current ? '<span style="margin-left:4px;display:inline-block;padding:1px 6px;border-radius:9999px;background:#ffe4e6;color:#9f1239;font-size:10px;font-weight:700;">This file</span>' : '',
+      f.role ? `<span style="margin-left:4px;display:inline-block;padding:1px 6px;border-radius:9999px;background:#f1f5f9;color:#475569;font-size:10px;font-weight:600;">${escapeHtml(f.role)}</span>` : ''
+    ].join('');
+    return `
+      <tr class="border-t border-slate-100">
+        <td class="px-2 py-1.5 text-slate-500">${i + 1}</td>
+        <td class="px-2 py-1.5"><input type="checkbox" class="move-block-pick" value="${escapeHtml(f.key)}" ${picked.has(f.key) ? 'checked' : ''} aria-label="Move ${escapeHtml(f.file_number || '')}"></td>
+        <td class="px-2 py-1.5 font-semibold text-slate-800 break-all">${escapeHtml(f.file_number || '—')}${tags}</td>
+        <td class="px-2 py-1.5 text-slate-700">${escapeHtml(f.holder || '—')}</td>
+        <td class="px-2 py-1.5 text-slate-700">${escapeHtml(f.plot_number || '—')}</td>
+        <td class="px-2 py-1.5 text-slate-700">${escapeHtml(f.district || '—')}</td>
+        <td class="px-2 py-1.5 text-slate-700">${escapeHtml(f.lga || '—')}</td>
+        <td class="px-2 py-1.5 text-slate-700">${escapeHtml(f.location || '—')}</td>
+      </tr>`;
+  }).join('');
+
+  const note = isLand
+    ? `Tick the files to move. Ticked files go to indexing duplicates, each with its own temp file no
+       (<strong>MOV-DUP-#####</strong>); unticked files stay in the block. Only when every file is ticked does
+       the whole record of <strong>${escapeHtml(fileNumber)}</strong> move, with what the summary below lists.
+       Otherwise the record, its scans, bills and trackers stay with the files left in the block.`
+    : `Tick the files to move. Each ticked file is moved on its own, with its own scans, bills and transactions,
+       and gets its own temp file no (<strong>MOV-DUP-#####</strong>); unticked files stay. The summary below is
+       for <strong>${escapeHtml(fileNumber)}</strong> only.`;
+
+  return `
+    <div class="text-left">
+      <p class="text-sm text-slate-600">
+        <strong>${escapeHtml(fileNumber)}</strong> is in a ${escapeHtml(block.label || 'block')}
+        ${block.block_id ? `(<span class="font-mono">${escapeHtml(block.block_id)}</span>)` : ''} of ${block.files.length} files.
+      </p>
+      <p class="text-xs text-slate-500 mt-1">${note}</p>
+      <div class="mt-2 max-h-64 overflow-auto rounded border border-slate-200">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-50 text-slate-600 sticky top-0"><tr>
+            <th class="px-2 py-1.5">S/N</th>
+            <th class="px-2 py-1.5"><input type="checkbox" id="move-block-all" aria-label="Tick all files"></th>
+            <th class="px-2 py-1.5">File No.</th>
+            <th class="px-2 py-1.5">Holder</th>
+            <th class="px-2 py-1.5">Plot No.</th>
+            <th class="px-2 py-1.5">District</th>
+            <th class="px-2 py-1.5">LGA</th>
+            <th class="px-2 py-1.5">Location</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <p id="move-block-count" class="text-xs font-semibold mt-1" style="color:#be123c;"></p>
+    </div>`;
+}
+
+function bindMoveBlockChecklist(block, picked) {
+  const boxes = Array.from(document.querySelectorAll('.move-block-pick'));
+  const all = document.getElementById('move-block-all');
+  const count = document.getElementById('move-block-count');
+  const refresh = () => {
+    const n = picked.size;
+    if (all) {
+      all.checked = n > 0 && n === boxes.length;
+      all.indeterminate = n > 0 && n < boxes.length;
+    }
+    if (count) {
+      const kept = block.files.length - n;
+      count.textContent = n === 0
+        ? 'No file ticked yet.'
+        : (block.type === 'land' && kept === 0
+          ? `All ${n} files ticked: the whole block record moves.`
+          : `${n} ticked to move, ${kept} stay in the block.`);
+    }
+  };
+  boxes.forEach(box => box.addEventListener('change', () => {
+    if (box.checked) picked.add(box.value); else picked.delete(box.value);
+    refresh();
+  }));
+  if (all) {
+    all.addEventListener('change', () => {
+      boxes.forEach(box => {
+        box.checked = all.checked;
+        if (all.checked) picked.add(box.value); else picked.delete(box.value);
+      });
+      refresh();
+    });
+  }
+  refresh();
+}
+
 async function handleMoveToIndexingDuplicates(button) {
   const fileId = button.getAttribute('data-file-id');
   const fileNumber = button.getAttribute('data-file-number') || `File #${fileId}`;
@@ -4068,6 +4164,11 @@ async function handleMoveToIndexingDuplicates(button) {
   // duplicates page can say what it was a duplicate of.
   let duplicateOf = '';
 
+  // Block files (user, 2026-11-24): a file in a Land or KANGIS block lists the block's
+  // files with a box each; ticked files move, unticked files stay. None ticked to start.
+  const block = preview.block && Array.isArray(preview.block.files) && preview.block.files.length ? preview.block : null;
+  const blockPicked = new Set();
+
   if (hasSwal) {
     const PICK = 'pick-file-number';
     let confirmed = false;
@@ -4082,11 +4183,11 @@ async function handleMoveToIndexingDuplicates(button) {
       const confirmation = await window.Swal.fire({
         title: 'Move to Indexing Duplicates?',
         html: `
-          <p class="text-sm text-slate-600 text-left">
+          ${block ? renderMoveBlockChecklist(block, blockPicked, fileNumber) : `<p class="text-sm text-slate-600 text-left">
             <strong>${escapeHtml(fileNumber)}</strong> will be moved to indexing duplicates.
             Everything below is snapshotted into the archive, then removed from the live tables.
             The file and its transactions get a system temp file no (<strong>MOV-DUP-#####</strong>) on the move.
-          </p>
+          </p>`}
           ${deletionSummary}
           ${renderMovePreviewTable('Kept', retained, 'keep')}
           ${deletedTransactionWarning}
@@ -4103,9 +4204,9 @@ async function handleMoveToIndexingDuplicates(button) {
           </div>
         `,
         icon: 'warning',
-        width: 600,
+        width: block ? 860 : 600,
         showCancelButton: true,
-        confirmButtonText: 'Yes, move it',
+        confirmButtonText: block ? 'Move ticked files' : 'Yes, move it',
         cancelButtonText: 'Cancel',
         confirmButtonColor: '#e11d48',
         focusConfirm: false,
@@ -4115,8 +4216,15 @@ async function handleMoveToIndexingDuplicates(button) {
           if (pickButton) {
             pickButton.addEventListener('click', () => window.Swal.close({ isDismissed: true, dismiss: PICK }));
           }
+          if (block) {
+            bindMoveBlockChecklist(block, blockPicked);
+          }
         },
         preConfirm: () => {
+          if (block && blockPicked.size === 0) {
+            window.Swal.showValidationMessage('Tick the block file(s) to move.');
+            return false;
+          }
           // The whole point of the archive is knowing which file this duplicated,
           // so require it rather than storing an unattributed deletion.
           if (duplicateOf === '') {
@@ -4180,7 +4288,9 @@ async function handleMoveToIndexingDuplicates(button) {
           'X-CSRF-TOKEN': csrfToken,
           'X-Requested-With': 'XMLHttpRequest'
         },
-        body: JSON.stringify({ duplicate_of: duplicateOf })
+        body: JSON.stringify(block
+          ? { duplicate_of: duplicateOf, block_members: Array.from(blockPicked) }
+          : { duplicate_of: duplicateOf })
       }
     );
 
@@ -4190,6 +4300,37 @@ async function handleMoveToIndexingDuplicates(button) {
       const error = new Error(result.message || 'Failed to move the file to indexing duplicates.');
       error.isBlocked = !!result.blocked;
       throw error;
+    }
+
+    // Some of a block's files moved: list each with its temp file no.
+    if (result.block) {
+      const movedRows = (result.block.moved || []).map((m, i) => `
+        <tr class="border-t border-slate-100">
+          <td class="px-2 py-1.5 text-slate-500">${i + 1}</td>
+          <td class="px-2 py-1.5 font-semibold text-slate-800 break-all">${escapeHtml(m.file_number || '')}</td>
+          <td class="px-2 py-1.5 text-slate-700">${escapeHtml(m.holder || '')}</td>
+          <td class="px-2 py-1.5 font-mono text-slate-800">${escapeHtml(m.temp_file_no || '')}</td>
+        </tr>`).join('');
+      const html = `
+        <p class="text-sm text-slate-600 text-left">${escapeHtml(result.message || 'Moved.')}</p>
+        <div class="mt-3 overflow-x-auto rounded border border-slate-200">
+          <table class="w-full text-xs text-left">
+            <thead class="bg-slate-50 text-slate-600"><tr>
+              <th class="px-2 py-1.5">S/N</th><th class="px-2 py-1.5">File No.</th><th class="px-2 py-1.5">Holder</th><th class="px-2 py-1.5">Temp File No</th>
+            </tr></thead>
+            <tbody>${movedRows}</tbody>
+          </table>
+        </div>`;
+      if (hasSwal) {
+        await window.Swal.fire({ icon: result.block.failed ? 'warning' : 'success', title: 'Moved', width: 640, html });
+      } else {
+        alert(result.message || 'Moved to indexing duplicates.');
+      }
+      closeAllActionMenus();
+      rowCache.clear();
+      await loadTable();
+      loadStats();
+      return;
     }
 
     const d = result.details || {};

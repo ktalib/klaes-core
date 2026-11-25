@@ -32,7 +32,7 @@ class SurveyorPortalAccount extends Authenticatable
 
     protected $hidden = ['password', 'remember_token', 'reset_code'];
 
-    protected $casts = ['reviewed_at' => 'datetime', 'last_login_at' => 'datetime', 'reset_expires_at' => 'datetime',
+    protected $casts = ['is_demo' => 'boolean', 'reviewed_at' => 'datetime', 'last_login_at' => 'datetime', 'reset_expires_at' => 'datetime',
         'must_change_password' => 'boolean', 'login_sms_sent_at' => 'datetime', 'login_email_sent_at' => 'datetime'];
 
     public function isActive(): bool

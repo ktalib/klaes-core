@@ -13,7 +13,7 @@
   <style>
     .mr { display: grid; gap: 12px; }
     .mr-req { color: #dc2626; }
-    .mr-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+    .mr-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, .8fr); gap: 12px; }
     @media (max-width: 760px) { .mr-grid { grid-template-columns: minmax(0, 1fr); } }
     .mr label { display: block; font-size: 13px; font-weight: 600; color: #374151; margin-bottom: 4px; }
     .mr select, .mr input[type=text] { width: 100%; height: 42px; padding: 8px 12px; border: 1.5px solid #d1d5db; border-radius: 8px; font-size: 14px; background: #fff; }
@@ -57,6 +57,11 @@
     <div>
       <label for="mrY">Y (Northing) <span class="mr-req">*</span></label>
       <input type="text" class="mono" id="mrY" name="beacons[0][y]" inputmode="decimal" maxlength="40" value="{{ $mrOld['y'] ?? '' }}" required>
+    </div>
+    <div>
+      {{-- Z (height) after Y; optional (user, 2026-11-22). --}}
+      <label for="mrZ">Z (Height) <span style="font-weight:400;color:#6b7280;">optional</span></label>
+      <input type="text" class="mono" id="mrZ" name="beacons[0][z]" inputmode="decimal" maxlength="40" value="{{ $mrOld['z'] ?? '' }}">
     </div>
   </div>
   <div class="mr-hint" id="mrHint" aria-live="polite"></div>

@@ -201,7 +201,7 @@
                         {{-- Hidden: Send File Search Request is now handled elsewhere (Quick Search / SCB flow).
                         @unless($isKangisCtx)
                         <button type="button" class="js-fr-open inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-blue-600 border border-blue-600 hover:bg-blue-700 transition-all"
-                            title="Send a File Request to SCB Monitors">
+                            title="Send a File Request to Registry Monitors">
                             <i data-lucide="send" class="h-3.5 w-3.5"></i>
                             Send File Search Request
                         </button>

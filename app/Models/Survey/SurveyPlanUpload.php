@@ -153,9 +153,9 @@ class SurveyPlanUpload extends SurveyModel
     /** The stage names, by step. */
     public const STAGES = [
         1 => 'Upload',
-        2 => 'Check',
+        2 => 'Checking and Passing',
         3 => 'Final Survey Plan',
-        4 => 'Sign (SG/DSG)',
+        4 => 'Sign and Upload',
     ];
 
     /** Whose step it is, by step. */
@@ -206,7 +206,14 @@ class SurveyPlanUpload extends SurveyModel
 
     public function files()
     {
-        return $this->hasMany(SurveyPlanFile::class, 'survey_plan_upload_id')->orderBy('id');
+        // A reset stage's files are kept but set aside (reset_at), so they no longer count as the plan's current ones.
+        return $this->hasMany(SurveyPlanFile::class, 'survey_plan_upload_id')->whereNull('reset_at')->orderBy('id');
+    }
+
+    /** Stage resets, newest first (user, 2026-11-22). */
+    public function stageResets()
+    {
+        return $this->hasMany(SurveyPlanStageReset::class, 'survey_plan_upload_id')->orderByDesc('id');
     }
 
     /** The Application Plan's entries saved from the pop-up (user, 2026-11-17). */
@@ -231,14 +238,44 @@ class SurveyPlanUpload extends SurveyModel
         return max(1, min(4, (int) ($this->stage ?: 1)));
     }
 
-    /** The stage open now (1 is done on upload, so a new plan is at 2, Check); a signed plan stays on 4. */
+    /**
+     * Stages below the furthest one that were reset on their own (user, 2026-11-22), e.g. [2] when a signed plan's
+     * Check was reset: stage 2 is open again while 3 and 4 stay done.
+     */
+    public function reopenedStages(): array
+    {
+        $out = array_map('intval', array_filter(explode(',', (string) ($this->reopened_stages ?? '')), 'strlen'));
+        $out = array_values(array_unique(array_filter($out, fn ($n) => $n >= 2 && $n < $this->stage_no)));
+        sort($out);
+
+        return $out;
+    }
+
+    public function isStageDone(int $n): bool
+    {
+        return $n <= $this->stage_no && ! in_array($n, $this->reopenedStages(), true);
+    }
+
+    /** The stage can be worked now: the next one, or one reset on its own. */
+    public function isStageOpen(int $n): bool
+    {
+        if ($n < 2 || $n > 4) return false;
+
+        return in_array($n, $this->reopenedStages(), true) || ($n === $this->stage_no + 1);
+    }
+
+    /** The stage open now (1 is done on upload, so a new plan is at 2, Check); a signed plan stays on 4. A reset stage comes first. */
     public function getStepNoAttribute(): int
     {
+        if ($re = $this->reopenedStages()) return $re[0];
+
         return min(4, $this->stage_no + ($this->stage_no === self::STAGE_SIGNED ? 0 : 1));
     }
 
     public function getStageLabelAttribute(): string
     {
+        if ($this->reopenedStages()) return self::STAGES[$this->step_no] . ' (reset)';
+
         return $this->stage_no === self::STAGE_SIGNED ? 'Signed' : self::STAGES[$this->step_no];
     }
 
@@ -254,6 +291,10 @@ class SurveyPlanUpload extends SurveyModel
 
     public function getStageStatusAttribute(): string
     {
+        if ($re = $this->reopenedStages()) {
+            return 'Stage ' . implode(' and ', $re) . ' reset: awaiting ' . implode(' and ', array_map(fn ($n) => self::STAGES[$n], $re)) . ' again';
+        }
+
         return self::STAGE_STATUS[$this->stage_no];
     }
 

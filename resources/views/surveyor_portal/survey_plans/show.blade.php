@@ -24,7 +24,7 @@
 
         @include('survey_module.survey_plans._plan_summary', ['originalUrl' => route('surveyor-portal.survey-plans.file', $plan->id)])
 
-        @if ($plan->stage_no === Plan::STAGE_CORRECTION)
+        @if ($plan->isStageOpen(3))
             {{-- Stage 3, Final Survey Plan (Kunle, 2026-11-18): correct (if there are corrections), produce the final
                  survey plan, upload. The check comes back here whether or not there were corrections. --}}
             @php $hasCorrections = $plan->check_result === 'corrections' || ($plan->check_result === null && $corrections->isNotEmpty()); @endphp

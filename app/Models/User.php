@@ -625,13 +625,19 @@ class User extends Authenticatable implements MustVerifyEmail
         return ($this->fr_permissions ?? '') === 'ARCHIVE';
     }
 
-    /** Either kind of File Request monitor (SCB or Archive). */
-    public function isFileSearchMonitor(): bool
+    /** KANGIS Registry Monitor (2026-11-23): receives the File Requests for KANGIS files. */
+    public function isKangisMonitor(): bool
     {
-        return $this->isScbMonitor() || $this->isArchiveMonitor();
+        return ($this->fr_permissions ?? '') === 'KANGIS';
     }
 
-    /** The desk this monitor works ('SCB' | 'ARCHIVE'), or null for anyone else. */
+    /** Any kind of File Request monitor (Registry/SCB, Archive or KANGIS Registry). */
+    public function isFileSearchMonitor(): bool
+    {
+        return $this->isScbMonitor() || $this->isArchiveMonitor() || $this->isKangisMonitor();
+    }
+
+    /** The desk this monitor works ('SCB' | 'ARCHIVE' | 'KANGIS'), or null for anyone else. */
     public function fileSearchDesk(): ?string
     {
         return $this->isFileSearchMonitor() ? $this->fr_permissions : null;

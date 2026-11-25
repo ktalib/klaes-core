@@ -281,6 +281,8 @@ class IndexingDuplicateService
             // Move only: scanned pages and bills that go into the archive with the file.
             'scan_total'                => $scanTotal,
             'bill_total'                => $billTotal,
+            // The block this file is in, for the dialog's checklist; null when not a block.
+            'block'                     => $this->blockForMove($row),
         ];
     }
 
@@ -543,6 +545,328 @@ class IndexingDuplicateService
     public function purge(int $fileIndexingId, ?string $reason = null): array
     {
         return $this->execute($fileIndexingId, $reason, null, false);
+    }
+
+    /**
+     * The block a file is in, for the Move dialog's checklist (user, 2026-11-24: a move on a
+     * block must let them tick the files to move and leave the rest). Same list as the
+     * Block button and the block tracking sheet (BlockTrackingGroup):
+     *   land   - the record's own entries, key link:<file_indexing_links id>;
+     *   kangis - the land file and its KANGIS files, key file:<number>, each with its
+     *            file_indexing_id; `current` marks the file the move was opened on.
+     * Null when the file is not in a block, or the lookup fails (the move then works as
+     * it always did).
+     */
+    public function blockForMove(object $row): ?array
+    {
+        try {
+            $group = app(\App\Services\FileIndexing\BlockTrackingGroup::class)->forFileNumber((string) ($row->file_number ?? ''));
+        } catch (\Throwable $e) {
+            report($e);
+            return null;
+        }
+        if (!$group || empty($group['files'])) {
+            return null;
+        }
+
+        $id = (int) $row->id;
+        $files = $group['files'];
+        if ($group['type'] === 'land') {
+            // Another Block record can share the number; only this record's entries count.
+            if ((int) ($group['file_indexing_id'] ?? 0) !== $id) {
+                return null;
+            }
+            foreach ($files as $i => $f) {
+                $files[$i]['current'] = false;
+            }
+        } else {
+            // A land file that was never indexed cannot be moved, so it is not offered.
+            $files = array_values(array_filter($files, fn ($f) => !empty($f['file_indexing_id'])));
+            $ownKey = 'file:' . \App\Services\FileIndexing\KangisBlockIndexing::key((string) $row->file_number);
+            $hasCurrent = false;
+            foreach ($files as $i => $f) {
+                $files[$i]['current'] = (int) $f['file_indexing_id'] === $id || $f['key'] === $ownKey;
+                $hasCurrent = $hasCurrent || $files[$i]['current'];
+            }
+            if (count($files) < 2 || !$hasCurrent) {
+                return null;
+            }
+        }
+
+        return [
+            'type' => $group['type'],
+            'label' => $group['label'],
+            'land_file' => $group['land_file'],
+            'block_id' => $group['block_id'] ?? null,
+            'files' => array_values($files),
+        ];
+    }
+
+    /**
+     * Move to Indexing Duplicates with the block's files ticked in the dialog (user,
+     * 2026-11-24). Ticked files move, unticked files stay live in the block.
+     *
+     * Land Block: every entry ticked moves the whole record, as before; some ticked moves
+     * only those entries (moveBlockEntries()). KANGIS Block: each ticked file is moved on
+     * its own through move(), land file first so its snapshot keeps the full title and
+     * plot list. They are separate moves: one that fails stops the rest, and the ones
+     * already done stay moved (each is complete and reversible on its own).
+     *
+     * @param array<int,string> $keys block file keys from blockForMove()
+     * @return array{status:string, ...} a move() result when it comes down to one plain
+     *         move, else status 'selection' or 'invalid_selection'
+     */
+    public function moveBlockSelection(int $fileIndexingId, array $keys, ?string $reason = null, ?string $duplicateOf = null): array
+    {
+        $row = DB::connection('sqlsrv')->table('file_indexings')->where('id', $fileIndexingId)->first();
+        if (!$row || !empty($row->is_deleted)) {
+            return $this->move($fileIndexingId, $reason, $duplicateOf); // not_found / already_moved
+        }
+
+        $block = $this->blockForMove($row);
+        $changed = [
+            'status' => 'invalid_selection',
+            'message' => 'The block has changed since the list was opened. Close this and open Move again.',
+        ];
+        if (!$block) {
+            return $changed;
+        }
+
+        $byKey = [];
+        foreach ($block['files'] as $f) {
+            $byKey[$f['key']] = $f;
+        }
+        $keys = array_values(array_unique(array_filter(array_map(fn ($k) => trim((string) $k), $keys), fn ($k) => $k !== '')));
+        if (empty($keys)) {
+            return ['status' => 'invalid_selection', 'message' => 'Tick at least one file to move.'];
+        }
+        if (count(array_intersect($keys, array_keys($byKey))) !== count($keys)) {
+            return $changed;
+        }
+
+        if ($block['type'] === 'land') {
+            if (count($keys) === count($byKey)) {
+                return $this->move($fileIndexingId, $reason, $duplicateOf);
+            }
+
+            return $this->moveBlockEntries($row, array_map(fn ($k) => (int) $byKey[$k]['link_id'], $keys), $reason, $duplicateOf, count($byKey));
+        }
+
+        $targets = array_map(fn ($k) => $byKey[$k], $keys);
+        usort($targets, fn ($a, $b) => (($b['role'] ?? '') === 'Land file') <=> (($a['role'] ?? '') === 'Land file'));
+        if (count($targets) === 1) {
+            return $this->move((int) $targets[0]['file_indexing_id'], $reason, $duplicateOf);
+        }
+
+        $moved = [];
+        $failed = null;
+        foreach ($targets as $t) {
+            try {
+                $result = $this->move((int) $t['file_indexing_id'], $reason, $duplicateOf);
+            } catch (\Throwable $e) {
+                $result = ['status' => 'error', 'message' => $e->getMessage()];
+            }
+            if (($result['status'] ?? null) !== 'moved') {
+                $failed = [
+                    'file_number' => $t['file_number'],
+                    'status' => $result['status'] ?? 'error',
+                    'message' => $result['message'] ?? implode(', ', array_values((array) ($result['dependencies'] ?? []))),
+                ];
+                break;
+            }
+            $moved[] = [
+                'file_number' => $t['file_number'],
+                'holder' => $t['holder'],
+                'role' => $t['role'] ?? null,
+                'temp_file_no' => $result['temp_file_no'],
+                'indexing_duplicate_id' => $result['indexing_duplicate_id'],
+            ];
+        }
+
+        return [
+            'status' => 'selection',
+            'type' => 'kangis',
+            'file_number' => $row->file_number,
+            'moved' => $moved,
+            'failed' => $failed,
+            'kept' => count($byKey) - count($moved),
+        ];
+    }
+
+    /**
+     * Land Block, some entries ticked: each ticked entry (one holder / plot of the block,
+     * a file_indexing_links row) becomes its own Indexing Duplicates row with its own
+     * MOV-DUP temp no, source 'block_entry', and is removed from the block. The block
+     * record stays live with the rest; its scans, bills, trackers and transactions belong
+     * to the record and are not touched. The holder lists on the record (original_holder,
+     * current_holder) lose the moved holder so the record matches its entries; the title
+     * and the typed plot text are left as they are. All in one transaction.
+     *
+     * @param array<int,int> $linkIds
+     */
+    private function moveBlockEntries(object $row, array $linkIds, ?string $reason, ?string $duplicateOf, int $entryTotal): array
+    {
+        $conn = DB::connection('sqlsrv');
+        $actor = $this->resolveActorName();
+        $moved = [];
+
+        $conn->transaction(function () use ($conn, $row, $linkIds, $reason, $duplicateOf, $entryTotal, $actor, &$moved) {
+            $record = $conn->table('file_indexings')->where('id', $row->id)->lockForUpdate()->first();
+            $links = $conn->table('file_indexing_links')->where('file_indexing_id', (string) $row->id)
+                ->where('indexing_type', 'Block')->where('mfile', 1)->whereNull('deleted_at')
+                ->orderBy('id')->get();
+            $chosen = $links->filter(fn ($l) => in_array((int) $l->id, $linkIds, true))->values();
+            if (!$record || $links->count() !== $entryTotal || $chosen->count() !== count($linkIds) || $chosen->count() >= $links->count()) {
+                throw new \RuntimeException('The block has changed since the list was opened. Close this and open Move again.');
+            }
+
+            $holders = $this->decodeHolderList($record->original_holder ?? null);
+            $current = $this->decodeHolderList($record->current_holder ?? null);
+            $paired = is_array($holders) && is_array($current) && count($holders) === count($current);
+            $holdersChanged = false;
+
+            foreach ($chosen as $link) {
+                // The moved holder off the record's holder list (current holder at the same
+                // position when the two lists pair up); the change rides in the snapshot so
+                // Reverse can put it back.
+                $holderChange = null;
+                if (is_array($holders)) {
+                    $name = $this->normaliseHolder($link->file_title);
+                    foreach ($holders as $i => $h) {
+                        if ($name !== '' && $this->normaliseHolder($h) === $name) {
+                            $holderChange = ['index' => $i, 'original_holder' => $h, 'current_holder' => $paired ? $current[$i] : null];
+                            array_splice($holders, $i, 1);
+                            if ($paired) {
+                                array_splice($current, $i, 1);
+                            }
+                            $holdersChanged = true;
+                            break;
+                        }
+                    }
+                }
+
+                // The entry as a file of its own: the record's columns with the entry's
+                // holder and property details (same district / LGA fallback as the Block panel).
+                $district = trim((string) $link->district);
+                if ($district === '' || strcasecmp($district, 'Other') === 0) {
+                    $own = trim((string) ($record->district ?? ''));
+                    $district = strcasecmp($own, 'Other') === 0 ? '' : $own;
+                }
+                $lga = trim((string) ($link->lga ?: ($record->lga ?? '')));
+                $fileRow = array_merge((array) $record, array_filter([
+                    'file_number' => trim((string) $link->file_number) ?: $record->file_number,
+                    'file_title' => $link->file_title,
+                    'plot_number' => $link->plot_number,
+                    'district' => $district,
+                    'lga' => $lga,
+                    'location' => trim((string) $link->location) ?: (implode(', ', array_filter([$district, $lga])) ?: null),
+                    'land_use_type' => $link->land_use_type,
+                    'plot_size' => $link->plot_size,
+                    'tp_no' => $link->tp_no,
+                    'lpkn_no' => $link->lpkn_no,
+                ], fn ($v) => $v !== null && $v !== ''));
+
+                $tempNo = $this->nextMoveTempNo($conn);
+                $snapshot = $this->stampSnapshot([
+                    'block_entry_move'  => true,
+                    'file_indexing'     => $fileRow,
+                    'block_entry'       => (array) $link,
+                    'holder_change'     => $holderChange,
+                    'fileNumber'        => [],
+                    'customers_staging' => [],
+                    'entities_staging'  => [],
+                    'child_rows'        => ['file_indexing_links' => [(array) $link]],
+                    'file_number_rows'  => [],
+                    'detached_rows'     => [],
+                    'matched_numbers'   => [],
+                    'mls_file_no_retained' => false,
+                ], $tempNo);
+                $counts = [
+                    'customers_staging' => 0, 'entities_staging' => 0, 'fileNumber' => 0, 'file_indexings' => 0,
+                    'child_rows' => ['file_indexing_links' => 1], 'file_number_rows' => [], 'detached' => [],
+                ];
+
+                $archiveRow = array_intersect_key($fileRow, array_flip($this->archiveColumns()));
+                unset($archiveRow['id']);
+                $archiveRow = array_merge($archiveRow, [
+                    'file_number'          => $this->clip($fileRow['file_number'], 100),
+                    'plot_number'          => $this->clip($fileRow['plot_number'] ?? null, 100),
+                    'file_indexing_id'     => (int) $record->id,
+                    'duplicate_of'         => $this->clip($duplicateOf, 100),
+                    'reason'               => $this->clip($reason, 500),
+                    'mls_file_no_retained' => 0,
+                    'has_temp_file'        => 1,
+                    'temp_file_no'         => $tempNo,
+                    'source'               => 'block_entry',
+                    'snapshot'             => json_encode($snapshot),
+                    'deleted_counts'       => json_encode($counts),
+                    'moved_by'             => $this->clip($actor, 150),
+                    'moved_by_id'          => Auth::id(),
+                    'moved_at'             => now(),
+                ]);
+                $archiveId = $conn->table('indexing_duplicates')->insertGetId($archiveRow);
+
+                $conn->table('file_indexing_links')->where('id', $link->id)->delete();
+
+                $moved[] = [
+                    'file_number' => $fileRow['file_number'],
+                    'holder' => $link->file_title,
+                    'plot_number' => $link->plot_number,
+                    'temp_file_no' => $tempNo,
+                    'indexing_duplicate_id' => (int) $archiveId,
+                ];
+            }
+
+            if ($holdersChanged) {
+                $update = ['original_holder' => json_encode(array_values($holders)), 'updated_at' => now()];
+                if ($paired) {
+                    $update['current_holder'] = json_encode(array_values($current));
+                }
+                $conn->table('file_indexings')->where('id', $record->id)->update($update);
+            }
+        });
+
+        foreach ($moved as $m) {
+            Log::warning('Block entry moved to indexing_duplicates', $m + ['block_file_indexing_id' => (int) $row->id, 'moved_by' => $actor]);
+            try {
+                app(AuditService::class)->logAction(
+                    'DELETED',
+                    'indexing_duplicate',
+                    $m['indexing_duplicate_id'],
+                    ['file_indexing_id' => (int) $row->id, 'file_number' => $row->file_number, 'block_entry' => $m['holder']],
+                    ['reason' => $reason, 'temp_file_no' => $m['temp_file_no'], 'duplicate_of' => $duplicateOf],
+                    sprintf('Moved block entry %s (%s) of %s to indexing duplicates', $m['holder'], $m['file_number'], $row->file_number)
+                );
+            } catch (\Throwable $e) {
+                Log::warning('IndexingDuplicateService: audit write failed', ['error' => $e->getMessage()]);
+            }
+        }
+
+        return [
+            'status' => 'selection',
+            'type' => 'land',
+            'file_number' => $row->file_number,
+            'moved' => $moved,
+            'failed' => null,
+            'kept' => $entryTotal - count($moved),
+        ];
+    }
+
+    /** A JSON holder list as an array, or null when the value is not a JSON list. */
+    private function decodeHolderList($value): ?array
+    {
+        $decoded = json_decode((string) $value, true);
+
+        return is_array($decoded) && array_is_list($decoded) ? $decoded : null;
+    }
+
+    private function normaliseHolder($value): string
+    {
+        if (!is_scalar($value)) {
+            return '';
+        }
+
+        return mb_strtoupper(trim((string) preg_replace('/\s+/', ' ', (string) $value)));
     }
 
     /**
@@ -1154,6 +1478,29 @@ class IndexingDuplicateService
             return ['status' => 'unreadable', 'file_number' => $archive->file_number];
         }
 
+        // A block entry goes back into its block, so the block record must still be live.
+        if (!empty($snapshot['block_entry_move'])) {
+            $block = $this->liveBlockRecord($snapshot);
+            if (!$block) {
+                return [
+                    'status' => 'block_gone',
+                    'file_number' => $archive->file_number,
+                    'block_file_number' => $snapshot['block_entry']['file_number'] ?? null,
+                ];
+            }
+
+            return [
+                'status' => 'ok',
+                'file_number' => $archive->file_number,
+                'file_title' => $archive->file_title,
+                'temp_file_no' => $archive->temp_file_no,
+                'held_by' => [],
+                'summary' => $this->summariseCounts($this->snapshotCounts($snapshot)),
+                'relink' => [],
+                'block_file_number' => $block->file_number,
+            ];
+        }
+
         $holders = $this->liveHolders($snapshot);
 
         return [
@@ -1190,6 +1537,10 @@ class IndexingDuplicateService
         $restored = [];
         $skipped = [];
         $relinked = [];
+
+        if (!empty($snapshot['block_entry_move'])) {
+            return $this->reverseBlockEntry($archiveId, $archive, $snapshot, $reason, $actor);
+        }
 
         $done = $conn->transaction(function () use ($conn, $archiveId, $snapshot, $actor, &$restored, &$skipped, &$relinked) {
             // Two people reversing at once, or the number taken since the preview.
@@ -1278,6 +1629,102 @@ class IndexingDuplicateService
         ];
     }
 
+    /**
+     * Reverse of moveBlockEntries(): the entry's file_indexing_links row goes back with its
+     * original id, and the holder taken off the record's holder lists goes back at its old
+     * position (when the lists are still JSON lists). The archive row stays, flagged.
+     */
+    private function reverseBlockEntry(int $archiveId, object $archive, array $snapshot, string $reason, string $actor): array
+    {
+        $conn = DB::connection('sqlsrv');
+        $restored = [];
+        $skipped = [];
+
+        $done = $conn->transaction(function () use ($conn, $archiveId, $snapshot, $actor, &$restored, &$skipped) {
+            $lock = $conn->table('indexing_duplicates')->where('id', $archiveId)->lockForUpdate()->first(['id', 'restored_at']);
+            $block = $this->liveBlockRecord($snapshot);
+            if (!$lock || !empty($lock->restored_at) || !$block) {
+                return false;
+            }
+
+            $this->restoreRows($conn, 'file_indexing_links', [(array) $snapshot['block_entry']], $restored, $skipped);
+
+            $change = $snapshot['holder_change'] ?? null;
+            if (is_array($change) && isset($change['original_holder'])) {
+                $record = $conn->table('file_indexings')->where('id', $block->id)->lockForUpdate()->first(['id', 'original_holder', 'current_holder']);
+                $holders = $this->decodeHolderList($record->original_holder ?? null);
+                $current = $this->decodeHolderList($record->current_holder ?? null);
+                if (is_array($holders)) {
+                    $paired = is_array($current) && count($current) === count($holders) && array_key_exists('current_holder', $change) && $change['current_holder'] !== null;
+                    $at = min((int) $change['index'], count($holders));
+                    array_splice($holders, $at, 0, [$change['original_holder']]);
+                    $update = ['original_holder' => json_encode($holders), 'updated_at' => now()];
+                    if ($paired) {
+                        array_splice($current, $at, 0, [$change['current_holder']]);
+                        $update['current_holder'] = json_encode($current);
+                    }
+                    $conn->table('file_indexings')->where('id', $block->id)->update($update);
+                    $restored['file_indexings (holder list)'] = 1;
+                }
+            }
+
+            $conn->table('indexing_duplicates')->where('id', $archiveId)->update([
+                'restored_at' => now(),
+                'restored_by' => $this->clip($actor, 150),
+            ]);
+
+            return true;
+        });
+
+        if (!$done) {
+            return $this->previewReverse($archiveId);
+        }
+
+        Log::warning('Block entry reversed out of indexing_duplicates', [
+            'indexing_duplicate_id' => $archiveId,
+            'file_number' => $archive->file_number,
+            'restored' => $restored,
+            'skipped' => $skipped,
+            'reversed_by' => $actor,
+        ]);
+
+        try {
+            app(AuditService::class)->logAction(
+                'RESTORED',
+                'indexing_duplicate',
+                $archiveId,
+                ['temp_file_no' => $archive->temp_file_no, 'moved_at' => $archive->moved_at, 'moved_by' => $archive->moved_by],
+                ['file_number' => $archive->file_number, 'block_entry' => $archive->file_title, 'restored' => $restored, 'skipped' => $skipped, 'reason' => $reason],
+                sprintf('Reversed block entry %s back into block %s', $archive->file_title, $snapshot['block_entry']['file_number'] ?? $archive->file_number)
+            );
+        } catch (\Throwable $e) {
+            Log::warning('IndexingDuplicateService: reverse audit write failed', ['error' => $e->getMessage()]);
+        }
+
+        return [
+            'status' => 'reversed',
+            'file_number' => $archive->file_number,
+            'file_indexing_id' => (int) $snapshot['block_entry']['file_indexing_id'],
+            'restored' => $restored,
+            'skipped' => $skipped,
+            'relinked' => [],
+        ];
+    }
+
+    /** The live Land Block record a moved block entry came from, or null when it is gone. */
+    private function liveBlockRecord(array $snapshot): ?object
+    {
+        $id = (int) ($snapshot['block_entry']['file_indexing_id'] ?? 0);
+        if ($id <= 0) {
+            return null;
+        }
+
+        return DB::connection('sqlsrv')->table('file_indexings')->where('id', $id)
+            ->where('indexing_type', 'Block')
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->first(['id', 'file_number']);
+    }
+
     private function decodeSnapshot(object $archive): ?array
     {
         $snapshot = json_decode((string) $archive->snapshot, true);
@@ -1324,7 +1771,8 @@ class IndexingDuplicateService
         $bucket = fn (string $key) => array_map(fn ($rows) => count((array) $rows), (array) ($snapshot[$key] ?? []));
 
         return [
-            'file_indexings' => 1,
+            // A block entry move took only the entry's link row, not an indexing record.
+            'file_indexings' => empty($snapshot['block_entry_move']) ? 1 : 0,
             'fileNumber' => count((array) ($snapshot['fileNumber'] ?? [])),
             'customers_staging' => count((array) ($snapshot['customers_staging'] ?? [])),
             'entities_staging' => count((array) ($snapshot['entities_staging'] ?? [])),

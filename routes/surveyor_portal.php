@@ -91,8 +91,34 @@ Route::prefix('kn-mlpp-sg')->name('surveyor-portal.')->group(function () {
                 Route::post('export-gdb', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'gdb'])->middleware('throttle:20,1')->name('gdb');
                 Route::post('gdb-catalog', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'gdbCatalog'])->middleware('throttle:20,1')->name('gdb-catalog');
                 Route::post('gdb-catalog/read', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'gdbCatalogRead'])->middleware('throttle:60,1')->name('gdb-catalog.read');
+                // The map's layer tools (user, 2026-11-23: "own layers on their PC"): layers kept on the surveyor's computer only
+                // (Shapefile / File Geodatabase), domains from the safe KLAES lists. Nothing is stored in KLAES.
+                // Layers on the KLAES server from the portal (2026-11-23): the surveyor's company and KLAES staff see them.
+                Route::get('feature-layers', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'index'])->name('feature-layers.index');
+                Route::post('feature-layers', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'store'])->middleware('throttle:60,1')->name('feature-layers.store');
+                Route::put('feature-layers/{layer}', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'update'])->whereNumber('layer')->name('feature-layers.update');
+                Route::delete('feature-layers/{layer}', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'destroy'])->whereNumber('layer')->name('feature-layers.destroy');
+                Route::put('feature-layers/{layer}/display', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'saveDisplay'])->whereNumber('layer')->name('feature-layers.display');   // 2026-11-24
+                Route::get('map-settings', [\App\Http\Controllers\SurveyorPortal\PortalMapLayerSettingsController::class, 'index'])->name('map-settings.index');
+                Route::put('map-settings/{key}', [\App\Http\Controllers\SurveyorPortal\PortalMapLayerSettingsController::class, 'update'])->where('key', '[A-Za-z0-9_.:\-]{1,80}')->middleware('throttle:240,1')->name('map-settings.update');
+                Route::put('feature-layers/{layer}/representation', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'saveRepresentation'])->whereNumber('layer')->name('feature-layers.representation');   // 2026-11-24
+                Route::post('feature-layers/{layer}/representation/assign', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'assignRule'])->whereNumber('layer')->middleware('throttle:60,1')->name('feature-layers.representation.assign');
+                Route::post('feature-layers/{layer}/plot', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'plot'])->whereNumber('layer')->middleware('throttle:60,1')->name('feature-layers.plot');   // plotting layers on the portal (2026-11-23)
+                Route::post('feature-layers/{layer}/features', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'storeFeature'])->whereNumber('layer')->middleware('throttle:240,1')->name('feature-layers.features.store');
+                Route::post('layer-features/{feature}', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'updateFeature'])->whereNumber('feature')->name('feature-layers.features.update');
+                Route::delete('layer-features/{feature}', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'destroyFeature'])->whereNumber('feature')->name('feature-layers.features.destroy');
+                Route::post('feature-layers/export', [\App\Http\Controllers\SurveyorPortal\FeatureLayerToolsController::class, 'export'])->middleware('throttle:30,1')->name('feature-layers.save-file');   // POST: builds the file from the layer sent, stores nothing
+                Route::get('feature-domains', [\App\Http\Controllers\SurveyorPortal\FeatureLayerToolsController::class, 'domains'])->name('feature-domains.index');
+                Route::get('feature-domains/values', [\App\Http\Controllers\SurveyorPortal\FeatureLayerToolsController::class, 'domainValues'])->middleware('throttle:120,1')->name('feature-domains.values');
                 // Kano GIS layers for the card (parcels without file numbers / deeds details here).
                 Route::get('gis-tiles/{layer}.pmtiles', [\App\Http\Controllers\Survey\GisTilesController::class, 'show'])->where('layer', '[a-z-]+')->name('gis-tiles');
+                Route::get('gis-tables/{layer}', [\App\Http\Controllers\Survey\GisTablesController::class, 'index'])->where('layer', '[a-z-]+')->middleware('throttle:240,1')->name('gis-tables');
+                // Table Options on the GIS tables (2026-11-24): select by filter/attributes, rows by fid, CSV export.
+                Route::get('gis-tables/{layer}/preview', [\App\Http\Controllers\Survey\GisTablesController::class, 'preview'])->where('layer', '[a-z-]+')->middleware('throttle:120,1')->name('gis-tables.preview');
+                Route::get('gis-tables/{layer}/select', [\App\Http\Controllers\Survey\GisTablesController::class, 'select'])->where('layer', '[a-z-]+')->middleware('throttle:240,1')->name('gis-tables.select');
+                Route::get('gis-tables/{layer}/rows', [\App\Http\Controllers\Survey\GisTablesController::class, 'rows'])->where('layer', '[a-z-]+')->middleware('throttle:240,1')->name('gis-tables.rows');
+                Route::get('gis-tables/{layer}/export', [\App\Http\Controllers\Survey\GisTablesController::class, 'export'])->where('layer', '[a-z-]+')->middleware('throttle:60,1')->name('gis-tables.export');
+                Route::get('gis-tables/{layer}/{fid}', [\App\Http\Controllers\Survey\GisTablesController::class, 'feature'])->where('layer', '[a-z-]+')->whereNumber('fid')->middleware('throttle:240,1')->name('gis-tables.feature');
                 Route::get('{plan}', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'show'])->whereNumber('plan')->name('show');
                 Route::post('{plan}/final', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'final'])->whereNumber('plan')->middleware('throttle:20,1')->name('final');
                 Route::get('{plan}/files/{file}', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'stageFile'])->whereNumber(['plan', 'file'])->name('stage-file');

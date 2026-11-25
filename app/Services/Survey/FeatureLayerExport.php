@@ -1,0 +1,258 @@
+<?php
+
+namespace App\Services\Survey;
+
+use App\Models\Survey\SurveyPlanUpload as Plan;
+use Symfony\Component\Process\Process;
+
+/**
+ * Create Feature > Save to this computer (Kunle, 2026-11-23: "you save directly on the server, or on your local machine
+ * as a shapefile, or as a layer inside a geodatabase"). A layer kept on this computer is not stored in KLAES: the map
+ * sends its definition and shapes (already X / Y in the chosen system) and GDAL writes a zipped Shapefile or a layer
+ * inside a zipped File Geodatabase, with the layer's own fields even before it has shapes. Nothing is kept here.
+ * Same GDAL environment as PlanCheckGdb; the converter is resources/gis/layer_export.py.
+ */
+class FeatureLayerExport
+{
+    public const FORMATS = ['shp' => 'Shapefile', 'gdb' => 'File Geodatabase'];
+
+    public const MAX_FEATURES = 5000;
+
+    /**
+     * @param ?array $lists the KLAES lists whose values may go into the file (the portal: FeatureDomainSources::PORTAL;
+     *                      null = any, and domains saved on the maps too)
+     * @return string the zip's path (the caller deletes it after sending)
+     */
+    public function make(array $data, ?array $lists = null): string
+    {
+        if (! PlanCheckGdb::available()) {
+            throw new \RuntimeException('The Shapefile / Geodatabase writer (GDAL) is not installed on this server.');
+        }
+        if (! array_key_exists((string) $data['epsg'], Plan::COORD_SYSTEMS)) {
+            throw new \InvalidArgumentException('Unknown coordinate system.');
+        }
+        $one = $this->layer($data, $lists);
+
+        return $this->run([
+            'format' => $data['format'], 'epsg' => (int) $data['epsg'], 'name' => $data['name'], 'gdb' => $data['gdb'] ?? null,
+            'geometry_type' => $data['geometry_type'], 'fields' => $one['fields'], 'subtypes' => $one['subtypes'], 'features' => $one['features'],
+            'into' => $data['into'] ?? null, 'feature_dataset' => $data['feature_dataset'] ?? null,
+        ]);
+    }
+
+    /**
+     * A plotting layer kept on this computer (Kunle, 2026-11-23): its Points, Lines and Polygon written together, as
+     * three Shapefiles in the zip or three layers inside one File Geodatabase.
+     *
+     * @param array $layers [{name, geometry_type, fields, subtypes, features}] × 3
+     */
+    public function makeMany(array $data, array $layers, ?array $lists = null): string
+    {
+        if (! PlanCheckGdb::available()) {
+            throw new \RuntimeException('The Shapefile / Geodatabase writer (GDAL) is not installed on this server.');
+        }
+        if (! array_key_exists((string) $data['epsg'], Plan::COORD_SYSTEMS)) {
+            throw new \InvalidArgumentException('Unknown coordinate system.');
+        }
+
+        return $this->run([
+            'format' => $data['format'], 'epsg' => (int) $data['epsg'], 'name' => $data['name'], 'gdb' => $data['gdb'] ?? null,
+            // Each layer may name its own feature dataset (a KLAES server geodatabase, 2026-11-24).
+            'layers' => array_map(fn ($l) => ['name' => $l['name'], 'geometry_type' => $l['geometry_type'], 'feature_dataset' => $l['feature_dataset'] ?? null] + $this->layer($l, $lists), array_values($layers)),
+            'into' => $data['into'] ?? null, 'feature_dataset' => $data['feature_dataset'] ?? null,
+        ]);
+    }
+
+    /** One layer's fields (with their domains' values), subtypes and shapes, as the converter takes them. */
+    private function layer(array $data, ?array $lists): array
+    {
+        $type = ['point' => 'Point', 'line' => 'LineString', 'polygon' => 'Polygon'][$data['geometry_type']];
+        // Each field's drop-down with its values, so the file carries it (user, 2026-11-23): a Geodatabase as domains,
+        // a Shapefile as <layer>_domains.csv. The subtypes go with their own defaults and domains.
+        $data['fields'] = array_map(fn ($f) => ['name' => $f['name'], 'type' => $f['type'], 'alias' => mb_substr(trim((string) ($f['alias'] ?? '')), 0, 60) ?: null,
+            'domain' => $this->codes($f['domain'] ?? null, $lists),
+            'default' => is_scalar($f['default'] ?? null) && (string) $f['default'] !== '' ? mb_substr((string) $f['default'], 0, 400) : null], $data['fields']);
+        $data['subtypes'] = $this->subtypes($data['subtypes'] ?? null, array_column($data['fields'], 'name'), $lists);
+        $names = array_column($data['fields'], 'name');
+        $features = [];
+        foreach ((array) ($data['features'] ?? []) as $f) {
+            $g = $f['geometry'] ?? null;
+            if (! is_array($g) || ($g['type'] ?? null) !== $type || ! is_array($g['coordinates'] ?? null)) {
+                continue;
+            }
+            $props = [];
+            foreach ($names as $n) {
+                $v = $f['properties'][$n] ?? null;
+                $props[$n] = is_scalar($v) ? (is_string($v) ? mb_substr($v, 0, 4000) : $v) : null;
+            }
+            $features[] = ['geometry' => ['type' => $type, 'coordinates' => $g['coordinates']], 'properties' => $props];
+            if (count($features) > self::MAX_FEATURES) {
+                throw new \InvalidArgumentException('Too many shapes for one file (limit ' . self::MAX_FEATURES . ').');
+            }
+        }
+
+        return ['fields' => array_values($data['fields']), 'subtypes' => $data['subtypes'], 'features' => $features];
+    }
+
+    /** Runs resources/gis/layer_export.py on the spec; returns the zip's path. */
+    private function run(array $spec): string
+    {
+        $dir = storage_path('app/tmp/feature-layer-export');
+        if (! is_dir($dir)) {
+            mkdir($dir, 0775, true);
+        }
+        foreach (glob($dir . DIRECTORY_SEPARATOR . '*') ?: [] as $old) {   // anything a failed send left behind
+            if (filemtime($old) < time() - 3600) {
+                @unlink($old);
+            }
+        }
+        $base = $dir . DIRECTORY_SEPARATOR . date('YmdHis') . '-' . bin2hex(random_bytes(4));
+        $in = $base . '.json';
+        $out = $base . '.zip';
+        // Into an existing File Geodatabase (Kunle, 2026-11-23: "how can you say geodatabase name instead of the
+        // path?"): the map sends the .gdb chosen on the computer; the layer is added to it (one of the same name is
+        // replaced) and the whole .gdb comes back. Its files sit flat inside the .gdb folder.
+        $existing = null;
+        if (! empty($spec['into'])) {
+            if ($spec['format'] !== 'gdb') throw new \InvalidArgumentException('Only a File Geodatabase can be added to.');
+            $existing = $base . '-in' . DIRECTORY_SEPARATOR . 'existing.gdb';
+            mkdir($existing, 0775, true);
+            foreach ($spec['into'] as $f) {
+                $name = (string) ($f['path'] ?? '');
+                if (! preg_match('/^[A-Za-z0-9 _.\-]{1,120}$/', $name) || $name === '.' || $name === '..') throw new \InvalidArgumentException('The geodatabase has a file that cannot be read: ' . mb_substr($name, 0, 60));
+                $bytes = base64_decode((string) ($f['b64'] ?? ''), true);
+                if ($bytes === false) throw new \InvalidArgumentException('The geodatabase could not be read.');
+                file_put_contents($existing . DIRECTORY_SEPARATOR . $name, $bytes);
+            }
+            $spec['existing_gdb'] = $existing;
+        }
+        unset($spec['into']);
+        file_put_contents($in, json_encode($spec));
+
+        try {
+            $p = new Process([PlanCheckGdb::PYTHON, '-I', resource_path('gis/layer_export.py'), $in, $out]);
+            $p->setTimeout(90);
+            $p->run();
+            if (! $p->isSuccessful() || ! is_file($out)) {
+                throw new \RuntimeException('GDAL could not write the file: ' . trim(mb_substr($p->getErrorOutput() ?: $p->getOutput(), -400)));
+            }
+        } finally {
+            @unlink($in);
+            if ($existing) {
+                array_map('unlink', glob($existing . DIRECTORY_SEPARATOR . '*') ?: []);
+                @rmdir($existing);
+                @rmdir(dirname($existing));
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The feature datasets of a .gdb chosen on the computer, and the feature classes in each (Kunle, 2026-11-23: "if
+     * you are saving inside a feature dataset ... you have to browse to that feature dataset").
+     *
+     * @return array{datasets: string[], classes: array<array{name: string, dataset: ?string}>}
+     */
+    public function datasets(array $into): array
+    {
+        if (! PlanCheckGdb::available()) {
+            throw new \RuntimeException('The Geodatabase reader (GDAL) is not installed on this server.');
+        }
+        $dir = storage_path('app/tmp/feature-layer-export') . DIRECTORY_SEPARATOR . date('YmdHis') . '-' . bin2hex(random_bytes(4)) . '-ds';
+        $gdb = $dir . DIRECTORY_SEPARATOR . 'chosen.gdb';
+        mkdir($gdb, 0775, true);
+        try {
+            foreach ($into as $f) {
+                $name = (string) ($f['path'] ?? '');
+                if (! preg_match('/^[A-Za-z0-9 _.\-]{1,120}$/', $name) || $name === '.' || $name === '..') throw new \InvalidArgumentException('The geodatabase has a file that cannot be read: ' . mb_substr($name, 0, 60));
+                $bytes = base64_decode((string) ($f['b64'] ?? ''), true);
+                if ($bytes === false) throw new \InvalidArgumentException('The geodatabase could not be read.');
+                file_put_contents($gdb . DIRECTORY_SEPARATOR . $name, $bytes);
+            }
+            $p = new Process([PlanCheckGdb::PYTHON, '-I', resource_path('gis/layer_export.py'), '--datasets', $gdb]);
+            $p->setTimeout(60);
+            $p->run();
+            $j = json_decode(trim($p->getOutput()), true);
+            if (! $p->isSuccessful() || ! is_array($j)) {
+                throw new \InvalidArgumentException('That folder could not be read as a File Geodatabase.');
+            }
+
+            return ['datasets' => array_values(array_map('strval', $j['datasets'] ?? [])), 'classes' => array_values($j['classes'] ?? [])];
+        } finally {
+            array_map('unlink', glob($gdb . DIRECTORY_SEPARATOR . '*') ?: []);
+            @rmdir($gdb);
+            @rmdir($dir);
+        }
+    }
+
+    /** The zip's files, for the map to write straight into the folder / .gdb chosen on the computer. */
+    public static function files(string $zip): array
+    {
+        $z = new \ZipArchive();
+        if ($z->open($zip) !== true) throw new \RuntimeException('The file made could not be read back.');
+        $out = [];
+        for ($i = 0; $i < $z->numFiles; $i++) {
+            $n = str_replace('\\', '/', $z->getNameIndex($i));
+            if (str_ends_with($n, '/')) continue;
+            $out[] = ['path' => $n, 'b64' => base64_encode((string) $z->getFromIndex($i))];
+        }
+        $z->close();
+
+        return $out;
+    }
+
+    public const MAX_CODES = 20000;
+
+    /** A field's domain (as the map links it) with its values: [name, codes [[code, description]], note]; null = none. */
+    private function codes($dm, ?array $lists): ?array
+    {
+        if (! is_array($dm) || empty($dm['kind'])) return null;
+        $kind = $dm['kind'];
+        if ($kind === 'table') {
+            $key = (string) ($dm['source'] ?? '');
+            if (! FeatureDomainSources::exists($key) || ($lists !== null && ! in_array($key, $lists, true))) return null;
+            $name = FeatureDomainSources::label($key);
+            if (FeatureDomainSources::isLarge($key)) return ['name' => $name, 'codes' => [], 'note' => 'KLAES list ' . $name . ': too long to include (look it up in KLAES)'];
+            $vals = array_slice(FeatureDomainSources::values($key), 0, self::MAX_CODES);
+
+            return ['name' => $name, 'codes' => array_map(fn ($v) => [$v, $v], $vals), 'note' => 'KLAES list ' . $name];
+        }
+        if ($kind === 'saved') {
+            if ($lists !== null) return null;
+            $link = ['kind' => 'saved', 'id' => (int) ($dm['id'] ?? 0)];
+            $vals = FeatureDomainSources::valuesFor($link);
+            if (! $vals) return null;
+            $desc = FeatureDomainSources::descriptionsFor($link);
+            $d = \App\Models\Survey\SurveyFeatureDomain::find($link['id']);
+
+            return ['name' => mb_substr((string) ($d->name ?? $dm['name'] ?? 'Domain'), 0, 120),
+                'codes' => array_map(fn ($v, $k) => [$v, ($desc[$k] ?? '') !== '' ? $desc[$k] : $v], $vals, array_keys($vals)),
+                'note' => (string) ($d->description ?? '')];
+        }
+        $vals = array_values(array_filter(array_map(fn ($v) => trim((string) $v), (array) ($dm['values'] ?? [])), 'strlen'));
+
+        return $vals ? ['name' => mb_substr((string) ($dm['name'] ?? 'Drop-down values'), 0, 120), 'codes' => array_map(fn ($v) => [$v, $v], array_slice($vals, 0, self::MAX_CODES)), 'note' => ''] : null;
+    }
+
+    /** The layer's subtypes for the file: codes, descriptions, default values and domains (with their values). */
+    private function subtypes($st, array $names, ?array $lists): ?array
+    {
+        if (! is_array($st) || ! in_array($st['field'] ?? null, $names, true)) return null;
+        $items = [];
+        foreach (array_slice((array) ($st['items'] ?? []), 0, 255) as $it) {
+            if (! is_array($it) || ! preg_match('/^-?\d{1,9}$/', (string) ($it['code'] ?? ''))) continue;
+            $defaults = [];
+            foreach ((array) ($it['defaults'] ?? []) as $n => $v) {
+                if (in_array($n, $names, true) && is_scalar($v)) $defaults[$n] = mb_substr((string) $v, 0, 400);
+            }
+            $domains = [];
+            foreach ((array) ($it['domains'] ?? []) as $n => $dm) {
+                if (in_array($n, $names, true) && ($c = $this->codes($dm, $lists))) $domains[$n] = $c;
+            }
+            $items[] = ['code' => (int) $it['code'], 'description' => mb_substr(trim((string) ($it['description'] ?? '')), 0, 120), 'defaults' => (object) $defaults, 'domains' => (object) $domains];
+        }
+
+        return $items ? ['field' => $st['field'], 'default' => (int) ($st['default'] ?? $items[0]['code']), 'items' => $items] : null;
+    }
+}

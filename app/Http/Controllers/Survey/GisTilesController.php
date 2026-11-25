@@ -21,7 +21,8 @@ class GisTilesController extends Controller
         'parcels' => 'kano_parcels',
         'beacons' => 'kano_beacons',
         'roads' => 'kano_roads',
-        'lga' => 'kano_lga',
+        'lga' => 'kano_lga',          // the 44 LGAs (user, 2026-11-24)
+        'state' => 'kano_state',      // the Kano State outline
         'control-beacons' => 'kano_control_beacons',
     ];
 

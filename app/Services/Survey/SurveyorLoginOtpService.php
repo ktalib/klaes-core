@@ -67,6 +67,9 @@ class SurveyorLoginOtpService
      */
     public function requiredFor(SurveyorPortalAccount $account): bool
     {
+        // A demo login signs in on its password alone (user, 2026-11-22).
+        if ($account->is_demo) return false;
+
         return $this->enabled() && ($this->phoneFor($account) !== null || $this->emailFor($account) !== null);
     }
 

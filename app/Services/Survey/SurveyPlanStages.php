@@ -76,6 +76,110 @@ class SurveyPlanStages
         return self::isOwnPlan($u, $plan);
     }
 
+    /**
+     * Stage Reset (user, 2026-11-22): who may set a done stage back. The SG/DSG, the head of the plan's unit, or a
+     * Super Admin; not the surveyor and not the ordinary checkers.
+     */
+    public static function canReset(?User $u, Plan $plan): bool
+    {
+        if (! $u) return false;
+        if ($u->isSuperAdmin() || Plan::isUnitHead($u, (string) $plan->unit)) return true;
+        foreach (Plan::SIGNING_ROLES as $role) {
+            if ($u->canDo($role, 'view')) return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Set one done stage back (2 Check, 3 Final Survey Plan or 4 Sign), on its own (user, 2026-11-22): the later stages
+     * stay done. The furthest stage reached moves the plan back a stage; one below it is reopened (reopened_stages)
+     * and is redone in place. Stage 1 is the upload itself and is not reset. Nothing is deleted: that stage's files
+     * are kept with reset_at, and the reset is recorded with the reason and the plan's values before.
+     */
+    public function reset(Plan $plan, User $by, int $stage, string $reason): Plan
+    {
+        $reason = trim(preg_replace('/\s+/u', ' ', $reason));
+        if ($reason === '') {
+            throw ValidationException::withMessages(['reason' => 'Say why the stage is being reset.']);
+        }
+        if ($stage < Plan::STAGE_CORRECTION || $stage > Plan::STAGE_SIGNED) {
+            throw ValidationException::withMessages(['stage' => 'Only stages 2, 3 and 4 can be reset; stage 1 is the upload itself.']);
+        }
+
+        return $this->write($plan, function () use ($plan, $by, $stage, $reason) {
+            $plan->refresh();
+            $from = $plan->stage_no;
+            if (! $plan->isStageDone($stage)) {
+                throw ValidationException::withMessages(['stage' => "Stage {$stage} of {$plan->upload_ref} is not done, so there is nothing to reset."]);
+            }
+            $before = $plan->only(['stage', 'status', 'check_result', 'check_location', 'check_note', 'checked_by', 'checked_by_name', 'checked_at', 'signing_method', 'reopened_stages']);
+            $before['checked_at'] = $plan->checked_at?->format('Y-m-d H:i:s');
+            // That stage's own files only (a check's marked pages, the final plan, the signed copy).
+            $aside = PlanFile::where('survey_plan_upload_id', $plan->id)->whereNull('reset_at')->where('stage', $stage)->update(['reset_at' => now()]);
+
+            if ($stage === Plan::STAGE_CORRECTION) {
+                $plan->check_result = null;
+                $plan->check_location = null;
+                $plan->check_note = null;
+                $plan->checked_by = null;
+                $plan->checked_by_name = null;
+                $plan->checked_at = null;
+            }
+            if ($stage === Plan::STAGE_SIGNED) {
+                $plan->signing_method = null;
+            }
+            $re = $plan->reopenedStages();
+            if ($stage === $from) {
+                // The furthest stage: the plan steps back; a reopened stage just below it becomes the furthest open one.
+                $top = $stage - 1;
+                while ($top > 1 && in_array($top, $re, true)) $top--;
+                $plan->stage = $top;
+                $re = array_values(array_filter($re, fn ($n) => $n < $top));
+            } else {
+                $re[] = $stage;
+            }
+            sort($re);
+            $plan->reopened_stages = $re ? implode(',', array_unique($re)) : null;
+            $plan->status = $this->statusFor($plan);
+            $plan->saveQuietly();
+
+            \App\Models\Survey\SurveyPlanStageReset::create([
+                'survey_plan_upload_id' => $plan->id, 'reset_stage' => $stage, 'from_stage' => $from,
+                'reason' => mb_substr($reason, 0, 1000), 'before' => $before, 'files_set_aside' => $aside,
+                'reset_by' => $by->id, 'reset_by_name' => mb_substr((string) $by->name, 0, 255),
+            ]);
+
+            $name = Plan::STAGES[$stage];
+            $body = "{$by->name} reset stage {$stage} ({$name}) of {$plan->upload_ref}: {$reason}. " . ($stage === $from ? '' : 'The later stages stay done.');
+            $this->tellUploader($plan, "{$plan->upload_ref} reset to stage {$stage}", $body);
+            $this->tellUnit($plan, "{$plan->upload_ref} reset to stage {$stage}", $body);
+        });
+    }
+
+    /** The status column after a reset: a reopened stage first, otherwise the furthest stage done. */
+    private function statusFor(Plan $plan): string
+    {
+        $re = $plan->reopenedStages();
+        if ($re) return mb_substr('Stage ' . $re[0] . ' Reset', 0, 30);
+        if ($plan->stage_no === Plan::STAGE_CORRECTION) {
+            return $plan->check_result === 'corrections' ? 'Corrections Sent' : 'Checked - No Corrections';
+        }
+
+        return Plan::STAGE_CODES[$plan->stage_no];
+    }
+
+    /** A stage reset on its own is redone in place: the plan keeps the furthest stage it reached. */
+    private function redone(Plan $plan, int $stage): bool
+    {
+        if (! in_array($stage, $plan->reopenedStages(), true)) return false;
+        $re = array_values(array_diff($plan->reopenedStages(), [$stage]));
+        $plan->reopened_stages = $re ? implode(',', $re) : null;
+        $plan->status = $this->statusFor($plan);
+
+        return true;
+    }
+
     /* ----------------------------------------------------------------- the steps */
 
     /**
@@ -85,7 +189,7 @@ class SurveyPlanStages
      */
     public function check(Plan $plan, User $by, string $result, string $location, ?string $note, array $markups = [], ?UploadedFile $file = null): Plan
     {
-        $this->expect($plan, [Plan::STAGE_UPLOADED]);
+        $this->expectOpen($plan, Plan::STAGE_CORRECTION);
         if (! array_key_exists($result, Plan::CHECK_RESULTS)) {
             throw ValidationException::withMessages(['check_result' => 'Say whether there are corrections.']);
         }
@@ -118,9 +222,11 @@ class SurveyPlanStages
             if ($file) {
                 $this->storeUpload($plan, Plan::STAGE_CORRECTION, PlanFile::KIND_CORRECTION, $file, $note, $by, null);
             }
-            $plan->stage = Plan::STAGE_CORRECTION;
-            $plan->status = $corrections ? 'Corrections Sent' : 'Checked - No Corrections';
             $plan->check_result = $result;
+            if (! $this->redone($plan, Plan::STAGE_CORRECTION)) {
+                $plan->stage = Plan::STAGE_CORRECTION;
+                $plan->status = $corrections ? 'Corrections Sent' : 'Checked - No Corrections';
+            }
             $plan->check_location = $location;
             $plan->check_note = $note !== '' ? mb_substr($note, 0, 2000) : null;
             $plan->checked_by = $by->id;
@@ -138,13 +244,15 @@ class SurveyPlanStages
     /** Stage 3: the surveyor's final survey plan (corrected, when there were corrections), to the SG/DSG. */
     public function uploadFinal(Plan $plan, UploadedFile $file, ?User $staff, ?SurveyorPortalAccount $account, ?string $note): Plan
     {
-        $this->expect($plan, [Plan::STAGE_CORRECTION]);
+        $this->expectOpen($plan, Plan::STAGE_FINAL);
         $this->checkFile($file, 'final_file');
 
         return $this->write($plan, function () use ($plan, $file, $staff, $account, $note) {
             $this->storeUpload($plan, Plan::STAGE_FINAL, PlanFile::KIND_FINAL, $file, trim((string) $note) ?: null, $staff, $account);
-            $plan->stage = Plan::STAGE_FINAL;
-            $plan->status = Plan::STAGE_CODES[Plan::STAGE_FINAL];
+            if (! $this->redone($plan, Plan::STAGE_FINAL)) {
+                $plan->stage = Plan::STAGE_FINAL;
+                $plan->status = Plan::STAGE_CODES[Plan::STAGE_FINAL];
+            }
             $plan->saveQuietly();
 
             $this->tellSigners($plan, "Final survey plan {$plan->upload_ref} for signing",
@@ -157,7 +265,7 @@ class SurveyPlanStages
     /** Stage 3 -> 4: the signed copy, digital or manual. */
     public function sign(Plan $plan, User $by, string $method, UploadedFile $file, ?string $note): Plan
     {
-        $this->expect($plan, [Plan::STAGE_FINAL]);
+        $this->expectOpen($plan, Plan::STAGE_SIGNED);
         if (! in_array($method, [Plan::SIGN_DIGITAL, Plan::SIGN_MANUAL], true)) {
             throw ValidationException::withMessages(['signing_method' => 'Choose Digital or Manual signing.']);
         }
@@ -165,9 +273,11 @@ class SurveyPlanStages
 
         return $this->write($plan, function () use ($plan, $by, $method, $file, $note) {
             $this->storeUpload($plan, Plan::STAGE_SIGNED, PlanFile::KIND_SIGNED, $file, trim((string) $note) ?: null, $by, null);
-            $plan->stage = Plan::STAGE_SIGNED;
             $plan->signing_method = $method;
-            $plan->status = Plan::STAGE_CODES[Plan::STAGE_SIGNED];
+            if (! $this->redone($plan, Plan::STAGE_SIGNED)) {
+                $plan->stage = Plan::STAGE_SIGNED;
+                $plan->status = Plan::STAGE_CODES[Plan::STAGE_SIGNED];
+            }
             $plan->saveQuietly();
 
             $how = $method === Plan::SIGN_DIGITAL ? 'digitally' : 'by hand';
@@ -215,6 +325,14 @@ class SurveyPlanStages
     }
 
     /* ----------------------------------------------------------------- plumbing */
+
+    /** The stage must be open: the next one, or one reset on its own. */
+    private function expectOpen(Plan $plan, int $stage): void
+    {
+        if (! $plan->isStageOpen($stage)) {
+            throw ValidationException::withMessages(['stage' => "{$plan->upload_ref} is at {$plan->stage_label} ({$plan->stage_status}); that step is not open now."]);
+        }
+    }
 
     private function expect(Plan $plan, array $stages): void
     {

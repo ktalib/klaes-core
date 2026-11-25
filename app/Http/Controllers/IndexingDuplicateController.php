@@ -501,6 +501,15 @@ class IndexingDuplicateController extends Controller
                     'held_by' => $result['held_by'],
                     'message' => $result['file_number'] . ' cannot be reversed: a live indexed file holds this number.',
                 ], 409);
+            case 'block_gone':
+                return response()->json([
+                    'success' => false,
+                    'message' => sprintf(
+                        '%s was moved out of a Land Block and goes back into that block, but the block record (%s) is no longer live. Reverse the block first.',
+                        $result['file_number'],
+                        $result['block_file_number'] ?: 'unknown'
+                    ),
+                ], 409);
         }
 
         return null;

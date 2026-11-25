@@ -26,7 +26,7 @@ use Illuminate\Validation\Rule;
 
 class CreateFileTrackerController extends Controller
 {
-    /** Quick Search File Requests email the SCB Monitors only while this is true. */
+    /** Quick Search File Requests email the Registry Monitors only while this is true. */
     private const FILE_REQUEST_EMAILS_ENABLED = false;
 
     /**
@@ -3136,7 +3136,7 @@ HTML;
             // Which monitor a request for this file goes to: 'ARCHIVE' | 'SCB'.
             'search_desk'      => $result['search_desk'] ?? 'SCB',
             // Flag set when this file number exists in the missing_files table.
-            // When true, the "Send Blind Request to SCB Monitor" button changes to
+            // When true, the "Send Blind Request to Registry Monitor" button changes to
             // "Send Blind Request to the Original Registry" and saves without SCB.
             'is_missing_file'  => (bool) ($result['is_missing_file'] ?? false),
             // True when a FileIndexing row exists for this file number. Combined with
@@ -3231,7 +3231,7 @@ HTML;
 
     /**
      * Create a File Request (FR) from web Quick Search and route it to the
-     * SCB Monitors (the mobile-only file searchers) via in-app notification
+     * Registry Monitors (the mobile-only file searchers) via in-app notification
      * + email.
      * POST /create-file-tracker/file-request
      */
@@ -3326,8 +3326,8 @@ HTML;
                 return response()->json([
                     'success'   => false,
                     'duplicate' => true,
-                    'message'   => 'This file has already been requested and sent to '
-                        . ($existing->deskOrDefault() === FileSearchRequest::DESK_ARCHIVE ? 'the Archive Monitor.' : 'SCB.'),
+                    'message'   => 'This file has already been requested and sent to the '
+                        . FileSearchRequest::monitorName($existing->deskOrDefault()) . '.',
                     'existing'  => $this->frDuplicatePayload($existing),
                 ], 200);
             }
@@ -3439,9 +3439,9 @@ HTML;
             return response()->json([
                 'success' => true,
                 'data'    => ['request_no' => $fr->request_no, 'id' => $fr->id, 'search_desk' => $fr->search_desk],
-                'message' => $fr->search_desk === FileSearchRequest::DESK_ARCHIVE
-                    ? 'File Request sent to the Archive Monitor.'
-                    : 'File Request sent to SCB Monitors.',
+                'message' => $fr->deskOrDefault() === FileSearchRequest::DESK_SCB
+                    ? 'File Request sent to Registry Monitors.'
+                    : 'File Request sent to the ' . FileSearchRequest::monitorName($fr->deskOrDefault()) . '.',
             ], 201);
         } catch (Exception $e) {
             Log::error('sendFileRequest failed', ['error' => $e->getMessage()]);
@@ -3535,7 +3535,7 @@ HTML;
 
     /**
      * Notify the monitors of the request's desk (in-app; email is off): the Archive
-     * Monitor for an archive-range file, the SCB Monitor for everything else.
+     * Monitor for an archive-range file, the Registry Monitor for everything else.
      */
     protected function notifyScbMonitors(FileSearchRequest $fr, string $requesterName): void
     {
@@ -3566,14 +3566,14 @@ HTML;
                     ['module' => 'file_search_request', 'enabled_email' => false]
                 );
 
-                // File Request emails to SCB Monitors are switched off (2026-10-09, on
+                // File Request emails to Registry Monitors are switched off (2026-10-09, on
                 // request); the monitors still get the in-app notification above.
                 if (self::FILE_REQUEST_EMAILS_ENABLED && !empty($monitor->email)) {
                     \Illuminate\Support\Facades\Mail::to($monitor->email)
                         ->send(new FileSearchRequestIssued($fr, $requesterName));
                 }
             } catch (\Throwable $e) {
-                Log::warning('Failed to notify SCB Monitor of File Request', [
+                Log::warning('Failed to notify Registry Monitor of File Request', [
                     'fr_id' => $fr->id, 'monitor_id' => $monitor->id, 'error' => $e->getMessage(),
                 ]);
             }

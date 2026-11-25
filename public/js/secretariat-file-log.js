@@ -25,6 +25,15 @@ window.secretariatFileLog = function (config) {
     const SCAN_MIN_LENGTH = 4;
     const SCAN_IDLE_MS = 160;
 
+    // Speed (user, 2026-11-24: "the search is taking too long", Per page slow). The register redrew by
+    // filtering every row again for every row it drew: about 45,000 rebuilds of the rows' search text,
+    // 8 s per key typed in the Filter box and 11 s for Per page while filtering. Now a row's search text
+    // is built once (rows are replaced, never changed, when the lists load), and the rows a tab shows
+    // are worked out once per change of what they depend on.
+    const searchTextCache = new WeakMap();
+    let topRowsMemo = { key: null, lists: null, rows: [] };
+    const rawOf = (o) => (window.Alpine && Alpine.raw ? Alpine.raw(o) : o);
+
     // <i data-lucide="log-in" class="w-4 h-4"> -> inline SVG, for this root only.
     const renderLucide = (root) => {
         if (!window.lucide || !lucide.icons || !lucide.createElement) return;
@@ -357,6 +366,9 @@ window.secretariatFileLog = function (config) {
         // `silent`: an automatic refresh, so a failure is not shown as a pop-up every tick.
         async loadLists(silent = false) {
             if (!this.office) return;
+            // Only the newest request may fill the lists: while someone types, an older (slower)
+            // search could otherwise answer last and show the wrong rows (user, 2026-11-24).
+            const seq = this._listsSeq = (this._listsSeq || 0) + 1;
             this.listsLoading = true;
             try {
                 const params = { office: this.office, days: this.days };
@@ -367,6 +379,7 @@ window.secretariatFileLog = function (config) {
                 if (q) params.q = q;
                 this._lastSearch = q;
                 const data = await this.request(this.urls.lists + '?' + new URLSearchParams(params));
+                if (seq !== this._listsSeq) return;
                 const pending = (data.pending || []).map(r => ({ ...r, bucket: 'pending' }));
                 const held = (data.held || []).map(r => ({ ...r, bucket: 'held' }));
                 // Memo: the letters, memos and other non-files at this office, waiting or held.
@@ -376,6 +389,7 @@ window.secretariatFileLog = function (config) {
                 this.lists = { pending, held, sent: data.sent || [], memo, elsewhere };
                 this.lastRefreshed = new Date();
             } catch (e) {
+                if (seq !== this._listsSeq) return;
                 if (e.sessionExpired) {
                     // Once, even on an automatic refresh or a search.
                     if (!this._sessionWarned) this.notify('error', e.message);
@@ -383,7 +397,7 @@ window.secretariatFileLog = function (config) {
                 } else if (silent) console.warn('[File Movement] auto refresh failed:', e.message);
                 else this.notify('error', e.message);
             } finally {
-                this.listsLoading = false;
+                if (seq === this._listsSeq) this.listsLoading = false;
             }
         },
 
@@ -487,6 +501,15 @@ window.secretariatFileLog = function (config) {
         // Files sent to units of one department collapse into one row, where the first of
         // them was (user, 2026-11-04). A department with one file stays a plain row.
         topRows() {
+            // Read every input here, so Alpine still knows what the rows depend on.
+            const key = [this.tab, this.sub, this.incomingView, this.filter, this.memoFilter, this.dateFrom, this.dateTo].join('\u0001');
+            const lists = rawOf(this.lists);
+            if (topRowsMemo.key === key && topRowsMemo.lists === lists) return topRowsMemo.rows;
+            const rows = this.buildTopRows();
+            topRowsMemo = { key, lists, rows };
+            return rows;
+        },
+        buildTopRows() {
             const rows = this.visibleRows();
             const groupOf = (r) => (r.to_unit && r.to_department && !r.elsewhere ? r.to_department : null);
             const groups = {};
@@ -511,8 +534,9 @@ window.secretariatFileLog = function (config) {
         pagedItems() {
             const searching = String(this.filter || '').trim() !== '';
             const items = [];
-            this.topRows().slice(this.pageOffset(), this.pageOffset() + this.perPage).forEach((r, i) => {
-                const sn = String(this.pageOffset() + i + 1);
+            const offset = this.pageOffset();
+            this.topRows().slice(offset, offset + this.perPage).forEach((r, i) => {
+                const sn = String(offset + i + 1);
                 if (!r.group) {
                     items.push({ key: r.row_key || r.id, sn, rows: [r] });
                     return;
@@ -747,6 +771,15 @@ window.secretariatFileLog = function (config) {
         },
 
         rowSearchText(r) {
+            const raw = rawOf(r);
+            let text = searchTextCache.get(raw);
+            if (text === undefined) {
+                text = this.buildRowSearchText(r);
+                searchTextCache.set(raw, text);
+            }
+            return text;
+        },
+        buildRowSearchText(r) {
             const bucket = r.bucket === 'pending' ? 'awaiting receipt' : (r.bucket === 'held' ? 'held here' : '');
             return [
                 r.file_number, r.related_file_number, r.file_title, r.tracking_id, r.log_id,

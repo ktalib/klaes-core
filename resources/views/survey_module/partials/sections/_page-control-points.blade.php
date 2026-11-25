@@ -279,6 +279,12 @@
                 <input type="number" name="coord_y" value="{{ $val('coord_y') !== null ? (float) $val('coord_y') : '' }}" step="any" inputmode="decimal"
                        placeholder="e.g. 1325678.450" class="@error('coord_y') is-invalid @enderror" />
             </div>
+            <div>
+                {{-- Z (height), straight after Y; optional, as not every beacon has one (user, 2026-11-22). --}}
+                <label>Z (Height) <span class="br-sub" style="display:inline;">optional</span></label>
+                <input type="number" name="coord_z" value="{{ $val('coord_z') !== null ? (float) $val('coord_z') : '' }}" step="any" inputmode="decimal"
+                       placeholder="e.g. 478.250" class="@error('coord_z') is-invalid @enderror" />
+            </div>
         </div>
     </fieldset>
 
@@ -417,6 +423,7 @@
                     <th>Location</th>
                     <th>X</th>
                     <th>Y</th>
+                    <th>Z</th>
                     <th>Teller No.</th>
                     <th>Amount (₦)</th>
                     <th>Date Received</th>
@@ -450,6 +457,7 @@
                         <td>{{ $row->resolvedStreet('prop_') ?: '—' }}</td>
                         <td style="white-space:nowrap;">{{ $row->coord_x !== null ? rtrim(rtrim(number_format((float) $row->coord_x, 4, '.', ''), '0'), '.') : '—' }}</td>
                         <td style="white-space:nowrap;">{{ $row->coord_y !== null ? rtrim(rtrim(number_format((float) $row->coord_y, 4, '.', ''), '0'), '.') : '—' }}</td>
+                        <td style="white-space:nowrap;">{{ $row->coord_z !== null ? rtrim(rtrim(number_format((float) $row->coord_z, 4, '.', ''), '0'), '.') : '—' }}</td>
                         <td>
                             {{ $row->teller_no ?: '—' }}
                         </td>
@@ -534,6 +542,7 @@
                                 <td>{{ $rowStreet }}</td>
                                 <td style="white-space:nowrap;">{{ $row->coord_x !== null ? rtrim(rtrim(number_format((float) $row->coord_x, 4, '.', ''), '0'), '.') : '—' }}</td>
                                 <td style="white-space:nowrap;">{{ $row->coord_y !== null ? rtrim(rtrim(number_format((float) $row->coord_y, 4, '.', ''), '0'), '.') : '—' }}</td>
+                                <td style="white-space:nowrap;">{{ $row->coord_z !== null ? rtrim(rtrim(number_format((float) $row->coord_z, 4, '.', ''), '0'), '.') : '—' }}</td>
                                 <td>{{ $row->teller_no ?: '—' }}</td>
                                 <td style="text-align:right;color:var(--gray-400);">—</td>
                                 <td style="white-space:nowrap;">{{ optional($row->date_received)->format('d/m/Y') ?: '—' }}</td>
@@ -544,7 +553,7 @@
                     @endif
                 @empty
                     <tr>
-                        <td colspan="21" style="text-align:center;padding:28px;color:var(--gray-500);">
+                        <td colspan="22" style="text-align:center;padding:28px;color:var(--gray-500);">
                             <i class="fas fa-map-pin" style="font-size:24px;display:block;margin-bottom:8px;opacity:.4;"></i>
                             No control point issues recorded{{ request()->hasAny(['q', 'layout', 'year', 'quarter', 'month', 'status']) ? ' for this selection' : ' yet' }}.
                             @if ($brCan['create'])<a href="#" onclick="brOpenNew();return false;">Record one</a>.@endif
@@ -583,6 +592,7 @@
                     <th>Location</th>
                     <th>X</th>
                     <th>Y</th>
+                    <th>Z</th>
                     <th>Teller No.</th>
                     <th>Issue Entry</th>
                 </tr>
@@ -605,6 +615,7 @@
                         <td>{{ $line ? ($line->resolvedStreet('prop_') ?: '—') : '—' }}</td>
                         <td style="white-space:nowrap;">{{ $line?->coord_x !== null ? rtrim(rtrim(number_format((float) $line?->coord_x, 4, '.', ''), '0'), '.') : '—' }}</td>
                         <td style="white-space:nowrap;">{{ $line?->coord_y !== null ? rtrim(rtrim(number_format((float) $line?->coord_y, 4, '.', ''), '0'), '.') : '—' }}</td>
+                        <td style="white-space:nowrap;">{{ $line?->coord_z !== null ? rtrim(rtrim(number_format((float) $line?->coord_z, 4, '.', ''), '0'), '.') : '—' }}</td>
                         <td>{{ $line?->teller_no ?: '—' }}</td>
                         <td style="white-space:nowrap;">
                             @if ($line)
@@ -616,7 +627,7 @@
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="16" style="text-align:center;padding:28px;color:var(--gray-500);">
+                        <td colspan="17" style="text-align:center;padding:28px;color:var(--gray-500);">
                             No control point numbers{{ request()->hasAny(['q', 'layout', 'year', 'quarter', 'month', 'status']) ? ' for this selection' : ' issued yet' }}.
                         </td>
                     </tr>

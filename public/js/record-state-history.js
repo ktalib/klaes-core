@@ -90,14 +90,14 @@
             // Updated By / Date Updated read as they did at this version.
             const by = copy.querySelector('[data-record-updated-by]');
             const at = copy.querySelector('[data-record-updated-at]');
-            if (by) by.textContent = version.is_original ? '—' : (version.by || 'Unknown');
+            if (by) by.textContent = version.is_original ? '—' : (version.by || '—');
             if (at) at.textContent = version.is_original ? '—' : (version.at || '—');
 
             // OSS versions say which screen made them; their V1 is the commissioning.
             const what = version.is_original ? (version.via !== undefined ? 'Commissioned by' : 'Created by') : 'Edited by';
             const via = version.via ? ` · ${escapeHtml(version.via)}` : '';
             const label = `<div class="rsv-label"><span class="rsv-tag rsv-tag-old">V${escapeHtml(version.version)}</span>
-                <span class="rsv-sub">${what} ${escapeHtml(version.by || 'unknown')}${version.at ? ` · ${escapeHtml(version.at)}` : ''}${via}</span></div>`;
+                <span class="rsv-sub">${version.by ? `${what} ${escapeHtml(version.by)}` : what.replace(/ by$/, '')}${version.at ? ` · ${escapeHtml(version.at)}` : ''}${via}</span></div>`;
             const fileNo = copy.querySelector('[data-rsv-file-no]');
             const stateCell = copy.querySelector('[data-record-state-cell]');
             if (fileNo) fileNo.insertAdjacentHTML('afterend', label);

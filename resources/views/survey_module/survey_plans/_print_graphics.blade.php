@@ -34,6 +34,9 @@
   <button type="button" data-pg-tool="select" title="Select: click a graphic to move or delete it (double-click text to change it), or click a label on the plan to take it off the print">&#8598;&nbsp;Select</button>
   <button type="button" id="pgDel" disabled title="Delete what is selected (or press Delete)">&#128465;&nbsp;Delete</button>
   <button type="button" id="pgRestore" disabled title="Put back the plan labels taken off this print">Restore labels</button>
+  {{-- Step back / Reset (Kunle, 2026-11-22): undo the last change, or put the plan back as first drawn. Nothing is stored until Save. --}}
+  <button type="button" id="pgUndo" disabled title="Step back: undo the last change (Ctrl+Z)">&#8630;&nbsp;Step back</button>
+  <button type="button" id="pgReset" title="Reset: take off every graphic and put back every label, as the plan was first drawn">&#10227;&nbsp;Reset</button>
   <button type="button" class="save" id="pgSave" disabled>Save graphics</button>
   <span class="pg-msg" id="pgMsg"></span>
 </div>
@@ -59,7 +62,15 @@ document.addEventListener('DOMContentLoaded', function () {
 
   var el = function (name, attrs, parent) { var e = document.createElementNS(NS, name); for (var k in attrs) e.setAttribute(k, attrs[k]); (parent || layer).appendChild(e); return e; };
   var say = function (t) { msg.textContent = t || ''; };
-  var setDirty = function () { dirty = true; saveBtn.disabled = false; say('Not saved yet.'); };
+  // Every change pushes the state before it, so Step back can walk back one change at a time.
+  var undoBtn = document.getElementById('pgUndo'), resetBtn = document.getElementById('pgReset');
+  var snap = function () { return JSON.stringify({ items: items, hidden: hidden }); };
+  var history = [], last = null;
+  var setDirty = function () {
+    if (last !== null) { var now = snap(); if (now !== last) { history.push(last); if (history.length > 200) history.shift(); last = now; } }
+    undoBtn.disabled = history.length === 0;
+    dirty = true; saveBtn.disabled = false; say('Not saved yet.');
+  };
   var pt = function (ev) { var m = svg.getScreenCTM().inverse(); var q = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(m); return [Math.round(q.x * 100) / 100, Math.round(q.y * 100) / 100]; };
 
   var draw = function () {
@@ -161,8 +172,30 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!pending) { pending = { t: tool, p: q }; say(tool === 'arrow' ? 'Click where the arrow ends.' : 'Click the opposite corner.'); return; }
     items.push({ t: tool, p: [pending.p, q] }); pending = null; setDirty(); say('Not saved yet.'); draw();
   });
+  var restoreState = function (s) {
+    var o = JSON.parse(s); items = o.items; hidden = o.hidden; last = s;
+    selected = null; pending = null; drag = null;
+    applyHidden(); draw();
+    undoBtn.disabled = history.length === 0;
+    dirty = true; saveBtn.disabled = false;
+  };
+  var stepBack = function () {
+    if (!history.length) return;
+    restoreState(history.pop());
+    say(history.length ? 'Stepped back. Not saved yet.' : 'Stepped back to the start. Not saved yet.');
+  };
+  undoBtn.addEventListener('click', stepBack);
+  resetBtn.addEventListener('click', function () {
+    if (!items.length && !hidden.length) { say('Nothing to reset.'); return; }
+    if (!confirm('Reset: take off every graphic and put back every label on this print? Step back undoes it; nothing is stored until you save.')) return;
+    history.push(snap());
+    restoreState(JSON.stringify({ items: [], hidden: [] }));
+    say('Reset. Not saved yet.');
+  });
+
   document.addEventListener('keydown', function (ev) {
     if (/INPUT|SELECT|TEXTAREA/.test((ev.target || {}).tagName || '')) return;
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && (ev.key === 'z' || ev.key === 'Z')) { ev.preventDefault(); stepBack(); return; }
     if ((ev.key === 'Delete' || ev.key === 'Backspace') && selected !== null) { ev.preventDefault(); removeSelected(); }
     if (ev.key === 'Escape') { if (pending) { pending = null; draw(); } else if (tool) setTool(tool); }
   });
@@ -180,7 +213,7 @@ document.addEventListener('DOMContentLoaded', function () {
   });
   // Changing the scale reloads the page: keep unsaved graphics from being lost without a word.
   window.addEventListener('beforeunload', function (ev) { if (dirty) { ev.preventDefault(); ev.returnValue = ''; } });
-  applyHidden(); draw();
+  applyHidden(); draw(); last = snap();
 });
 </script>
 @endif

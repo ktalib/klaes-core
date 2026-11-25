@@ -834,10 +834,8 @@
                                                 </span>
                                                 @endif
 
-                                                {{-- Master Delete un-issues the RofO and leaves the
-                                                     recommendation standing, approved and ready to be
-                                                     generated again. To erase the record itself, use the
-                                                     Master Delete on the Land Recommendation screen.
+                                                {{-- Master Delete erases the recommendation and its RofO
+                                                     (if generated), same as the Land Recommendation screen.
                                                      Supper Admin only — the server enforces it too. --}}
                                                 @if(auth()->user()?->assign_role === 'Supper Admin')
                                                 <div class="border-t border-slate-100 my-1"></div>
@@ -1157,24 +1155,23 @@
 
 <script>
     /**
-     * Master Delete for a land RofO — the ISSUANCE only. The recommendation stays
-     * approved and can be generated again; erasing the record itself is the Master
-     * Delete on the Land Recommendation screen.
+     * Master Delete for a land RofO — the recommendation AND its RofO, if one was
+     * generated. The same delete as the Land Recommendation screen's.
      */
     function masterDeleteLandRofo(id, fileNumber) {
         MasterDelete.confirm({
             url: '/land-rofos/' + id + '/master-destroy',
             reference: fileNumber,
             title: 'Master Delete RofO',
-            lead: 'This permanently un-issues the RofO for <b>' + fileNumber + '</b>. It cannot be undone.',
+            lead: 'This permanently deletes the recommendation for <b>' + fileNumber + '</b> and its RofO. It cannot be undone.',
             targets: [
-                'RofO status, generation date and date of issue',
-                "The RofO's own survey fees, development charge and surveyor flags",
+                'The recommendation record',
+                'The RofO, if generated — status, dates and date of issue',
                 'Its PRA transaction',
                 'Its security paper code (released, or retired if already printed)',
                 'Its print history, white copies included'
             ],
-            keeps: 'The recommendation itself is kept, approved, and can be generated again.'
+            keeps: 'The file number, its indexing and any deed registered against it are untouched.'
         });
     }
 </script>

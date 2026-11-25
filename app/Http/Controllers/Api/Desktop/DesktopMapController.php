@@ -13,7 +13,7 @@ use Illuminate\Http\JsonResponse;
  */
 class DesktopMapController extends Controller
 {
-    private const GIS = ['kano_parcels', 'kano_beacons', 'kano_roads', 'kano_lga', 'kano_control_beacons'];
+    private const GIS = ['kano_parcels', 'kano_beacons', 'kano_roads', 'kano_lga', 'kano_control_beacons', 'kano_state'];
     private const TILE_SETS = ['kano' => 'kano-imagery', 'ortho' => 'kano-metro-ortho'];
 
     /** What the server has: GIS layer names, and each imagery set's tiles.json (bounds, zooms, format). */

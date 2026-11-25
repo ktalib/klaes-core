@@ -2258,7 +2258,7 @@ HTML;
             'can_log'          => (bool) ($result['can_log'] ?? false),
             'is_blind'         => (bool) ($result['is_blind'] ?? false),
             // Flag set when this file number exists in the missing_files table.
-            // When true, the "Send Blind Request to SCB Monitor" button changes to
+            // When true, the "Send Blind Request to Registry Monitor" button changes to
             // "Send Blind Request to the Original Registry" and saves without SCB.
             'is_missing_file'  => (bool) ($result['is_missing_file'] ?? false),
             // True when a FileIndexing row exists for this file number. Combined with
@@ -2310,7 +2310,7 @@ HTML;
 
     /**
      * Create a File Request (FR) from web Quick Search and route it to the
-     * SCB Monitors (the mobile-only file searchers) via in-app notification
+     * Registry Monitors (the mobile-only file searchers) via in-app notification
      * + email.
      * POST /create-file-tracker/file-request
      */
@@ -2502,7 +2502,7 @@ HTML;
             return response()->json([
                 'success' => true,
                 'data'    => ['request_no' => $fr->request_no, 'id' => $fr->id],
-                'message' => 'File Request sent to SCB Monitors.',
+                'message' => 'File Request sent to Registry Monitors.',
             ], 201);
         } catch (Exception $e) {
             Log::error('sendFileRequest failed', ['error' => $e->getMessage()]);
@@ -2594,11 +2594,11 @@ HTML;
     }
 
     /**
-     * Notify every SCB Monitor (in-app + email) about a new File Request.
+     * Notify every Registry Monitor (in-app + email) about a new File Request.
      */
     protected function notifyScbMonitors(FileSearchRequest $fr, string $requesterName): void
     {
-        // SCB Monitors are users flagged with fr_permissions = 'SCB'
+        // Registry Monitors are users flagged with fr_permissions = 'SCB'
         // (set via the Digital File Request Permissions section on the user form).
         $monitors = User::where('fr_permissions', 'SCB')
             ->where(function ($q) {
@@ -2634,7 +2634,7 @@ HTML;
                         ->send(new FileSearchRequestIssued($fr, $requesterName));
                 }
             } catch (\Throwable $e) {
-                Log::warning('Failed to notify SCB Monitor of File Request', [
+                Log::warning('Failed to notify Registry Monitor of File Request', [
                     'fr_id' => $fr->id, 'monitor_id' => $monitor->id, 'error' => $e->getMessage(),
                 ]);
             }

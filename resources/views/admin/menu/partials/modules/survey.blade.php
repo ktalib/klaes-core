@@ -342,7 +342,7 @@
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="survey-gis">
           {{-- Digital Map (CR 201102026 item 1h): the Digital Plotting map as a tool. --}}
-          <a href="{{ route('survey-module.tools.digital-map') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') ? 'active' : '' }}">
+          <a href="{{ route('survey-module.tools.digital-map') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') && request('url') !== 'cadastral' ? 'active' : '' }}">
             <i data-lucide="map" class="h-3.5 w-3.5 text-pink-400"></i>
             <span>Digital Map</span>
           </a>
@@ -470,7 +470,7 @@
 
         {{-- f. Survey Plan Management (was Survey Plan Upload; Recording 5, 2026-11-16): Manual Upload or Digital Plotting, sent to GKN or Examination/Verification. --}}
         @if($svRecords || $svGkn || $svExaminationVerification || $svPublic || $hasRole('Survey - SG'))
-        <a data-tab-card="survey-plan-management" href="{{ route('survey-module.survey-plans.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.survey-plans.*') && ! request()->routeIs('survey-module.survey-plans.portal', 'survey-module.survey-plans.signing') && empty($spFrom) ? 'active' : '' }}">
+        <a data-tab-card="survey-plan-management" href="{{ route('survey-module.survey-plans.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.survey-plans.*') && ! request()->routeIs('survey-module.survey-plans.portal', 'survey-module.survey-plans.signing') && empty($spFrom) && ! in_array(request('url'), ['cadastral', 'cadastral-charting'], true) ? 'active' : '' }}">
           <i data-lucide="upload" class="h-4 w-4 text-pink-500"></i>
           <span>Survey Plan Management</span>
         </a>

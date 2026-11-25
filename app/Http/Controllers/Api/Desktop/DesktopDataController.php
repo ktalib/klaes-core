@@ -39,6 +39,19 @@ class DesktopDataController extends Controller
         return response()->json(['data' => $this->plan($plan)]);
     }
 
+    /** The map's Layout View of a plan, shared with the web map (user, 2026-11-25: saved per plan). */
+    public function layout(Plan $plan, \App\Services\Survey\PlanLayouts $layouts): JsonResponse
+    {
+        return response()->json(['data' => $layouts->get($plan)]);
+    }
+
+    public function saveLayout(\Illuminate\Http\Request $r, Plan $plan, \App\Services\Survey\PlanLayouts $layouts): JsonResponse
+    {
+        $r->validate(['layout' => 'required']);
+
+        return response()->json(['data' => $layouts->save($plan, $r->input('layout'), $r->user()->id, 'desktop'), 'message' => 'Layout saved.']);
+    }
+
     /** The uploaded plan file (the web's survey-plans.file), from the private disk. */
     public function file(Plan $plan)
     {
@@ -70,7 +83,8 @@ class DesktopDataController extends Controller
             $part = $db->table($table)->whereNull('deleted_at')->whereNotNull('coord_x')->whereNotNull('coord_y')
                 ->whereBetween('coord_x', [100000, 999999.9999])->whereBetween('coord_y', [1000000, 1999999.9999])
                 ->when($since, fn ($w) => $w->where('updated_at', '>', $since))
-                ->select('beacon_from as beacon_no', 'coord_x as x', 'coord_y as y', 'plan_no', 'prop_district as district', 'updated_at', 'id',
+                // coord_z: the height (2026-11-22), optional; the desktop puts it in a blank Z on Digital Plotting.
+                ->select('beacon_from as beacon_no', 'coord_x as x', 'coord_y as y', 'coord_z as z', 'plan_no', 'prop_district as district', 'updated_at', 'id',
                     DB::raw("'" . $kind . "' as kind"));
             $q = $q ? $q->unionAll($part) : $part;
         }
@@ -82,6 +96,7 @@ class DesktopDataController extends Controller
         $more = $rows->count() > $per;
         $data = $rows->take($per)->filter(fn ($b) => SurveyCoordinates::isEasting((float) $b->x) && SurveyCoordinates::isNorthing((float) $b->y))
             ->map(fn ($b) => ['beacon_no' => trim((string) $b->beacon_no), 'x' => (float) $b->x, 'y' => (float) $b->y, 'crs' => '26332',
+                'z' => is_numeric($b->z) ? (float) $b->z : null,
                 'kind' => $b->kind, 'plan_no' => $b->plan_no, 'district' => $b->district, 'updated_at' => $b->updated_at])
             ->filter(fn ($b) => $b['beacon_no'] !== '')->values();
 
@@ -112,7 +127,8 @@ class DesktopDataController extends Controller
             'has_file' => (bool) $p->file_path, 'source' => $p->source, 'uploaded_by_name' => $p->uploaded_by_name,
             'created_at' => optional($p->created_at)->toDateTimeString(), 'updated_at' => optional($p->updated_at)->toIso8601String(),
             'reference_beacons' => $p->referenceBeacons->map(fn ($b) => ['beacon_no' => $b->beacon_no, 'coord_x' => $b->coord_x !== null ? (float) $b->coord_x : null,
-                'coord_y' => $b->coord_y !== null ? (float) $b->coord_y : null, 'source' => $b->source])->values(),
+                'coord_y' => $b->coord_y !== null ? (float) $b->coord_y : null,
+                'coord_z' => is_numeric($b->coord_z) ? (float) $b->coord_z : null, 'source' => $b->source])->values(),
         ];
     }
 }

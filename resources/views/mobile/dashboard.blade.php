@@ -426,11 +426,11 @@
       <div class="quick-action-btn" onclick="setActiveTab('scanner')">
         <div class="qa-ic"><i class="fas fa-qrcode"></i></div><span>Scan QR</span>
       </div>
-      {{-- SCB Monitors don't raise searches — they work the request queue — so the
+      {{-- Registry Monitors don't raise searches — they work the request queue — so the
            Quick Search shortcut is replaced by one into their File Requests View. --}}
       @if($isScbMonitor && !auth()->user()->isSuperAdmin())
       <div class="quick-action-btn" onclick="setActiveTab('requests')">
-        <div class="qa-ic"><i class="fas fa-inbox"></i></div><span>{{ $frDesk === 'ARCHIVE' ? 'Archive View' : 'SCB View' }}</span>
+        <div class="qa-ic"><i class="fas fa-inbox"></i></div><span>{{ $frDesk === 'ARCHIVE' ? 'Archive View' : ($frDesk === 'KANGIS' ? 'KANGIS View' : 'SCB View') }}</span>
       </div>
       @else
       <div class="quick-action-btn" onclick="setActiveTab('files')">
@@ -652,7 +652,7 @@
   <!-- ═══ SCB MONITOR — FILE REQUESTS SCREEN ═══ -->
   <div id="requests-screen" class="screen">
     <div class="page-header" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:flex-end;">
-      <div><h1 id="frScreenTitle">{{ $frDesk === 'ARCHIVE' ? 'File Request-Archive View' : ($frDesk === 'SCB' ? 'File Request-SCB View' : 'File Request') }}</h1><p>Physical searches & FSR History</p></div>
+      <div><h1 id="frScreenTitle">{{ $frDesk === 'ARCHIVE' ? 'File Request-Archive View' : ($frDesk === 'KANGIS' ? 'File Request-KANGIS View' : ($frDesk === 'SCB' ? 'File Request-SCB View' : 'File Request')) }}</h1><p>Physical searches & FSR History</p></div>
       <button class="icon-circle" id="frRefreshBtn" title="Refresh"><i class="fas fa-rotate-right"></i></button>
     </div>
 
@@ -729,7 +729,7 @@
     <button class="tab-item" data-tab="dashboard"><i class="fas fa-house"></i><span>Home</span></button>
     <button class="tab-item" data-tab="scanner"><i class="fas fa-qrcode"></i><span>Scan</span></button>
 
-    {{-- SCB Monitors work the request queue rather than raising searches, so Quick
+    {{-- Registry Monitors work the request queue rather than raising searches, so Quick
          Search is hidden for them (super admins keep it). --}}
     @if(!$isScbMonitor || auth()->user()->isSuperAdmin())
     <button class="tab-item" data-tab="files"><i class="fas fa-magnifying-glass"></i><span>Search</span></button>
@@ -738,14 +738,14 @@
     <button class="tab-item" data-tab="myreq"><i class="fas fa-list-check"></i><span>My FRs</span></button>
     @endif
   @if($isScbMonitor)
-    {{-- SCB Monitors get the compact list view under "SCB-V". Super admins keep
+    {{-- Registry Monitors get the compact list view under "SCB-V". Super admins keep
          the full FSR card view AND get a matching "SCB-V" tab so they can see the
-         screen exactly as an SCB Monitor sees it. --}}
+         screen exactly as an Registry Monitor sees it. --}}
     @if(auth()->user()->isSuperAdmin())
     <button class="tab-item" data-tab="requests"><i class="fas fa-clipboard-list"></i><span>FSR</span></button>
     <button class="tab-item" data-tab="requests-scb"><i class="fas fa-eye"></i><span>SCB View</span></button>
     @else
-    <button class="tab-item" data-tab="requests"><i class="fas fa-inbox"></i><span>{{ $frDesk === 'ARCHIVE' ? 'Archive View' : 'SCB View' }}</span></button>
+    <button class="tab-item" data-tab="requests"><i class="fas fa-inbox"></i><span>{{ $frDesk === 'ARCHIVE' ? 'Archive View' : ($frDesk === 'KANGIS' ? 'KANGIS View' : 'SCB View') }}</span></button>
     @endif
     @endif
     {{-- DFR tab commented out for now
@@ -869,7 +869,7 @@ const CURRENT_USER = {
   photo_url: @json(auth()->user()->profile_url),
 };
 const IS_SCB_MONITOR = {{ $isScbMonitor ? 'true' : 'false' }};
-// The monitor's desk: 'SCB' | 'ARCHIVE', null for Super Admins (who see both).
+// The monitor's desk: 'SCB' | 'ARCHIVE' | 'KANGIS', null for Super Admins (who see all).
 const FR_DESK = @json($frDesk ?? null);
 
 // Show the picked receiving officer's picture under the select on the Create File form.
@@ -890,11 +890,11 @@ document.addEventListener('DOMContentLoaded', function () {
   sync();
 });
 // OFS (Office Priority Search) ranked officer — may raise prioritised File/Blind
-// Requests to the SCB Monitor straight from File Search.
+// Requests to the Registry Monitor straight from File Search.
 const IS_OFS = {{ ($isOfs ?? false) ? 'true' : 'false' }};
 const IS_SUPER_ADMIN = {{ auth()->user()->isSuperAdmin() ? 'true' : 'false' }};
 // Render the File Requests inbox as the compact SCB list rather than full cards.
-// Always on for SCB Monitors; for super admins only on the "FSR (SCB)" tab.
+// Always on for Registry Monitors; for super admins only on the "FSR (SCB)" tab.
 let frCompact = !IS_SUPER_ADMIN;
 // Origin registries (+ short codes) for the File Search request dropdown.
 const REGISTRIES = @json($registries ?? []);
@@ -1023,7 +1023,7 @@ async function loadNotifications() {
     const res = await api(`${MOB_BASE}/notifications`);
     if (res.success) {
       let list = res.data || [];
-      // File Request notifications are for SCB Monitors only on the app.
+      // File Request notifications are for Registry Monitors only on the app.
       if (!IS_SCB_MONITOR) list = list.filter(n => n.type !== 'file_search_request');
       notifications = list;
       renderNotifications(); updateNotificationBadge();
@@ -1079,7 +1079,7 @@ async function renderDashboard() {
   const hr = new Date().getHours();
   const greet = hr<12?'Good Morning':hr<18?'Good Afternoon':'Good Evening';
   document.getElementById('greetingMsg').textContent = `${greet}, ${CURRENT_USER.name.split(' ')[0]}!`;
-  loadFsToday();   // "Requests Today" tile now sits on this screen (SCB Monitors only)
+  loadFsToday();   // "Requests Today" tile now sits on this screen (Registry Monitors only)
   try {
     const res = await api(`${API_BASE}/dashboard/stats`);
     if (!res || res._authError || (!res.success && !res.data)) return;
@@ -1089,7 +1089,7 @@ async function renderDashboard() {
         <div class="priority-item"><span class="priority-label">High</span><div class="priority-bar"><div class="priority-bar-fill fill-high" style="width:${(h/tot)*100}%"></div></div><span class="priority-value">${h}</span></div>
         <div class="priority-item"><span class="priority-label">Medium</span><div class="priority-bar"><div class="priority-bar-fill fill-medium" style="width:${(m/tot)*100}%"></div></div><span class="priority-value">${m}</span></div>
         <div class="priority-item"><span class="priority-label">Low</span><div class="priority-bar"><div class="priority-bar-fill fill-low" style="width:${(l/tot)*100}%"></div></div><span class="priority-value">${l}</span></div>`;
-    // Recent Activity: SCB Monitors see their 5 most recent File Search Requests;
+    // Recent Activity: Registry Monitors see their 5 most recent File Search Requests;
     // everyone else gets an empty placeholder (file-tracker activity is not shown here).
     renderRecentActivity();
     const wl = s.weekly_labels || ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
@@ -1107,7 +1107,7 @@ async function renderDashboard() {
   } catch(e) { console.error(e); }
 }
 
-// Recent Activity panel — only SCB Monitors have File Search Requests to show.
+// Recent Activity panel — only Registry Monitors have File Search Requests to show.
 const FSR_ACTIVITY_META = {
   PENDING:   { color:'#f59e0b', icon:'fa-clock' },
   SEARCHING: { color:'#0ea5e9', icon:'fa-magnifying-glass' },
@@ -1512,10 +1512,10 @@ function setActiveTab(tabId) {
   if (tabId==='scanner')   updateScanStatus('Click Start to begin scanning','info');
   if (tabId==='create')    initCreateForm();
   if (tabId==='requests' || tabId==='requests-scb') {
-    // Compact/SCB view (all SCB Monitors, plus super admins on the "SCB View" tab)
+    // Compact/SCB view (all Registry Monitors, plus super admins on the "SCB View" tab)
     // reads as "File Request-SCB View"; the full FSR card view reads "File Request".
     const frTitle = document.getElementById('frScreenTitle');
-    if (frTitle) frTitle.textContent = frCompact ? `File Request-${FR_DESK === 'ARCHIVE' ? 'Archive' : 'SCB'} View` : 'File Request';
+    if (frTitle) frTitle.textContent = frCompact ? `File Request-${({ ARCHIVE: 'Archive', KANGIS: 'KANGIS' })[FR_DESK] || 'SCB'} View` : 'File Request';
     setFrView(frView); frView === 'open' ? loadFsrLog() : loadFileRequests();
   }
   if (tabId==='myreq')     loadMyRequests();
@@ -1628,7 +1628,7 @@ async function searchFile() {
       const rowsHtml = detailRows.filter(r=>r[1]).map(r=>`<div style="display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--border);"><span style="font-size:11px;color:var(--muted);">${esc(r[0])}</span><span style="font-size:13px;font-weight:600;text-align:right;">${r[2] ? r[1] : esc(r[1])}</span></div>`).join('');
 
       // OFS (ranked officer): raise a prioritised File/Blind Request to the SCB
-      // Monitor straight from the locator. Hidden for SCB Monitors (they receive,
+      // Monitor straight from the locator. Hidden for Registry Monitors (they receive,
       // not raise). Only when the file's status allows a request (can_send_fr).
       lastFileSearch = d;
 
@@ -1638,8 +1638,9 @@ async function searchFile() {
       // is searched and it holds land files.
       const kangisFiles = Array.isArray(d.kangis_files) ? d.kangis_files : [];
       const holdsLandFiles = Array.isArray(d.land_files) && d.land_files.length > 0;
-      if ((kangisFiles.length || holdsLandFiles) && /^Send File Search Request to (SCB|Archive) Monitor$/.test(d.next_action)) {
-        d.next_action = 'Send Request to KANGIS Registry';
+      // Since 2026-11-23 it goes to the KANGIS Registry Monitor (server: search_desk 'KANGIS').
+      if ((d.search_desk === 'KANGIS' || kangisFiles.length || holdsLandFiles) && /^Send File Search Request to (Registry|SCB|Archive|KANGIS Registry) Monitor$/.test(d.next_action)) {
+        d.next_action = 'Send Request to KANGIS Registry Monitor';
       }
       const fsOriginRegistry = d.origin_registry;
 
@@ -1686,10 +1687,10 @@ async function searchFile() {
         const regName = (d._kangisApplied || d._stApplied) ? (d.redirect_registry || d.registry) : 'the Original Registry';
         const label = isMissing
           ? (d.is_blind ? `Send Blind Request to ${regName}` : `Send File Search Request to ${regName}`)
-          : (d.next_action || (d.is_blind ? `Send Blind Request to ${d.search_desk === 'ARCHIVE' ? 'Archive' : 'SCB'} Monitor` : `Send File Search Request to ${d.search_desk === 'ARCHIVE' ? 'Archive' : 'SCB'} Monitor`));
+          : (d.next_action || (d.is_blind ? `Send Blind Request to ${frDeskMeta(d).label} Monitor` : `Send File Search Request to ${frDeskMeta(d).label} Monitor`));
         // A request to a monitor takes that monitor's colour (Archive purple, SCB teal);
         // the Original Registry button keeps the status colour.
-        const deskC = FR_DESK_COLORS[d.search_desk === 'ARCHIVE' ? 'ARCHIVE' : 'SCB'];
+        const deskC = frDeskMeta(d);
         const grad  = isMissing
           ? `linear-gradient(135deg, ${meta.color}, ${shade(meta.color, 0.18)})`
           : `linear-gradient(135deg, ${deskC.stripe}, ${deskC.fg})`;
@@ -1781,7 +1782,7 @@ async function searchFile() {
       }
 
       // In-transit files: re-direct the request straight to the office currently holding
-      // the file (its last receiving officer) instead of routing it to the SCB Monitor.
+      // the file (its last receiving officer) instead of routing it to the Registry Monitor.
       let redirectSend = '';
       if (IS_OFS && d.can_redirect) {
         const office = d.receiving_officer_name || d.current_location || 'Current Office';
@@ -1938,7 +1939,7 @@ async function searchFile() {
         .filter(f => !linkedNos.includes(String(f.file_number).toUpperCase()));
 
       // Mobile File Search is a read-only locator. But if this file has an OPEN
-      // File Request waiting on this SCB Monitor, offer a Found/Not-Found shortcut.
+      // File Request waiting on this Registry Monitor, offer a Found/Not-Found shortcut.
       let frShortcut = '';
       if (IS_SCB_MONITOR) {
         const norm = s => String(s || '').trim().toUpperCase();
@@ -3085,9 +3086,9 @@ async function sendFrFromSearch(btn) {
       const isMissing = d.is_missing_file;
       const msg = isMissing
         ? `Request ${res.data?.request_no || ''} saved — file is on the Not With KLAES (NWK) list`
-        : `${d.is_blind ? 'Blind ' : ''}Request ${res.data?.request_no || ''} sent to ${res.data?.search_desk === 'ARCHIVE' ? 'the Archive Monitor' : 'SCB'}`;
+        : `${d.is_blind ? 'Blind ' : ''}Request ${res.data?.request_no || ''} sent to the ${frDeskMeta(res.data || {}).label} Monitor`;
       toast(msg);
-      btn.outerHTML = `<div style="margin-top:12px;text-align:center;font-size:12px;font-weight:700;color:#10b981;"><i class="fas fa-check-circle"></i> Request ${esc(res.data?.request_no || '')} ${isMissing ? `saved (Refer to ${(d._kangisApplied || d._stApplied) ? esc(d.redirect_registry || d.registry) : 'Original Registry'})` : (res.data?.search_desk === 'ARCHIVE' ? 'sent to the Archive Monitor' : 'sent to SCB Monitor')}</div>`;
+      btn.outerHTML = `<div style="margin-top:12px;text-align:center;font-size:12px;font-weight:700;color:#10b981;"><i class="fas fa-check-circle"></i> Request ${esc(res.data?.request_no || '')} ${isMissing ? `saved (Refer to ${(d._kangisApplied || d._stApplied) ? esc(d.redirect_registry || d.registry) : 'Original Registry'})` : (res.data?.search_desk === 'ARCHIVE' ? 'sent to the Archive Monitor' : 'sent to Registry Monitor')}</div>`;
       if (IS_OFS && document.getElementById('myReqContainer')) loadMyRequests();
     } else if (res.duplicate) {
       toast(res.message || 'This file already has an open request to SCB', 'error');
@@ -3179,7 +3180,7 @@ function applyStRegistry(d) {
   if (d.status !== 'IN_TRANSIT') {
     d.origin_registry = 'ST Registry';
     if (typeof d.next_action === 'string') {
-      d.next_action = /^Send File Search Request to (SCB|Archive) Monitor$/.test(d.next_action)
+      d.next_action = /^Send File Search Request to (Registry|SCB|Archive) Monitor$/.test(d.next_action)
         ? 'Send Request to ST Registry'
         : d.next_action.replace(/Original Registry/g, 'ST Registry');
     }
@@ -3276,7 +3277,7 @@ function pickDupCandidate(recordId, source, radio) {
     btn.disabled = false;
     btn.style.opacity = '';
     btn.style.background = 'linear-gradient(135deg,#2563eb,#1d4ed8)';
-    btn.innerHTML = '<i class="fas fa-paper-plane"></i> Send File Search Request to SCB Monitor';
+    btn.innerHTML = '<i class="fas fa-paper-plane"></i> Send File Search Request to Registry Monitor';
     btn.onclick = function () { sendFrFromSearch(this); };
   } else {
     // Duplicate-fileno records still need Director Land to resolve the duplicate.
@@ -3393,7 +3394,7 @@ async function createFrFromSearch(fileNumber, btn) {
   btn.disabled = false; btn.innerHTML = '<i class="fas fa-paper-plane"></i> Raise File Request';
 }
 
-// ─── SCB Monitor: FSR view toggle (Open inbox / full log) ──────────────────
+// ─── Registry Monitor: FSR view toggle (Open inbox / full log) ──────────────────
 const FSR_STATUS_META = {
   PENDING:   { label:'Pending',   bg:'#fef3c7', fg:'#92400e' },
   SEARCHING: { label:'Searching', bg:'#dbeafe', fg:'#1e40af' },
@@ -3455,7 +3456,7 @@ function clearFrSearch() {
   onFrSearch();
 }
 
-// Full FSR History — every request routed to this SCB Monitor, by whom, where, status.
+// Full FSR History — every request routed to this Registry Monitor, by whom, where, status.
 let frLogList = [];
 async function loadFsrLog() {
   const container = document.getElementById('frLogContainer');
@@ -3537,7 +3538,7 @@ async function revertFr(id, btn) {
   }
 }
 
-// ─── SCB Monitor: "Requests Today" card on File Search ─────────────────────
+// ─── Registry Monitor: "Requests Today" card on File Search ─────────────────────
 function renderFsToday(t) {
   if (!t) return;
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = (v ?? 0); };
@@ -3555,7 +3556,7 @@ async function loadFsToday() {
   } catch (e) { /* leave the tile on its placeholder dashes */ }
 }
 
-// ─── SCB Monitor: File Requests inbox ──────────────────────────────────────
+// ─── Registry Monitor: File Requests inbox ──────────────────────────────────────
 // Cached open-FR list so File Search can offer a Found/Not-Found shortcut.
 let openFileRequests = null;
 async function getOpenFileRequests() {
@@ -3640,16 +3641,18 @@ function frRequesterDetails(fr) {
   ).join('') + `</div>`;
 }
 
-// Slim list row used by SCB Monitors: collapsed it is just the file number, who
+// Slim list row used by Registry Monitors: collapsed it is just the file number, who
 // asked and when. Tapping it opens the details AND the Found / Not Found / delete
 // actions, so the queue stays one thin line per request.
 // Archive vs Registry (SCB) requests in two colours (user, 2026-11-20): purple for
-// the Archive Monitor's requests, teal for the SCB Monitor's (Registry / Pool Office).
+// the Archive Monitor's requests, teal for the Registry Monitor's (Registry / Pool Office).
 const FR_DESK_COLORS = {
   ARCHIVE:  { bg:'#f3e8ff', fg:'#7e22ce', bd:'#d8b4fe', stripe:'#9333ea', tint:'rgba(147,51,234,0.08)', icon:'fa-box-archive',     label:'Archive' },
   SCB:      { bg:'#ccfbf1', fg:'#0f766e', bd:'#5eead4', stripe:'#0d9488', tint:'rgba(13,148,136,0.08)', icon:'fa-building-columns', label:'Registry' },
+  // KANGIS Registry Monitor (2026-11-23): orange, as the KANGIS Registry badge.
+  KANGIS:   { bg:'#ffedd5', fg:'#c2410c', bd:'#fdba74', stripe:'#ea580c', tint:'rgba(234,88,12,0.08)', icon:'fa-building-columns', label:'KANGIS Registry' },
 };
-function frDeskMeta(fr) { return FR_DESK_COLORS[fr && fr.search_desk === 'ARCHIVE' ? 'ARCHIVE' : 'SCB']; }
+function frDeskMeta(fr) { return FR_DESK_COLORS[fr && FR_DESK_COLORS[fr.search_desk] ? fr.search_desk : 'SCB']; }
 function frDeskBadge(fr) {
   const c = frDeskMeta(fr);
   return `<span style="display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:800;padding:2px 8px;border-radius:30px;vertical-align:middle;background:${c.bg};color:${c.fg};border:1px solid ${c.bd};"><i class="fas ${c.icon}"></i> ${c.label}</span>`;
@@ -3662,7 +3665,7 @@ function frDeskCard(fr, px) {
 }
 
 // "KANGIS file …" — the land file is shelved in its KANGIS file, so that
-// is the folder the SCB Monitor looks for.
+// is the folder the Registry Monitor looks for.
 function frKangisLine(fr) {
   const nos = Array.isArray(fr.kangis_file_numbers) ? fr.kangis_file_numbers : [];
   if (!nos.length) return '';
@@ -3715,7 +3718,7 @@ function renderFileRequests() {
   }
   // IDs present in FSR History — a request here AND in Open is a mix-up (flagged with a green dot).
   const histIds = new Set((frLogList || []).map(r => r.id));
-  // SCB Monitors work through a queue, so they get a stripped-down list view with
+  // Registry Monitors work through a queue, so they get a stripped-down list view with
   // the Found / Not Found / delete actions. Super admins keep the full card here,
   // but read-only — they act on requests from the SCB tab instead.
   if (frCompact) { container.innerHTML = list.map(fr => frListRow(fr, histIds)).join(''); return; }
@@ -3743,7 +3746,7 @@ function renderFileRequests() {
 }
 
 // ─── "Not Found" type chooser ──────────────────────────────────────────────
-// When the SCB Monitor marks a request Not Found, they must say which kind:
+// When the Registry Monitor marks a request Not Found, they must say which kind:
 // MISSING (file genuinely can't be located) or PENDING (search not concluded).
 // Returns a Promise resolving to 'missing' | 'pending', or null if cancelled.
 function pickNotFoundType() {

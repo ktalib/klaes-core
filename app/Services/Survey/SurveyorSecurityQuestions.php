@@ -45,6 +45,11 @@ class SurveyorSecurityQuestions extends SecurityQuestionService
             return false;
         }
 
+        // A demo login has no sign-in code, so no questions to fall back on either (user, 2026-11-22).
+        if ($account->is_demo) {
+            return false;
+        }
+
         if ((string) $request->session()->get(self::DONE_KEY) === (string) $account->getKey()) {
             return false;
         }

@@ -2077,17 +2077,13 @@ class LandRofoController extends Controller
     }
 
     /**
-     * MASTER DELETE — un-issue a land RofO.
+     * MASTER DELETE — erase the recommendation and its RofO, if one was generated.
      *
-     * The recommendation SURVIVES, approved, and can be generated again. What goes
-     * is everything the issuance produced: the generated status and its dates, the
-     * RofO's own copies of the fees and surveyor flags, the date of issue, the PRA
-     * transaction, the print history, and the security paper — released back to the
-     * pool if the sheet is unused, retired if it has already been through a printer,
-     * because a printed sheet carries the details of a RofO that no longer exists.
-     *
-     * To erase the recommendation as well, use the Master Delete on the Land
-     * Recommendation screen — that one takes this with it.
+     * Same as the Master Delete on the Land Recommendation screen (user, 2026-11-23):
+     * it used to un-issue the RofO only and keep the recommendation, so on a record
+     * whose RofO was never generated it reported success and changed nothing. The
+     * recommendation row is hard-deleted, with its PRA transaction, print history
+     * and security paper (released if unused, retired if printed).
      */
     public function masterDestroy(Request $request, $id)
     {
@@ -2108,7 +2104,7 @@ class LandRofoController extends Controller
 
         DB::connection('sqlsrv')->beginTransaction();
         try {
-            $counts = app(RofoRecommendationPurgeService::class)->purgeLandRofo($recommendation);
+            $counts = app(RofoRecommendationPurgeService::class)->purgeLandRecommendation($recommendation);
 
             DB::connection('sqlsrv')->commit();
 
@@ -2117,12 +2113,12 @@ class LandRofoController extends Controller
                 $recommendation->id,
                 $snapshot,
                 $counts,
-                'Land RofO ' . $recommendation->file_number
+                'Land RofO + Recommendation ' . $recommendation->file_number
             );
 
             return response()->json([
                 'success' => true,
-                'message' => 'RofO for ' . $recommendation->file_number . ' deleted. The recommendation remains and can be generated again.',
+                'message' => 'Recommendation ' . $recommendation->file_number . ' and its RofO deleted from all tables.',
                 'details' => $counts,
             ]);
         } catch (\Throwable $e) {
