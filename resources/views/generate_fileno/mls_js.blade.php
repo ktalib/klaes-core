@@ -1286,7 +1286,11 @@
                 }
 
                 return '<input type="checkbox" class="mlsf-row-check w-4 h-4 text-red-600 border-gray-300 rounded focus:ring-red-500 cursor-pointer" value="'
-                    + key + '" data-batch-count="' + batchCount + '" ' + checked + '>' + badge;
+                    + key + '" data-batch-count="' + batchCount + '" data-file-no="'
+                    + String(row.mlsfNo || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+                    + '" data-batch-first="'
+                    + String(row.batch_first_file || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+                    + '" ' + checked + '>' + badge;
             }
         };
 
@@ -2647,7 +2651,7 @@
                                     <!-- h. Master Delete -->
                                     @if(Auth::user() && Auth::user()->assign_role === 'Supper Admin')
                                     ${isFileNumberRow ? `
-                                    <button onclick="deleteRecord(${row.id}, '${row.type || ''}', '${batchNo}', ${batchCount})"
+                                    <button onclick="deleteRecord(${row.id}, '${row.type || ''}', '${batchNo}', ${batchCount}, '${moveFileNo}', '${String(row.batch_first_file || '').replace(/&/g, '&amp;').replace(/'/g, '&#39;')}')"
                                             class="w-full text-left px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 flex items-center space-x-3">
                                         <i data-lucide="trash-2" class="w-4 h-4"></i>
                                         <span class="font-medium">Master Delete${batchCount > 1 ? ` (${batchCount} files)` : ''}</span>
@@ -7302,7 +7306,15 @@
                 </div>`;
     }
 
-    function deleteRecord(id, rowType, batchNo, batchCount) {
+    // "COM-2026-420 – COM-2026-421": a batch's first and last file numbers, as the list shows a batch.
+    function mlsfBatchRangeLabel(firstFile, lastFile) {
+        const first = String(firstFile || '').trim();
+        const last = String(lastFile || '').trim();
+        if (!first || !last || first.toUpperCase() === last.toUpperCase()) return last || first;
+        return `${first} – ${last}`;
+    }
+
+    function deleteRecord(id, rowType, batchNo, batchCount, fileNo, batchFirstFile) {
         // Belt and braces: these rows no longer render a Delete button, but a stale page
         // might. The server refuses them as well.
         const entity = mlsfRowEntity(rowType);
@@ -7339,6 +7351,7 @@
             title: 'Are you sure?',
             html: `
                 <div class="text-center">
+                    ${fileNo ? `<p class="mb-3"><span id="mlsfDeleteFileNo" class="inline-block font-mono text-lg font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-1">${String(fileNo).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</span></p>` : ''}
                     <p class="mb-4 text-slate-500 text-sm">You won't be able to revert this! This action will execute a <strong>Master Cascade Delete</strong> and permanently purge this record from the following ${MLSF_CASCADE_TABLES.length} tables:</p>
                     ${mlsfCascadeTableList()}
                     ${scopeChoice}
@@ -7349,6 +7362,15 @@
             confirmButtonColor: '#ef4444',
             cancelButtonColor: '#6b7280',
             confirmButtonText: 'Yes, delete it!',
+            // Deleting the whole batch names the whole range, not just this row's number.
+            didOpen: () => {
+                const chip = document.getElementById('mlsfDeleteFileNo');
+                if (!chip || !isBatch) return;
+                const rangeLabel = mlsfBatchRangeLabel(batchFirstFile, fileNo);
+                document.querySelectorAll('input[name="mlsfDeleteScope"]').forEach(r => r.addEventListener('change', () => {
+                    if (r.checked) chip.textContent = r.value === '1' ? rangeLabel : fileNo;
+                }));
+            },
             showLoaderOnConfirm: true,
             preConfirm: () => {
                 const scopeEl = document.querySelector('input[name="mlsfDeleteScope"]:checked');
@@ -7412,6 +7434,10 @@
     // covers N files, so the selection count alone understates what a bulk delete reaches
     // — three ticked 100-file batches once read as "3 records".
     window.mlsfSelectedBatchCounts = new Map();
+    // The file number of each selected row, so the bulk-delete card can name what it deletes.
+    window.mlsfSelectedFileNos = new Map();
+    // And the first file of its batch (a batch row's own number is the batch's last file).
+    window.mlsfSelectedBatchFirst = new Map();
 
     function mlsfSelectedFileCount() {
         let total = 0;
@@ -7449,6 +7475,8 @@
     function clearMlsfSelection() {
         window.mlsfSelectedIds.clear();
         window.mlsfSelectedBatchCounts.clear();
+        window.mlsfSelectedFileNos.clear();
+        window.mlsfSelectedBatchFirst.clear();
         document.querySelectorAll('#mlsfTable tbody .mlsf-row-check').forEach(cb => { cb.checked = false; });
         const selectAll = document.getElementById('mlsfSelectAll');
         if (selectAll) { selectAll.checked = false; selectAll.indeterminate = false; }
@@ -7476,9 +7504,13 @@
         if (this.checked) {
             window.mlsfSelectedIds.add(id);
             window.mlsfSelectedBatchCounts.set(id, parseInt(this.dataset.batchCount, 10) || 1);
+            window.mlsfSelectedFileNos.set(id, this.dataset.fileNo || '');
+            window.mlsfSelectedBatchFirst.set(id, this.dataset.batchFirst || '');
         } else {
             window.mlsfSelectedIds.delete(id);
             window.mlsfSelectedBatchCounts.delete(id);
+            window.mlsfSelectedFileNos.delete(id);
+            window.mlsfSelectedBatchFirst.delete(id);
         }
         updateBulkDeleteUI();
         refreshSelectAllState();
@@ -7493,9 +7525,13 @@
             if (checked) {
                 window.mlsfSelectedIds.add(id);
                 window.mlsfSelectedBatchCounts.set(id, parseInt(cb.dataset.batchCount, 10) || 1);
+                window.mlsfSelectedFileNos.set(id, cb.dataset.fileNo || '');
+                window.mlsfSelectedBatchFirst.set(id, cb.dataset.batchFirst || '');
             } else {
                 window.mlsfSelectedIds.delete(id);
                 window.mlsfSelectedBatchCounts.delete(id);
+                window.mlsfSelectedFileNos.delete(id);
+                window.mlsfSelectedBatchFirst.delete(id);
             }
         });
         updateBulkDeleteUI();
@@ -7532,10 +7568,26 @@
                 </label>
             </div>` : '';
 
+        // One chip per selected row; with "every file in each batch" a batch row's chip shows its range.
+        const fileNoChipsHtml = (wholeBatches) => ids
+            .map(id => {
+                const f = window.mlsfSelectedFileNos.get(id) || '';
+                return wholeBatches && (window.mlsfSelectedBatchCounts.get(id) || 1) > 1
+                    ? mlsfBatchRangeLabel(window.mlsfSelectedBatchFirst.get(id), f) : f;
+            })
+            .filter(Boolean)
+            .map(f => `<span class="inline-block font-mono text-sm font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-0.5">${String(f).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</span>`)
+            .join('');
+        const fileNoChips = ids.some(id => window.mlsfSelectedFileNos.get(id)) ? `
+            <div id="mlsfBulkFileNos" class="mb-3 flex flex-wrap justify-center gap-1.5 max-h-32 overflow-y-auto">
+                ${fileNoChipsHtml(false)}
+            </div>` : '';
+
         Swal.fire({
             title: `Delete ${ids.length} row(s)?`,
             html: `
                 <div class="text-center">
+                    ${fileNoChips}
                     <p class="mb-3 text-slate-600 text-sm">This will execute a <strong>Master Cascade Delete</strong> for the selected row(s), purging them from <strong>${MLSF_CASCADE_TABLES.length} tables</strong>:</p>
                     ${mlsfCascadeTableList()}
                     ${scopeChoice}
@@ -7547,6 +7599,13 @@
             confirmButtonColor: '#ef4444',
             cancelButtonColor: '#6b7280',
             confirmButtonText: `Yes, delete!`,
+            didOpen: () => {
+                const box = document.getElementById('mlsfBulkFileNos');
+                if (!box || !hasBatches) return;
+                document.querySelectorAll('input[name="mlsfBulkScope"]').forEach(r => r.addEventListener('change', () => {
+                    if (r.checked) box.innerHTML = fileNoChipsHtml(r.value === '1');
+                }));
+            },
             showLoaderOnConfirm: true,
             preConfirm: () => {
                 const scopeEl = document.querySelector('input[name="mlsfBulkScope"]:checked');
@@ -7596,6 +7655,8 @@
                 });
                 window.mlsfSelectedIds.clear();
                 window.mlsfSelectedBatchCounts.clear();
+                window.mlsfSelectedFileNos.clear();
+                window.mlsfSelectedBatchFirst.clear();
                 updateBulkDeleteUI();
                 table.ajax.reload(null, false);
                 updateStats();
@@ -11707,76 +11768,81 @@
         }
     };
 
-    // Global function for Extension File Selector
+    // Extension: the file being extended was picked. Nothing else runs until the approved Plot
+    // Extension is found (user, 2026-11-11): the auto-fill toast used to replace the "No approved
+    // Plot Extension" warning, and its lookup put the mother's tracking ID over the extension's
+    // on-the-fly one.
+    window.applyExtensionFileSelection = function (fileNumber) {
+        const cleanedFileNumber = String(fileNumber || '').trim().replace(/-+$/, '');
+        const modalEl = document.querySelector('[x-data^="fileNumberGenerator"]');
+        if (!cleanedFileNumber || !modalEl || !window.Alpine) return;
+        const data = window.Alpine.$data(modalEl);
+        data.existingFileNo = cleanedFileNumber;
+        data.updatePreview();
+        resetTrackingIdDisplay('--');
+        linkPlotExtensionApplication(data, cleanedFileNumber).then((app) => {
+            if (app) fillFromExtendedFile(cleanedFileNumber, app);
+        });
+    };
+
+    // Land FC: the file to extend is a dropdown of land files with an approved Plot Extension
+    // (user, 2026-11-25), not the global selector, which also offered KANGIS files.
+    function initExtensionFileSelect() {
+        const el = document.getElementById('extensionFileSelect');
+        if (!el || !(window.jQuery && $.fn.select2)) return null;
+        const $select = $(el);
+        if (!$select.data('select2')) {
+            const parent = $select.closest('#generateModal');
+            $select.select2({
+                placeholder: 'Search land file by file no., applicant or plot',
+                allowClear: true,
+                width: '100%',
+                dropdownParent: parent.length ? parent : undefined,
+                minimumInputLength: 0,
+                ajax: {
+                    url: @json(route('mls-fileno.extension-land-files')),
+                    dataType: 'json',
+                    delay: 250,
+                    data: (params) => ({ q: params.term || '' }),
+                    processResults: (res) => ({ results: (res && res.results) || [] }),
+                },
+                language: {
+                    noResults: () => 'No land file with an approved Plot Extension application',
+                    searching: () => 'Searching land files…',
+                },
+            });
+            $select.on('select2:select', (e) => window.applyExtensionFileSelection(e.params.data.id));
+            $select.on('select2:clear', () => {
+                const modalEl = document.querySelector('[x-data^="fileNumberGenerator"]');
+                if (modalEl && window.Alpine) {
+                    const data = window.Alpine.$data(modalEl);
+                    data.existingFileNo = '';
+                    data.extensionAppId = '';
+                    data.updatePreview();
+                }
+                resetTrackingIdDisplay('--');
+            });
+        }
+        return $select;
+    }
+
     window.openExtensionFileSelector = function() {
-        console.log('[FileNumberGenerator] openExtensionFileSelector called');
+        const $select = initExtensionFileSelect();
+        if ($select) {
+            // After Alpine has shown the Extension panel, so the panel opens under the field.
+            setTimeout(() => $select.select2('open'), 60);
+            return;
+        }
+        // Pages without the dropdown (shared commission modal) keep the global selector; the
+        // server refuses a non-land file either way.
         if (typeof GlobalFileNoModal !== 'undefined') {
             GlobalFileNoModal.open({
                 callback: function (fileData) {
-                    console.log('[FileNumberGenerator] Extension file selector callback:', fileData);
-                    if (fileData && fileData.fileNumber) {
-                        // Clean the file number by removing trailing hyphens
-                        let cleanedFileNumber = fileData.fileNumber.trim().replace(/-+$/, '');
-                        console.log('[FileNumberGenerator] File number received:', fileData.fileNumber, '-> cleaned:', cleanedFileNumber);
-                        // Find the Alpine controller on the generate modal
-                        const modalEl = document.querySelector('[x-data^="fileNumberGenerator"]');
-                        if (modalEl) {
-                            // Try Alpine v3 data access
-                            try {
-                                if (window.Alpine) {
-                                    const data = window.Alpine.$data(modalEl);
-                                    data.existingFileNo = cleanedFileNumber;
-                                    data.updatePreview();
-                                    // Nothing else runs until the approved Plot Extension is found (user,
-                                    // 2026-11-11): the auto-fill toast used to replace the "No approved Plot
-                                    // Extension" warning, and its lookup put the mother's tracking ID over
-                                    // the extension's on-the-fly one.
-                                    resetTrackingIdDisplay('--');
-                                    linkPlotExtensionApplication(data, cleanedFileNumber).then((app) => {
-                                        if (app) fillFromExtendedFile(cleanedFileNumber, app);
-                                    });
-                                    console.log('[FileNumberGenerator] Alpine data updated, existing file no:', data.existingFileNo);
-                                    return;
-                                } else {
-                                    // Fallback if Alpine not global
-                                    const displayInput = document.getElementById('displayExtensionFileNo');
-                                    if (displayInput) {
-                                        displayInput.value = cleanedFileNumber;
-                                        displayInput.dispatchEvent(new Event('input', { bubbles: true }));
-                                        displayInput.dispatchEvent(new Event('change', { bubbles: true }));
-                                    }
-                                }
-                            } catch (e) {
-                                console.error('Error updating Alpine data:', e);
-                            }
-                        }
-                        
-                        // Important: Queue grouping lookup to fetch tracking ID for this file
-                        console.log('[FileNumberGenerator] Calling queueGroupingLookup with:', cleanedFileNumber);
-                        queueGroupingLookup(cleanedFileNumber);
-
-                        // Auto-fill applicant details from the selected file
-                        fetchTrackingIdForFile(cleanedFileNumber).then(() => {
-                            if (typeof Swal !== 'undefined') {
-                                Swal.fire({
-                                    toast: true,
-                                    position: 'top-end',
-                                    icon: 'info',
-                                    title: 'Details Auto-Filled',
-                                    text: 'Details auto-filled based on selected file number. Please review before submitting.',
-                                    showConfirmButton: false,
-                                    timer: 5000,
-                                    timerProgressBar: true
-                                });
-                            }
-                        });
-                    } else {
-                        console.warn('[FileNumberGenerator] fileData.fileNumber is empty or undefined:', fileData);
-                    }
+                    if (fileData && fileData.fileNumber) window.applyExtensionFileSelection(fileData.fileNumber);
                 }
             });
         } else {
-             Swal.fire({
+            Swal.fire({
                 icon: 'error',
                 title: 'Error',
                 text: 'File selector module not loaded. Please refresh the page.',
@@ -11816,6 +11882,7 @@
             data.existingFileNo = '';
             const displayInput = document.getElementById('displayExtensionFileNo');
             if (displayInput) displayInput.value = '';
+            if (window.jQuery) jQuery('#extensionFileSelect').val(null).trigger('change.select2');
             if (typeof data.updatePreview === 'function') data.updatePreview();
             if (typeof Swal !== 'undefined') {
                 Swal.fire({ icon: 'warning', title: 'No approved Plot Extension', text, confirmButtonColor: '#f59e0b' });

@@ -58,26 +58,61 @@ class FeatureLayerExport
         return $this->run([
             'format' => $data['format'], 'epsg' => (int) $data['epsg'], 'name' => $data['name'], 'gdb' => $data['gdb'] ?? null,
             // Each layer may name its own feature dataset (a KLAES server geodatabase, 2026-11-24).
-            'layers' => array_map(fn ($l) => ['name' => $l['name'], 'geometry_type' => $l['geometry_type'], 'feature_dataset' => $l['feature_dataset'] ?? null] + $this->layer($l, $lists), array_values($layers)),
+            'layers' => array_map(fn ($l) => ['name' => $l['name'], 'geometry_type' => $l['geometry_type'], 'feature_dataset' => $l['feature_dataset'] ?? null]
+                + $this->fabricRole($l) + $this->layer($l, $lists), array_values($this->withSheets($layers))),
             'into' => $data['into'] ?? null, 'feature_dataset' => $data['feature_dataset'] ?? null,
         ]);
+    }
+
+    /**
+     * A plotting / e-Charting layer's part (2026-11-29): its role (points, lines, polygon, sheets) and its group (the
+     * plotting layer's name), so the .gdb gets its relationship classes. The parts carry KLAES_OID, the shape's own KLAES
+     * id, which PlotID / FromPointID / ToPointID hold (the .gdb numbers its OBJECTIDs afresh).
+     */
+    private function fabricRole(array $l): array
+    {
+        $role = $l['role'] ?? null;
+
+        return in_array($role, ['points', 'lines', 'polygon', 'sheets', 'plan'], true) && is_string($l['group'] ?? null) && $l['group'] !== ''
+            ? ['role' => $role, 'group' => mb_substr($l['group'], 0, 52)] : [];
+    }
+
+    /** An e-Charting layer's Plots carry SheetID: the sheets they name go with them as a table (SheetID, Sheet). */
+    private function withSheets(array $layers): array
+    {
+        foreach ($layers as $l) {
+            if (($l['role'] ?? null) !== 'polygon' || ! in_array('SheetID', array_column($l['fields'] ?? [], 'name'), true)) continue;
+            $ids = collect($l['features'] ?? [])->map(fn ($f) => $f['properties']['SheetID'] ?? null)->filter(fn ($v) => is_numeric($v))->map(fn ($v) => (int) $v)->unique()->values()->all();
+            $rows = $ids && \App\Services\CadastralDept\MetricSheets::installed()
+                ? \Illuminate\Support\Facades\DB::connection('sqlsrv')->table('metric_sheets')->whereIn('id', $ids)->orderBy('id')->get(['id', 'label']) : collect();
+            $layers[] = ['name' => mb_substr(($l['group'] ?? 'Plots') . ' Sheets', 0, 60), 'geometry_type' => \App\Models\Survey\SurveyFeatureLayer::TABLE, 'role' => 'sheets', 'group' => $l['group'] ?? null,
+                'fields' => [['name' => 'SheetID', 'type' => 'integer', 'alias' => 'Sheet ID'], ['name' => 'Sheet', 'type' => 'text', 'alias' => 'UTM / Intelligent Sheet']],
+                'features' => $rows->map(fn ($r) => ['geometry' => null, 'properties' => ['SheetID' => (int) $r->id, 'Sheet' => $r->label]])->all()];
+        }
+
+        return $layers;
     }
 
     /** One layer's fields (with their domains' values), subtypes and shapes, as the converter takes them. */
     private function layer(array $data, ?array $lists): array
     {
-        $type = ['point' => 'Point', 'line' => 'LineString', 'polygon' => 'Polygon'][$data['geometry_type']];
+        // A table (New > Table, 2026-11-27) has rows, no shapes.
+        $table = $data['geometry_type'] === \App\Models\Survey\SurveyFeatureLayer::TABLE;
+        $type = $table ? null : ['point' => 'Point', 'line' => 'LineString', 'polygon' => 'Polygon'][$data['geometry_type']];
         // Each field's drop-down with its values, so the file carries it (user, 2026-11-23): a Geodatabase as domains,
         // a Shapefile as <layer>_domains.csv. The subtypes go with their own defaults and domains.
         $data['fields'] = array_map(fn ($f) => ['name' => $f['name'], 'type' => $f['type'], 'alias' => mb_substr(trim((string) ($f['alias'] ?? '')), 0, 60) ?: null,
             'domain' => $this->codes($f['domain'] ?? null, $lists),
             'default' => is_scalar($f['default'] ?? null) && (string) $f['default'] !== '' ? mb_substr((string) $f['default'], 0, 400) : null], $data['fields']);
         $data['subtypes'] = $this->subtypes($data['subtypes'] ?? null, array_column($data['fields'], 'name'), $lists);
+        // A plotting / e-Charting part: KLAES_OID first (the shape's KLAES id, which the keys hold).
+        $oid = in_array($this->fabricRole($data)['role'] ?? null, ['points', 'lines', 'polygon', 'plan'], true) && ! in_array('KLAES_OID', array_column($data['fields'], 'name'), true);
+        if ($oid) array_unshift($data['fields'], ['name' => 'KLAES_OID', 'type' => 'integer', 'alias' => 'KLAES OBJECTID', 'domain' => null, 'default' => null]);
         $names = array_column($data['fields'], 'name');
         $features = [];
         foreach ((array) ($data['features'] ?? []) as $f) {
             $g = $f['geometry'] ?? null;
-            if (! is_array($g) || ($g['type'] ?? null) !== $type || ! is_array($g['coordinates'] ?? null)) {
+            if (! $table && (! is_array($g) || ($g['type'] ?? null) !== $type || ! is_array($g['coordinates'] ?? null))) {
                 continue;
             }
             $props = [];
@@ -85,7 +120,8 @@ class FeatureLayerExport
                 $v = $f['properties'][$n] ?? null;
                 $props[$n] = is_scalar($v) ? (is_string($v) ? mb_substr($v, 0, 4000) : $v) : null;
             }
-            $features[] = ['geometry' => ['type' => $type, 'coordinates' => $g['coordinates']], 'properties' => $props];
+            if ($oid) $props['KLAES_OID'] = is_numeric($f['oid'] ?? null) ? (int) $f['oid'] : null;
+            $features[] = ['geometry' => $table ? null : ['type' => $type, 'coordinates' => $g['coordinates']], 'properties' => $props];
             if (count($features) > self::MAX_FEATURES) {
                 throw new \InvalidArgumentException('Too many shapes for one file (limit ' . self::MAX_FEATURES . ').');
             }

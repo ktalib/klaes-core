@@ -67,7 +67,7 @@ class DesktopPlottingController extends Controller
         $also = '';
         if ($plotting) {
             try {
-                $res = app(\App\Services\Survey\PlottingLayers::class)->save($plotting, $plan->id, $r->user());
+                $res = app(\App\Services\Survey\PlottingLayers::class)->saveAny($plotting, $plan->id, $r->user(), $r->input('gdb_version'));
                 $also = " The plotting is in {$plotting['parent']->name}: {$res['points']} new beacon(s), {$res['lines']} new line(s)" . ($res['polygon'] === 'added' ? ', the plot' : '') . '.';
             } catch (\Throwable $e) {
                 \Illuminate\Support\Facades\Log::warning('Desktop Digital Plotting: the plotting layer was not filled', ['plan' => $plan->id, 'error' => $e->getMessage()]);

@@ -73,6 +73,76 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         // Add layer > Geodatabase: its catalog, then the layers picked (Recording 5, 2026-11-16).
         Route::post('/gdb-catalog', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'gdbCatalog'])->middleware('throttle:20,1')->name('gdb-catalog');
         Route::post('/gdb-catalog/read', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'gdbCatalogRead'])->middleware('throttle:60,1')->name('gdb-catalog.read');
+        // Data Catalog > Database Connections (Kunle, 2026-11-27; docs/plans/SURVEY_SDE_VERSIONING_PLAN.md phase 1):
+        // each user's saved SQL Server / ArcGIS geodatabase connections, browsed read-only. KLAES staff only (not the portal).
+        Route::prefix('gdb')->name('gdb.')->controller(\App\Http\Controllers\Survey\GdbConnectionController::class)->group(function () {
+            Route::get('/connections', 'index')->name('connections.index');
+            Route::post('/connections/databases', 'databases')->middleware('throttle:30,1')->name('connections.databases');
+            Route::post('/connections', 'store')->middleware('throttle:30,1')->name('connections.store');
+            Route::put('/connections/{id}', 'update')->whereNumber('id')->middleware('throttle:30,1')->name('connections.update');
+            Route::delete('/connections/{id}', 'destroy')->whereNumber('id')->name('connections.destroy');
+            Route::get('/connections/{id}/catalog', 'catalog')->whereNumber('id')->middleware('throttle:60,1')->name('connections.catalog');
+            Route::get('/connections/{id}/features', 'features')->whereNumber('id')->middleware('throttle:60,1')->name('connections.features');
+            Route::get('/connections/{id}/versions', 'versions')->whereNumber('id')->name('connections.versions');
+            Route::put('/connections/{id}/version', 'setVersion')->whereNumber('id')->name('connections.version');
+            // ArcGIS versions made / deleted from KLAES (user, 2026-11-27: "let read and write").
+            Route::post('/connections/{id}/versions', 'createVersion')->whereNumber('id')->middleware('throttle:30,1')->name('connections.versions.store');
+            Route::delete('/connections/{id}/versions', 'deleteVersion')->whereNumber('id')->middleware('throttle:30,1')->name('connections.versions.destroy');
+            Route::post('/connections/{id}/edits', 'edits')->whereNumber('id')->middleware('throttle:240,1')->name('connections.edits');
+            Route::get('/connections/{id}/reconcile', 'reconcilePreview')->whereNumber('id')->middleware('throttle:60,1')->name('connections.reconcile.preview');
+            Route::post('/connections/{id}/reconcile', 'reconcile')->whereNumber('id')->middleware('throttle:30,1')->name('connections.reconcile');
+            // New Feature Dataset / Feature Class made by KLAES inside an ArcGIS geodatabase (2026-11-27).
+            Route::post('/connections/{id}/klaes-datasets', 'storeKlaesDataset')->whereNumber('id')->middleware('throttle:30,1')->name('connections.klaes-datasets.store');
+            Route::delete('/connections/{id}/klaes-datasets', 'destroyKlaesDataset')->whereNumber('id')->middleware('throttle:30,1')->name('connections.klaes-datasets.destroy');
+            Route::post('/connections/{id}/klaes-classes', 'storeKlaesClass')->whereNumber('id')->middleware('throttle:30,1')->name('connections.klaes-classes.store');
+            Route::delete('/connections/{id}/klaes-classes', 'destroyKlaesClass')->whereNumber('id')->middleware('throttle:30,1')->name('connections.klaes-classes.destroy');
+            Route::get('/klaes/versions', 'klaesVersions')->name('klaes.versions');
+            Route::get('/connections/{id}/admin', 'admin')->whereNumber('id')->middleware('throttle:30,1')->name('connections.admin');
+            Route::get('/datasets', 'datasets')->name('datasets.index');
+            Route::post('/datasets', 'storeDataset')->middleware('throttle:30,1')->name('datasets.store');
+        });
+        // Versioning (phase 2, 2026-11-27): versions, edits in a version (ids < 0 = made in it), reconcile, post, conflicts.
+        Route::prefix('gdb')->name('gdb.')->controller(\App\Http\Controllers\Survey\GdbVersionController::class)->group(function () {
+            Route::get('/versions', 'list')->name('versions.index');
+            Route::post('/versions', 'create')->middleware('throttle:30,1')->name('versions.store');
+            Route::get('/versions/people', 'people')->middleware('throttle:120,1')->name('versions.people');
+            Route::put('/versions/{id}', 'updateVersion')->whereNumber('id')->name('versions.update');
+            Route::delete('/versions/{id}', 'remove')->whereNumber('id')->name('versions.destroy');
+            Route::post('/versions/{id}/layers/{layer}/features', 'storeVersionFeature')->whereNumber('id')->whereNumber('layer')->middleware('throttle:240,1')->name('versions.features.store');
+            Route::post('/versions/{id}/features/{fid}', 'updateVersionFeature')->whereNumber('id')->where('fid', '-?[0-9]+')->middleware('throttle:240,1')->name('versions.features.update');
+            Route::delete('/versions/{id}/features/{fid}', 'destroyVersionFeature')->whereNumber('id')->where('fid', '-?[0-9]+')->name('versions.features.destroy');
+            Route::post('/versions/{id}/reconcile', 'reconcile')->whereNumber('id')->middleware('throttle:30,1')->name('versions.reconcile');
+            Route::post('/versions/{id}/post', 'post')->whereNumber('id')->middleware('throttle:30,1')->name('versions.post');
+            Route::get('/versions/{id}/conflicts', 'conflicts')->whereNumber('id')->name('versions.conflicts');
+            Route::post('/versions/{id}/conflicts/{conflict}', 'resolve')->whereNumber('id')->whereNumber('conflict')->name('versions.resolve');
+            Route::get('/versions/{id}/changes', 'changes')->whereNumber('id')->name('versions.changes');
+            Route::post('/layers/{layer}/register', 'register')->whereNumber('layer')->name('layers.register');
+            Route::post('/datasets/register', 'registerDataset')->name('datasets.register');
+            Route::delete('/datasets/register', 'registerDataset')->name('datasets.unregister');
+            Route::delete('/layers/{layer}/register', 'unregister')->whereNumber('layer')->name('layers.unregister');
+            // Gaps closed + phase 4 (2026-11-27): pictures in a version, Field Calculator in a version, historical
+            // markers, Compress, Manage (editor tracking, privileges), replicas.
+            Route::get('/versions/{id}/features/{fid}/attachment/{field}', 'versionAttachment')->whereNumber('id')->where('fid', '-?[0-9]+')->where('field', '[A-Za-z][A-Za-z0-9_]*')->name('versions.attachment');
+            Route::post('/versions/{id}/layers/{layer}/features/bulk', 'bulkVersionFeatures')->whereNumber('id')->whereNumber('layer')->middleware('throttle:60,1')->name('versions.features.bulk');
+            Route::get('/historical', 'markers')->name('historical.index');
+            Route::post('/historical', 'storeMarker')->middleware('throttle:30,1')->name('historical.store');
+            Route::delete('/historical/{marker}', 'destroyMarker')->whereNumber('marker')->name('historical.destroy');
+            Route::post('/compress', 'compress')->middleware('throttle:6,1')->name('compress');
+            Route::put('/layers/{layer}/tracking', 'tracking')->whereNumber('layer')->name('layers.tracking');
+            Route::get('/layers/{layer}/privileges', 'privileges')->whereNumber('layer')->name('layers.privileges');
+            Route::put('/layers/{layer}/privileges', 'setPrivileges')->whereNumber('layer')->name('layers.privileges.update');
+            Route::put('/layers/{layer}/access', 'access')->whereNumber('layer')->name('layers.access');
+            Route::get('/users', 'users')->middleware('throttle:60,1')->name('users');
+            Route::get('/replicas', 'replicaList')->name('replicas.index');
+            Route::post('/replicas', 'createReplica')->middleware('throttle:20,1')->name('replicas.store');
+            Route::get('/replicas/{id}/data', 'replicaData')->whereNumber('id')->middleware('throttle:30,1')->name('replicas.data');
+            Route::post('/replicas/{id}/synchronize', 'synchronize')->whereNumber('id')->middleware('throttle:20,1')->name('replicas.synchronize');
+            Route::delete('/replicas/{id}', 'unregisterReplica')->whereNumber('id')->name('replicas.destroy');
+            // Pictures in replicas (2026-11-27): the pictures zipped, and a new picture sent back before Synchronize.
+            Route::get('/replicas/{id}/pictures', 'replicaPictures')->whereNumber('id')->middleware('throttle:30,1')->name('replicas.pictures');
+            Route::post('/replicas/{id}/pictures', 'replicaPicture')->whereNumber('id')->middleware('throttle:600,1')->name('replicas.pictures.store');
+            Route::get('/admin', 'admin')->name('admin');
+        });
         // Feature layers on the maps (Create Feature, 2026-11-22): shared layer definitions, shapes and their attributes.
         Route::get('/feature-layers', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'index'])->name('feature-layers.index');
         // Domains (2026-11-23): KLAES lookup lists + domains created / imported on the maps, for feature layer fields.
@@ -86,6 +156,11 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::post('/feature-layers/export', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'export'])->middleware('throttle:30,1')->name('feature-layers.save-file');   // POST: builds the file from the layer sent, stores nothing
         Route::put('/feature-layers/{layer}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'update'])->whereNumber('layer')->name('feature-layers.update');
         Route::delete('/feature-layers/{layer}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'destroy'])->whereNumber('layer')->name('feature-layers.destroy');
+        Route::get('/feature-layers/{layer}/area', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'area'])->whereNumber('layer')->middleware('throttle:600,1')->name('feature-layers.area');
+        // The plots of one plan (e-Charting, Plan Directory > Select its plots, 2026-11-29).
+        Route::get('/feature-layers/control-beacons', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'controlBeacons'])->middleware('throttle:240,1')->name('feature-layers.control-beacons');   // e-Charting Beacon Control Name
+        Route::get('/feature-layers/file-links', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'fileLinks'])->middleware('throttle:240,1')->name('feature-layers.file-links');   // e-Charting: MLS file -> its KANGIS / New KANGIS
+        Route::get('/feature-layers/{layer}/sheet-plots', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'sheetPlots'])->whereNumber('layer')->middleware('throttle:120,1')->name('feature-layers.sheet-plots');
         Route::post('/feature-layers/{layer}/features', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'storeFeature'])->whereNumber('layer')->middleware('throttle:240,1')->name('feature-layers.features.store');
         // A plotting layer: the plotting saved into its Points, Lines and Polygon at once (Daniel via the user, 2026-11-22).
         Route::put('/feature-layers/{layer}/display', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'saveDisplay'])->whereNumber('layer')->name('feature-layers.display');   // 2026-11-24
@@ -94,6 +169,10 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::put('/feature-layers/{layer}/representation', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'saveRepresentation'])->whereNumber('layer')->name('feature-layers.representation');   // 2026-11-24
         Route::post('/feature-layers/{layer}/representation/assign', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'assignRule'])->whereNumber('layer')->middleware('throttle:60,1')->name('feature-layers.representation.assign');
         Route::post('/feature-layers/{layer}/plot', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'plot'])->whereNumber('layer')->middleware('throttle:60,1')->name('feature-layers.plot');
+        // Attribute table, phase 3 (2026-11-27): Field Calculator / Calculate Geometry, Delete Field; Data Catalog Import.
+        Route::post('/feature-layers/{layer}/features/bulk', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'bulkFeatures'])->whereNumber('layer')->middleware('throttle:60,1')->name('feature-layers.features.bulk');
+        Route::delete('/feature-layers/{layer}/fields/{field}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'deleteField'])->whereNumber('layer')->where('field', '[A-Za-z][A-Za-z0-9_]*')->name('feature-layers.fields.destroy');
+        Route::post('/feature-layers/import', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'import'])->middleware('throttle:20,1')->name('feature-layers.import');
         Route::post('/layer-features/{feature}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'updateFeature'])->whereNumber('feature')->name('feature-layers.features.update');
         Route::delete('/layer-features/{feature}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'destroyFeature'])->whereNumber('feature')->name('feature-layers.features.destroy');
         Route::get('/layer-features/{feature}/attachment/{field}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'attachment'])->whereNumber('feature')->where('field', '[A-Za-z][A-Za-z0-9_]*')->name('feature-layers.attachment');
@@ -104,6 +183,7 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         // Table Options on the GIS tables (2026-11-24): select by filter/attributes, rows by fid, CSV export.
         Route::get('/gis-tables/{layer}/preview', [\App\Http\Controllers\Survey\GisTablesController::class, 'preview'])->where('layer', '[a-z-]+')->middleware('throttle:120,1')->name('gis-tables.preview');
         Route::get('/gis-tables/{layer}/select', [\App\Http\Controllers\Survey\GisTablesController::class, 'select'])->where('layer', '[a-z-]+')->middleware('throttle:240,1')->name('gis-tables.select');
+        Route::get('/gis-tables/{layer}/pages', [\App\Http\Controllers\Survey\GisTablesController::class, 'pages'])->where('layer', '[a-z-]+')->middleware('throttle:60,1')->name('gis-tables.pages');
         Route::get('/gis-tables/{layer}/rows', [\App\Http\Controllers\Survey\GisTablesController::class, 'rows'])->where('layer', '[a-z-]+')->middleware('throttle:240,1')->name('gis-tables.rows');
         Route::get('/gis-tables/{layer}/export', [\App\Http\Controllers\Survey\GisTablesController::class, 'export'])->where('layer', '[a-z-]+')->middleware('throttle:60,1')->name('gis-tables.export');
         Route::get('/gis-tables/{layer}/{fid}', [\App\Http\Controllers\Survey\GisTablesController::class, 'feature'])->where('layer', '[a-z-]+')->whereNumber('fid')->middleware('throttle:240,1')->name('gis-tables.feature');
@@ -574,6 +654,7 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::post('/{request}/issue', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'issue'])->whereNumber('request')->name('issue');
         Route::get('/{request}/issue-preview', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'issuePreview'])->whereNumber('request')->name('issue-preview');
         Route::post('/{request}/reject', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'reject'])->whereNumber('request')->name('reject');
+        Route::delete('/{request}', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'destroy'])->whereNumber('request')->name('destroy');
         Route::get('/{request}/payment-evidence', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'paymentEvidence'])->whereNumber('request')->name('payment-evidence');
         Route::get('/{request}/slip', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'slip'])->whereNumber('request')->name('slip');
         Route::get('/accounts/{account}/passport', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'passport'])->whereNumber('account')->name('accounts.passport');

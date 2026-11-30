@@ -1,0 +1,58 @@
+[
+    {
+        "id": "990059",
+        "name": "General Plotting",
+        "alias": null,
+        "is_general": "1",
+        "updated_at": "2026-11-29 00:32:26.707"
+    },
+    {
+        "id": "990063",
+        "name": "General e-Charting",
+        "alias": null,
+        "is_general": "1",
+        "updated_at": "2026-11-29 00:32:26.763"
+    },
+    {
+        "id": "990060",
+        "name": "General Plotting Points",
+        "alias": null,
+        "is_general": "1",
+        "updated_at": "2026-11-29 00:32:26.707"
+    },
+    {
+        "id": "990061",
+        "name": "General Plotting Lines",
+        "alias": null,
+        "is_general": "1",
+        "updated_at": "2026-11-29 00:32:26.707"
+    },
+    {
+        "id": "990062",
+        "name": "General Plotting Polygon",
+        "alias": null,
+        "is_general": "1",
+        "updated_at": "2026-11-29 00:32:26.707"
+    },
+    {
+        "id": "990064",
+        "name": "General e-Charting Points",
+        "alias": null,
+        "is_general": "1",
+        "updated_at": "2026-11-29 00:32:26.763"
+    },
+    {
+        "id": "990065",
+        "name": "General e-Charting Lines",
+        "alias": null,
+        "is_general": "1",
+        "updated_at": "2026-11-29 00:32:26.763"
+    },
+    {
+        "id": "990066",
+        "name": "General e-Charting Polygon",
+        "alias": null,
+        "is_general": "1",
+        "updated_at": "2026-11-29 00:32:26.763"
+    }
+]

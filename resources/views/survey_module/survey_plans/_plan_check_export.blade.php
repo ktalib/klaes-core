@@ -1,12 +1,13 @@
 {{-- Survey Plan Check card: Export (the last section), plus the card's styles and script. Included once, after
      _plan_check and the host page's Plan details. $spcExportNo: the section number (6 on upload, 5 on check).
      jQuery and select2 must be on the page before this (both layouts load them).
-     $spcExportGate: upload pages (user, 2026-11-13) - the section starts disabled behind an unticked checkbox. --}}
+     $spcExportGate: upload pages (user, 2026-11-13) - the section starts disabled behind an unticked checkbox.
+     $spcExportHidden: the section is not shown (Cadastral e-Charting, 2026-11-29); its styles and scripts still load. --}}
 @php
   // Geodatabase is written on the server (GDAL); KLAES and the MLPP-SG portal each have their own route.
   $spcGdbUrl = request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb') : route('survey-module.survey-plans.gdb');
 @endphp
-<div class="spc" id="spc-export" data-gdb="{{ $spcGdbUrl }}" data-csrf="{{ csrf_token() }}">
+<div class="spc" id="spc-export" data-gdb="{{ $spcGdbUrl }}" data-csrf="{{ csrf_token() }}" @if (! empty($spcExportHidden)) hidden style="display:none" @endif>
   <div class="spc-group"><span class="n">{{ $spcExportNo ?? 6 }}</span><span>Export</span><span class="aside" id="spc-ex-grid"></span></div>
   @if (! empty($spcExportGate))
     <label class="spc-check spc-exgate" for="spc-exOn"><input type="checkbox" id="spc-exOn" onchange="document.getElementById('spc-exBody').disabled = ! this.checked"><span>Export the beacons and drawings</span></label>

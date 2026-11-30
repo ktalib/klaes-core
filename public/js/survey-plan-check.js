@@ -10,6 +10,7 @@
 window.addEventListener('load', function () {
   'use strict';
   const root = document.getElementById('spc');
+  const THIS_PLAN = 'This map';   // the map's own work (Kunle, 2026-11-29: "This map" everywhere, was "This plan")
   if (!root || root.dataset.ready) return;
   root.dataset.ready = '1';
   const $ = id => document.getElementById('spc-' + id);
@@ -182,15 +183,18 @@ window.addEventListener('load', function () {
         map.on('mouseleave', layer, () => { if (!tool) map.getCanvas().style.cursor = ''; });
       });
       mapReady = true;
+      // The imagery stays off at first on every map: the Cadastral map opens on the GeoTIFF instead (survey-plan-scan.js;
+      // user, 2026-11-29: "the raster file is the GeoTIFF images ... not the imagery").
       imageryReady.then(() => { addImagery(); renderToc(); });
       addGis();
       tocApply();
       flInit();
       map.on('moveend', drawGrid); map.on('resize', drawGrid);
+      map.on('resize', () => POPS.forEach(p => p._spcFit && setTimeout(p._spcFit, 0)));
       // The cursor's X / Y in the chosen system, as ArcMap shows them (Recording 5, 2026-11-16).
       const xy = document.createElement('div'); xy.className = 'spc-xy'; xy.setAttribute('aria-live', 'off');
       xy.innerHTML = '<i class="fas fa-crosshairs"></i> <span>Move over the map for X / Y</span>';
-      $('map').appendChild(xy);
+      ($('mapStatus') || $('map')).appendChild(xy);   // the status strip above the map (2026-11-30), not over it
       map.on('mousemove', e => { const [x, y] = toXY(gridCode(), e.lngLat.lng, e.lngLat.lat);
         xy.querySelector('span').innerHTML = `X <b>${fmt(x, 2)}</b> mE · Y <b>${fmt(y, 2)}</b> mN <em>${esc(GRID_NAME[gridCode()].replace(/ \(EPSG:\d+\)/, ''))}</em> · ${fmt(e.lngLat.lat, 6)}, ${fmt(e.lngLat.lng, 6)}`; });
       map.getCanvas().addEventListener('mouseleave', () => { xy.querySelector('span').textContent = 'Move over the map for X / Y'; });
@@ -257,7 +261,29 @@ window.addEventListener('load', function () {
     const html = `<b>${esc(p.beacon || p.name)}</b>${what}<br>`
       + (p.x !== undefined ? `X ${fmt(p.x)} · Y ${fmt(p.y)}${p.grid ? `<br><span style="color:#6b7280">${esc(p.grid)}</span>` : ''}<br>` : '')
       + `${fmt(p.lat, 7)}, ${fmt(p.lon, 7)}` + (p.plan_no ? `<br>Plan ${esc(p.plan_no)}` : '') + (p.district ? `<br>${esc(p.district)}` : '');
-    new maplibregl.Popup({ maxWidth: '260px' }).setLngLat(at || f.geometry.coordinates).setHTML(html).addTo(map);
+    popFit(new maplibregl.Popup({ maxWidth: '260px' }).setLngLat(at || f.geometry.coordinates).setHTML(html).addTo(map));
+  }
+  // A card on the map stays wholly inside the map (user, 2026-11-30: with the attribute table open, a card opened on the
+  // map ran under the table and could not be read until the table was closed): no taller than the map, scrolling inside,
+  // and the map moves to bring it into view; again when the map changes size (the table opening or closing).
+  const POPS = new Set();
+  function popFit(pop) {
+    if (!pop || !map) return pop;
+    const fit = () => {
+      if (!pop.isOpen()) return;
+      const box = map.getContainer().getBoundingClientRect(), el = pop.getElement(), c = el && el.querySelector('.maplibregl-popup-content');
+      if (!c || box.height < 60) return;
+      c.style.maxHeight = Math.max(120, box.height - 40) + 'px';
+      const r = el.getBoundingClientRect(), m = 8; let dx = 0, dy = 0;
+      if (r.bottom > box.bottom - m) dy = r.bottom - box.bottom + m;
+      if (r.top - dy < box.top + m) dy = r.top - box.top - m;
+      if (r.right > box.right - m) dx = r.right - box.right + m;
+      if (r.left - dx < box.left + m) dx = r.left - box.left - m;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) map.panBy([dx, dy], { duration: 250 });
+    };
+    pop._spcFit = fit; POPS.add(pop); pop.on('close', () => POPS.delete(pop));
+    requestAnimationFrame(fit);
+    return pop;
   }
 
   /* ---------- Beacon Register (map dots and X / Y) ---------- */
@@ -864,6 +890,7 @@ window.addEventListener('load', function () {
     if (!map) return;
     if (draft.length) cancelDraft();
     tool = tool === t ? null : t;
+    if (dbSketch && tool !== dbSketch.tool) { dbSketch = null; topMsg('Sketch cancelled.'); }
     if (tool !== 'select') selectShape(null);
     root.querySelectorAll('#spc-tools [data-tool], #spc-gfx [data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
     map.getCanvas().style.cursor = tool === 'select' ? 'default' : tool ? 'crosshair' : '';
@@ -937,6 +964,9 @@ window.addEventListener('load', function () {
     el.textContent = t; el.hidden = false;
   }
   function finishDraft() {
+    if (dbSketch && ((tool === 'g-poly' && draft.length >= 3) || (tool === 'g-line' && draft.length >= 2))) {
+      const coords = draft.slice(), sk = dbSketch; draft = []; hover = null; renderDraft(); dbSketch = null; setTool(null); dbSketchDone(sk, coords); return;
+    }
     if ((tool === 'line' || tool === 'road') && draft.length >= 2) addDrawn(tool, draft);
     else if (tool === 'polygon' && draft.length >= 3) addDrawn('polygon', draft);
     else if (tool === 'g-arrow' && draft.length >= 2) addGfx({ type: 'arrow', coords: draft.slice(0, 2) });
@@ -1039,7 +1069,12 @@ window.addEventListener('load', function () {
       const ft = featAt(e.point);
       if (ft) { e.preventDefault(); selectShape({ set: 'f', layer: ft.l.id, id: ft.f.id }); featMenu(ft.l, ft.f, e.originalEvent); return; }
       const pl = planPlotAt(e.point);
-      if (pl) { e.preventDefault(); showMenu([{ head: pl.name }, { label: 'Add access road', icon: 'fa-road', hint: pl.line ? 'along this line' : 'on the sides you choose', run: () => addRoadAlong(pl.name, pl.ring, pl.line) }], null, e.originalEvent); }
+      if (pl) { e.preventDefault(); showMenu([{ head: pl.name }, { label: 'Add access road', icon: 'fa-road', hint: pl.line ? 'along this line' : 'on the sides you choose', run: () => addRoadAlong(pl.name, pl.ring, pl.line) }], null, e.originalEvent); return; }
+      if (dbVx && map.queryRenderedFeatures(e.point, { layers: ['dbvx-pt'] }).length) return;
+      const dbf = dbFeatAt(e.point);
+      if (dbf) { e.preventDefault(); if (e.originalEvent) e.originalEvent.preventDefault(); dbFeatMenu(dbf.l, dbf.f, dbf.oid, e.originalEvent); return; }
+      // Nothing under the mouse: the data frame's menu, as ArcMap's (Kunle, 2026-11-25).
+      e.preventDefault(); if (e.originalEvent) e.originalEvent.preventDefault(); frameMenu(e);
     });
     // FreeHand: press and drag; the map does not pan meanwhile.
     let freeOn = false;
@@ -1055,6 +1090,7 @@ window.addEventListener('load', function () {
   const GFX = [];   // cosmetic only: never sent with the plan, never exported
   const GNAMES = { text: 'Text', arrow: 'Arrow', box: 'Rectangle', north: 'North arrow', poly: 'Polygon', circle: 'Circle', ellipse: 'Ellipse', line: 'Line', curve: 'Curve', free: 'FreeHand', marker: 'Marker' };
   let gseq = 0, selected = null;   // selected: { set: 'd' | 'g', id, name }
+  let dbSketch = null, dbVx = null;  // drawing a new feature into / moving the corners of a database class's feature
   const mPerDeg = 111320;
   const offset = (c, dx, dy) => [c[0] + dx / (mPerDeg * Math.cos(c[1] * Math.PI / 180)), c[1] + dy / mPerDeg];
   const toM = (o, c) => [(c[0] - o[0]) * mPerDeg * Math.cos(o[1] * Math.PI / 180), (c[1] - o[1]) * mPerDeg];
@@ -1117,7 +1153,14 @@ window.addEventListener('load', function () {
   function renderDims() {
     if (!mapReady) return;
     const feats = [];
-    if ($('dimsOn')?.checked !== false) DRAWN.filter(f => f.type !== 'point').forEach(f => {
+    // Charting layers (Physical Planning) (Kunle: "draw the polygon and then come with the dimension like you did before"):
+    // each plot saved in a layer that is on shows its sides and area as a drawn one does (2026-11-29).
+    let saved = [];
+    try {
+      saved = FL.filter(l => tplOf(l) && ENTRY[flKey(l)] && effOn(ENTRY[flKey(l)]))
+        .flatMap(l => (l.features.features || []).filter(f => f.geometry && f.geometry.type === 'Polygon').map(f => ({ type: 'polygon', coords: f.geometry.coordinates[0].slice(0, -1) })));
+    } catch (_) { saved = []; }   // before the feature layers are read
+    if ($('dimsOn')?.checked !== false) [...DRAWN, ...saved].filter(f => f.type !== 'point').forEach(f => {
       const ring = f.type === 'polygon' ? [...f.coords, f.coords[0]] : f.coords;
       for (let i = 1; i < ring.length; i++) {
         const a = ring[i - 1], b = ring[i], d = metres(a, b);
@@ -1250,11 +1293,12 @@ window.addEventListener('load', function () {
         { label: 'Rotate Left 90°', icon: 'fa-rotate-left', run: () => { g.angle = ((+g.angle || 0) + 90) % 360; renderGfx(); } }], b) }] : []),
       '-',
       { label: 'Convert To Features…', icon: 'fa-shapes', run: () => { selectShape({ set: 'g', id: g.id }); convertGraphics(); } },
+      ...(LYR.some(l => l.db) ? [{ label: 'Save Into Feature Class…', icon: 'fa-database', hint: 'a new feature, in the chosen version', run: () => dbSaveGraphic(g) }] : []),
       { label: 'Properties…', icon: 'fa-sliders', run: () => gfxProps(g) },
     ], null, ev);
   }
   // Headless checks only (window.__SPC_DEBUG set before the page loads): a look inside, never used by the page.
-  if (window.__SPC_DEBUG) window.__spc = { map: () => map, FL: () => FL, selected: () => selected };
+  if (window.__SPC_DEBUG) window.__spc = { map: () => map, FL: () => FL, selected: () => selected, openAttr: k => openAttr(ENTRY[k]), gdbImportAll: n => gdbImportAll(n), catConns: hs => { catState.conns = hs; catState.connNames = hs.map(h => h.name); } };
   function pickAt(pt) {
     const box = [[pt.x - 5, pt.y - 5], [pt.x + 5, pt.y + 5]];
     const layers = ['gtext', 'gfx-pt', 'gfx-text', 'gfx-line', 'gfx-outline', 'gfx-fill', 'drawn-point', 'drawn-line', 'drawn-road', 'drawn-road-bed', 'drawn-fill'].filter(id => map.getLayer(id));
@@ -1267,7 +1311,8 @@ window.addEventListener('load', function () {
     }
     // A shape saved in a feature layer (Kunle, 2026-11-23: "if I select the selection tool it is not working"): it is
     // selected and its details open (Edit / Delete); the bin on the toolbar deletes it too.
-    const fl = typeof FL !== 'undefined' ? FL.flatMap(l => ['-point', '-line', '-fill'].map(x => flKey(l) + x)).filter(id => map.getLayer(id)) : [];
+    // A layer switched off in List By Selection (Selectable unticked) is skipped.
+    const fl = typeof FL !== 'undefined' ? FL.filter(l => ENTRY[flKey(l)]?.selectable !== false).flatMap(l => ['-point', '-line', '-fill'].map(x => flKey(l) + x)).filter(id => map.getLayer(id)) : [];
     const fh = fl.length ? map.queryRenderedFeatures(box, { layers: fl })[0] : null;
     selectShape(fh ? { set: 'f', layer: fh.properties._layer, id: fh.properties._fid } : null);
     if (fh) flPopup(fh, map.unproject(pt));
@@ -1317,7 +1362,7 @@ window.addEventListener('load', function () {
     b.title = why || `Delete ${selected ? selected.name : ''}: its properties show first (Delete key)`;
   }
   const editables = () => [
-    ...['plot', 'roads'].filter(k => ENTRY[k]).map(k => ({ key: k, name: 'This plan: ' + ENTRY[k].name })),
+    ...['plot', 'roads'].filter(k => ENTRY[k]).map(k => ({ key: k, name: THIS_PLAN + ': ' + ENTRY[k].name })),
     ...(typeof FL !== 'undefined' ? FL : []).filter(l => l.can_manage || l.local || l.features.features.some(f => f.properties._mine)).map(l => ({ key: flKey(l), name: flName(l) })),
   ];
   function setEditing(keys, on) {
@@ -1566,13 +1611,15 @@ window.addEventListener('load', function () {
     map.addLayer({ id: id + '-point', type: 'circle', source: id, filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': colour, 'circle-radius': 4.5, 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } }, before);
     map.addLayer({ id: id + '-label', type: 'symbol', source: id, minzoom: 15, layout: { 'text-field': ['get', '_label'], 'text-font': ['Noto Sans Medium'], 'text-size': 11, 'text-offset': [0, 1.1], 'text-anchor': 'top' },
       paint: { 'text-color': colour, 'text-halo-color': '#fff', 'text-halo-width': 1.6 } }, before);
-    renderLayers(); zoomLayer(l);
+    renderLayers(); if (!fc._noZoom) zoomLayer(l);
   }
+  // Zooming to a layer leaves out the part of the map under the docked Data Catalog (2026-11-27).
+  const fitPad = p => { const w = (document.querySelector('.spc-fl-ovl.dock .spc-fl-dlg') || {}).offsetWidth || 0; return w ? { top: p, bottom: p, left: p, right: p + w } : p; };
   function zoomLayer(l) {
     const bb = new maplibregl.LngLatBounds();
     let any = false;
     l.fc.features.forEach(f => lyrParts(f.geometry, c => { bb.extend(c); any = true; }, () => {}));
-    if (any) map.fitBounds(bb, { padding: 60, maxZoom: 18, duration: 500 });
+    if (any) map.fitBounds(bb, { padding: fitPad(60), maxZoom: 18, duration: 500 });
   }
   function pickLayerFile() { if (!mapReady) return; $('lyrFile').value = ''; $('lyrFile').click(); }
   $('lyrFile').onchange = async () => {
@@ -1800,7 +1847,7 @@ window.addEventListener('load', function () {
         <div class="spc-gp-body">${sections || (chips ? '' : '<p class="spc-gp-none">No details on this feature.</p>')}</div>
         <div class="spc-gp-foot"><i class="fas fa-crosshairs"></i> ${fmt(lat, 6)}, ${fmt(lon, 6)}</div>
       </div>`;
-    const pop = new maplibregl.Popup({ maxWidth: '320px', className: 'spc-gp-wrap' }).setLngLat(at).setHTML(html).addTo(map);
+    const pop = popFit(new maplibregl.Popup({ maxWidth: '320px', className: 'spc-gp-wrap' }).setLngLat(at).setHTML(html).addTo(map));
     pop.getElement().querySelectorAll('[data-copy]').forEach(b => b.onclick = () => {
       try { navigator.clipboard.writeText(b.dataset.copy); b.innerHTML = '<i class="fas fa-check"></i>'; setTimeout(() => { b.innerHTML = '<i class="fas fa-copy"></i>'; }, 1200); } catch (e) { /* clipboard blocked */ }
     });
@@ -1883,7 +1930,8 @@ window.addEventListener('load', function () {
     cols: ['text', 'size', 'colour', 'angle'],
     feats: () => (srcData('gfx')?.features || []).filter(f => f.properties.gt === 'text').map(f => ({ ...f, properties: { ...f.properties,
       colour: f.properties.tc || '#111827', angle: -(+f.properties.rot || 0) } })) });
-  ent({ key: 'reg', name: 'Beacon Register', kind: 'pt', sw: ['#2563eb', 'pt'], ids: ['register'], labels: ['register-label'], group: 'ref',
+  // Off when the map opens (Kunle, 2026-11-29); its beacons still snap and fill the search.
+  ent({ key: 'reg', name: 'Beacon Register', kind: 'pt', sw: ['#2563eb', 'pt'], ids: ['register'], labels: ['register-label'], group: 'ref', on: false,
     feats: () => REG.map(b => { const [x, y] = toXY(gridCode(), b.lon, b.lat); return ptFeat({ ...b, x, y }, { kind: b.kind === 'C' ? 'control point' : 'beacon', plan_no: b.plan_no || '', district: b.district || '' }); }) });
   if (GIS_URL) GIS.forEach(g => ent({ key: 'gis-' + g.key, gis: g.key, name: g.name, note: g.note, kind: g.sw[1], sw: g.sw, group: 'ref', on: false,
     ids: g.ids.filter(id => !id.endsWith('-label')), labels: g.ids.filter(id => id.endsWith('-label')),
@@ -1900,7 +1948,7 @@ window.addEventListener('load', function () {
     // Kunle, 2026-11-23 (the arrow on his Layers screenshot): the graphics sit above the plot's polygon, so they draw
     // over its fill, not under it; text above the other graphics.
     // Kunle, 2026-11-24: This plan in subgroups. Top of the list draws on top: the text over the graphics over the plan.
-    { id: 'plan', name: 'This plan', on: true, open: true, keys: [], kids: true },
+    { id: 'plan', name: THIS_PLAN, on: true, open: true, keys: [], kids: true },
     { id: 'plan-text', parent: 'plan', name: 'Annotations', on: true, open: true, keys: ['gtext'], empty: 'No text yet. Use Text on the Draw toolbar.' },
     { id: 'plan-gfx', parent: 'plan', name: 'Graphics', on: true, open: true, keys: ['gpt', 'gline', 'gfx'], empty: 'Empty. Drag graphic layers here.' },
     { id: 'plan-feat', parent: 'plan', name: 'Features', on: true, open: true, keys: [...byKind(['sv', 'lines', 'links', 'roads']), ...byKind(['bnd', 'plot'])] },
@@ -1940,6 +1988,8 @@ window.addEventListener('load', function () {
   // Visibility: a layer shows when it and its group are on; its labels when "Label Features" is ticked too.
   function applyVis(e, user) {
     const on = effOn(e);
+    if (e.fl && tplOf(e.fl)) setTimeout(renderDims, 0);
+    if (e.fl && e.fl.by_area && user) flAreaAll();   // its plots' sides and area go with it
     if (e.grid) { if ($('gridOn').checked !== on) { $('gridOn').checked = on; drawGrid(); } return; }
     if (e.lyr) e.lyr.on = on;
     if (e.gis) { GIS_ON[e.gis] = on; const g = GIS.find(x => x.key === e.gis); if (user && on && mapReady && g && map.getZoom() < g.minzoom) map.easeTo({ zoom: g.minzoom + 0.5, duration: 500 }); }
@@ -1962,6 +2012,82 @@ window.addEventListener('load', function () {
       <span class="grip" title="Drag to change the order" aria-hidden="true"><i class="fas fa-grip-vertical"></i></span>
       <label class="tl-lbl"><input type="checkbox" data-on="${esc(e.key)}" ${e.on ? 'checked' : ''}>${tocSwatch(e.sw)}<span class="nm">${esc(e.name)}${e.note || e.meta ? `<small class="toc-meta">${esc(e.meta ? e.meta() : e.note)}</small>` : ''}${e.minScale || e.maxScale ? `<small class="toc-meta">Hidden ${esc(lpRangeText(e))}</small>` : ''}${e.group === 'plan' ? '<small class="toc-meta toc-empty" hidden>Nothing on the map yet</small>' : ''}</span></label>
       <button type="button" class="tl-menu" data-menu="${esc(e.key)}" aria-label="Layer actions: ${esc(e.name)}" title="Layer actions"><i class="fas fa-ellipsis-vertical"></i></button></div>`;
+  /* List by (Kunle, 2026-11-27, ArcMap's Table of Contents buttons 1-5): Drawing Order (the default, the groups and drag
+   | to reorder), Source (by where each layer comes from: a database connection, a geodatabase, a file, Kano GIS),
+   | Visibility (visible first, then the ones switched off), Selection (which layers the Select tool may pick from, and
+   | what is selected), and Options (Sort layers by, Show selected features in selection list, Show group layer name).
+   | Kept per browser. Only Drawing Order changes the drawing order. */
+  const TOC_VIEW_KEY = 'spc-toc-view';
+  const TOC_VIEW = Object.assign({ list: 'order', sort: 'drawn', showSel: true, groupName: false }, (() => { try { return JSON.parse(localStorage.getItem(TOC_VIEW_KEY)) || {}; } catch (_) { return {}; } })());
+  const tocViewSave = () => { try { localStorage.setItem(TOC_VIEW_KEY, JSON.stringify(TOC_VIEW)); } catch (_) { /* private window */ } };
+  const TOC_LISTS = [['order', 'fa-layer-group', 'List By Drawing Order'], ['source', 'fa-database', 'List By Source'], ['visibility', 'fa-eye', 'List By Visibility'], ['selection', 'fa-arrow-pointer', 'List By Selection']];
+  // Where a layer comes from, for List By Source.
+  function tocSource(e) {
+    const g = groupOf(e.key), top = g && (parentOf(g) || g);
+    if (e.fl) { const l = e.fl;
+      if (l.local) return l.local === 'gdb' ? `${l.gdb || l.name}.gdb (this computer)${l.fd ? ' › ' + l.fd : ''}` : 'Shapefiles (this computer)';
+      return 'KLAES (SQL Server)' + (l.geodatabase ? ` › ${l.geodatabase}.gdb${l.feature_dataset ? ' › ' + l.feature_dataset : ''}` : ''); }
+    if (e.lyr) return e.lyr.fc._source || 'Files added from this computer';
+    if (e.gis) return 'Kano GIS (KLAES server)';
+    if (top && top.id === 'plan') return THIS_PLAN;
+    if (top && top.id === 'ref') return 'Reference layers (KLAES)';
+    return top ? top.name : 'Other';
+  }
+  const tocPickable = e => !!e.fl;   // the Select tool picks feature-layer shapes (and this plan's graphics, always)
+  function tocSelected(e) {
+    if (typeof selected === 'undefined' || !selected) return 0;
+    if (e.fl) return selected.set === 'f' && String(selected.layer) === String(e.fl.id) ? 1 : 0;
+    if (selected.set === 'g' && ['gpt', 'gline', 'gfx', 'gtext'].includes(e.key)) { try { return e.feats().some(f => +f.properties.fid === +selected.id) ? 1 : 0; } catch (_) { return 0; } }
+    return 0;
+  }
+  // The rows of a flat list (every list but Drawing Order): the same row, without the drag handle.
+  function tocFlat(keys) {
+    let ks = keys.filter(k => ENTRY[k]);
+    if (TOC_VIEW.sort === 'name') ks = ks.slice().sort((a, b) => ENTRY[a].name.localeCompare(ENTRY[b].name, 'en', { numeric: true }));
+    return ks.map(k => { const e = ENTRY[k], g = groupOf(k);
+      let r = tocRow(e).replace('draggable="true"', 'draggable="false"').replace('<span class="grip"', '<span class="grip" hidden');
+      if (TOC_VIEW.groupName && g) r = r.replace('<span class="nm">', `<span class="nm"><small class="toc-meta" style="display:block">${esc(gName(g))}</small>`);
+      if (TOC_VIEW.list === 'selection') {
+        const n = tocSelected(e), pick = tocPickable(e);
+        r = r.replace('<button type="button" class="tl-menu"', `${pick ? `<label class="toc-selectable" title="The Select tool may pick from this layer"><input type="checkbox" data-selectable="${esc(k)}" ${e.selectable === false ? '' : 'checked'}> Selectable</label>` : ''}${TOC_VIEW.showSel && n ? `<span class="toc-selcount" title="Selected features">${n} selected</span>` : ''}<button type="button" class="tl-menu"`);
+      }
+      return r; }).join('');
+  }
+  function tocSection(id, name, keys, empty) {
+    const open = !(TOC_VIEW.shut || []).includes(id);
+    return `<div class="tg tg-list" data-list-sec="${esc(id)}"><div class="tg-h"><button type="button" class="tg-fold" data-lfold="${esc(id)}" aria-expanded="${open}"><i class="fas fa-caret-${open ? 'down' : 'right'}"></i></button><span class="tg-name">${esc(name)}</span><span class="tg-c">${keys.length}</span></div>
+      <div class="tg-b" ${open ? '' : 'hidden'}>${keys.length ? tocFlat(keys) : `<p class="toc-none">${esc(empty || 'None.')}</p>`}</div></div>`;
+  }
+  function tocListBody() {
+    const all = flatGroups().flatMap(g => g.keys).filter(k => ENTRY[k]);
+    if (TOC_VIEW.list === 'source') {
+      const by = new Map(); all.forEach(k => { const s = tocSource(ENTRY[k]); if (!by.has(s)) by.set(s, []); by.get(s).push(k); });
+      return [...by.entries()].map(([s, ks], i) => tocSection('src:' + s, s, ks)).join('') || '<p class="toc-none">No layers.</p>';
+    }
+    if (TOC_VIEW.list === 'visibility') {
+      const on = all.filter(k => effOn(ENTRY[k]));
+      return tocSection('vis:on', 'Visible', on, 'No layer is switched on.') + tocSection('vis:off', 'Not visible', all.filter(k => !on.includes(k)), 'Every layer is switched on.');
+    }
+    const pick = all.filter(k => tocPickable(ENTRY[k]) && ENTRY[k].selectable !== false), notPick = all.filter(k => !pick.includes(k));
+    const plan = ['gtext', 'gpt', 'gline', 'gfx'].filter(k => ENTRY[k]);
+    return tocSection('sel:pick', 'Selectable', [...plan, ...pick], 'No feature layer can be selected: tick Selectable.')
+      + tocSection('sel:no', 'Not selectable', notPick.filter(k => !plan.includes(k)), 'None.');
+  }
+  function tocOptions() {
+    const p = flDialog('<i class="fas fa-list-check" style="color:#1d4ed8"></i> Table Of Contents Options',
+      `<div class="spc-fl-tabs" role="tablist"><button type="button" aria-selected="true">Preferences</button></div>
+       <fieldset style="border:1px solid #e5e7eb;border-radius:8px;padding:8px 12px"><legend style="font-weight:700;font-size:13px;padding:0 4px">Selection</legend>
+         <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="checkbox" data-o="showSel" ${TOC_VIEW.showSel ? 'checked' : ''}> Show selected features in selection list</label></fieldset>
+       <fieldset style="border:1px solid #e5e7eb;border-radius:8px;padding:8px 12px;display:grid;gap:8px"><legend style="font-weight:700;font-size:13px;padding:0 4px">Display and Selection</legend>
+         <label>Sort layers by:<select data-o="sort"><option value="drawn" ${TOC_VIEW.sort === 'drawn' ? 'selected' : ''}>Order layers are drawn</option><option value="name" ${TOC_VIEW.sort === 'name' ? 'selected' : ''}>Layer name</option></select></label>
+         <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="checkbox" data-o="groupName" ${TOC_VIEW.groupName ? 'checked' : ''}> Show group layer name</label></fieldset>
+       <p class="spc-fl-note" style="margin:0">These apply to List By Source, Visibility and Selection. List By Drawing Order always shows the drawing order (drag to change it).</p>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" data-apply>Apply</button><button type="button" class="ok" data-save>OK</button>', true);
+    const apply = () => { TOC_VIEW.showSel = p.querySelector('[data-o="showSel"]').checked; TOC_VIEW.sort = p.querySelector('[data-o="sort"]').value; TOC_VIEW.groupName = p.querySelector('[data-o="groupName"]').checked; tocViewSave(); renderToc(); };
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-apply]').onclick = apply;
+    p.querySelector('[data-save]').onclick = () => { apply(); p.close(); };
+  }
   function renderToc() {
     const box = $('tocTree') || $('toc');
     if (!box) return;
@@ -1979,10 +2105,11 @@ window.addEventListener('load', function () {
       <div class="toc-head"><b><i class="fas fa-layer-group"></i> Layers</b>
         <span class="toc-hbtns"><button type="button" class="toc-add" id="spc-tocGroup" title="A new group: drag layers into it"><i class="fas fa-folder-plus"></i></button>
         <button type="button" class="toc-add" id="spc-tocAdd" title="Add existing parcels, beacons or lines: a shapefile (.zip, or .shp + .dbf + .prj), GeoJSON, KML or a Geodatabase (.gdb zipped)"><i class="fas fa-plus"></i> Add layer</button></span></div>
-      <p class="toc-tip">Drag <i class="fas fa-grip-vertical"></i> to reorder · right-click a layer for its menu</p>
-      ${GROUPS.filter(g => !g.parent).map(grp).join('')}
+      <div class="toc-lists" role="toolbar" aria-label="List layers by">${TOC_LISTS.map(([v, ic, t]) => `<button type="button" data-tlist="${v}" class="${TOC_VIEW.list === v ? 'on' : ''}" aria-pressed="${TOC_VIEW.list === v}" title="${t}" aria-label="${t}"><i class="fas ${ic}"></i></button>`).join('')}<span class="sep"></span><button type="button" data-tlist-opt title="Options" aria-label="Table Of Contents Options"><i class="fas fa-list-check"></i></button></div>
+      <p class="toc-tip">${TOC_VIEW.list === 'order' ? 'Drag <i class="fas fa-grip-vertical"></i> to reorder · right-click a layer for its menu' : `${esc(TOC_LISTS.find(x => x[0] === TOC_VIEW.list)[2])} · List By Drawing Order to reorder`}</p>
+      ${TOC_VIEW.list === 'order' ? GROUPS.filter(g => !g.parent).map(grp).join('') : tocListBody()}
       ${fixed('scan', 'Scanned plans (GeoTIFF)', '<div id="spc-tocScan"><p class="toc-none">None on this map yet.</p></div>')}
-      ${fixed('base', 'Base layers', imageryRows() + [['satellite', 'Online satellite'], ['street', 'Online street map'], ['none', 'None (blank)']].map(([v, t]) => `<label class="toc-row"><input type="radio" name="spc_tocbase" value="${v}" ${base === v ? 'checked' : ''}><span>${t}</span></label>`).join(''))}`;
+      ${fixed('base', 'Base layers', imageryRows() + [['satellite', 'Online satellite'], ['street', 'Online street map']].map(([v, t]) => `<label class="toc-row"><input type="radio" name="spc_tocbase" value="${v}" ${base === v ? 'checked' : ''}><span>${t}</span></label>`).join(''))}`;
     box.querySelectorAll('[data-on]').forEach(i => i.onchange = () => { const e = ENTRY[i.dataset.on]; e.on = i.checked; applyVis(e, true); i.closest('.tl').classList.toggle('dim', !effOn(e)); });
     box.querySelectorAll('[data-gon]').forEach(i => i.onchange = () => { const g = GROUPS.find(x => x.id === i.dataset.gon); g.on = i.checked; gKeys(g).forEach(k => applyVis(ENTRY[k], true)); renderToc(); });
     box.querySelectorAll('[data-fold]').forEach(b => b.onclick = () => { const g = GROUPS.find(x => x.id === b.dataset.fold); g.open = !g.open; renderToc(); });
@@ -1990,11 +2117,16 @@ window.addEventListener('load', function () {
     box.querySelectorAll('[data-img]').forEach(i => i.onchange = () => { showImagery(i.dataset.img, i.checked); if (i.checked) zoomIfAway(i.dataset.img); });
     box.querySelectorAll('[data-img-menu]').forEach(b => b.onclick = ev => { ev.stopPropagation(); imageryMenu(b.dataset.imgMenu, b); });
     box.querySelectorAll('[data-imgrow]').forEach(r => r.addEventListener('contextmenu', ev => { ev.preventDefault(); imageryMenu(r.dataset.imgrow, null, ev); }));
-    box.querySelectorAll('[name=spc_tocbase]').forEach(r => r.onchange = () => {
-      if (!map || !mapReady) return;
-      if (r.value === 'none') { $('baseOn').checked = false; $('baseOn').dispatchEvent(new Event('change')); }
-      else pickBase(r.value);
-      renderToc();
+    // No "None" row (Kunle, 2026-11-29): clicking the basemap that is on turns it off.
+    box.querySelectorAll('[name=spc_tocbase]').forEach(r => {
+      r.onpointerdown = () => { r._was = r.checked; };
+      r.onclick = () => {
+        if (!map || !mapReady) return;
+        if (r._was) { r.checked = false; $('baseOn').checked = false; $('baseOn').dispatchEvent(new Event('change')); }
+        else pickBase(r.value);
+        r._was = false;
+        renderToc();
+      };
     });
     box.querySelectorAll('[data-menu]').forEach(b => b.onclick = ev => { ev.stopPropagation(); layerMenu(ENTRY[b.dataset.menu], b); });
     box.querySelectorAll('[data-gmenu]').forEach(b => b.onclick = ev => { ev.stopPropagation(); groupMenu(GROUPS.find(x => x.id === b.dataset.gmenu), b); });
@@ -2002,7 +2134,12 @@ window.addEventListener('load', function () {
     box.querySelectorAll('.tg-h[data-gh]').forEach(h => h.addEventListener('contextmenu', ev => { ev.preventDefault(); groupMenu(GROUPS.find(x => x.id === h.dataset.gh), null, ev); }));
     $('tocAdd').onclick = e => { e.stopPropagation(); addLayerMenu(e.currentTarget); };
     $('tocGroup').onclick = () => newGroup();
-    wireDrag(box);
+    box.querySelectorAll('[data-tlist]').forEach(b => b.onclick = () => { TOC_VIEW.list = b.dataset.tlist; tocViewSave(); renderToc(); });
+    const opt = box.querySelector('[data-tlist-opt]'); if (opt) opt.onclick = tocOptions;
+    box.querySelectorAll('[data-lfold]').forEach(b => b.onclick = () => { const s = new Set(TOC_VIEW.shut || []), id = b.dataset.lfold; if (s.has(id)) s.delete(id); else s.add(id); TOC_VIEW.shut = [...s].slice(-200); tocViewSave(); renderToc(); });
+    box.querySelectorAll('[data-selectable]').forEach(i => i.onchange = () => { const e = ENTRY[i.dataset.selectable]; e.selectable = i.checked;
+      if (!i.checked && selected && selected.set === 'f' && e.fl && String(selected.layer) === String(e.fl.id)) selectShape(null); renderToc(); });
+    if (TOC_VIEW.list === 'order') wireDrag(box);
     if (window.SpcScanToc) window.SpcScanToc();   // survey-plan-scan.js fills its group
     markEmpty();
   }
@@ -2105,11 +2242,15 @@ window.addEventListener('load', function () {
   }
   function layerMenu(e, btn, ev) {
     if (!e) return;
+    if (e.fl && flIsTable(e.fl)) return tableMenu(e, btn, ev);
     const g = groupOf(e.key);
+    const dl = e.lyr && e.lyr.db ? e.lyr : null, dlWhy = dl ? dbEditWhy(dl) : '';
     const items = [
       { head: e.name },
+      ...(dl ? [{ label: 'New Feature (draw)…', icon: 'fa-pen-nib', disabled: !!dlWhy || !/Polygon|Polyline/.test(dl.db.geometry || ''), hint: dlWhy || dbWhere(dl), run: () => dbStartSketch(dl) }, '-'] : []),
       { label: 'Zoom To Layer', icon: 'fa-magnifying-glass-location', run: () => zoomEntry(e), disabled: e.grid },
       { label: 'Open Attribute Table', icon: 'fa-table', run: () => openAttr(e), disabled: e.grid },
+      ...(e.fl && !pltType(e.fl.geometry_type) ? [{ label: 'Buffer…', icon: 'fa-bullseye', disabled: !(e.fl.features.features || []).length, run: () => bufferTool(e.fl) }] : []),
       '-',
       { label: 'Label Features', checked: e.labelsOn && !!e.labels.length, disabled: !e.labels.length, run: () => { e.labelsOn = !e.labelsOn; applyVis(e); } },
       { label: 'Labeling…', icon: 'fa-font', hint: 'position, offset, size, colour', disabled: !lblIds(e).length && !(e.fl && map.getLayer(flKey(e.fl) + '-label')), run: () => layerProps(e, 'labels') },
@@ -2141,6 +2282,20 @@ window.addEventListener('load', function () {
     ].filter(Boolean);
     showMenu(items, btn, ev);
   }
+  // A table's menu (2026-11-27): no map items; Open, its Properties, Export, Start / Stop Editing, Delete.
+  function tableMenu(e, btn, ev) {
+    const l = e.fl, g = groupOf(e.key);
+    showMenu([{ head: e.name },
+      { label: 'Open', icon: 'fa-table', hint: 'attribute table', run: () => openAttr(e) },
+      { label: 'Table Properties…', icon: 'fa-table-list', disabled: !l.can_manage, hint: l.can_manage ? 'fields, domains, subtypes' : 'made by ' + (l.created_by_name || 'someone else'), run: () => flEditor(l, { tab: 'fields' }) },
+      { label: 'Export…', icon: 'fa-file-csv', hint: 'all rows (CSV)', run: () => { openAttr(e); attrExport(e, ATTR, l.features.features); } },
+      '-',
+      { label: 'Move to group', icon: 'fa-folder-tree', run: b => showMenu([{ head: 'Move ' + e.name + ' to' }, ...flatGroups().filter(x => x !== g && !x.kids).map(x => ({ label: gName(x), icon: 'fa-folder', run: () => moveTo(e.key, x) })), '-', { label: 'New group…', icon: 'fa-folder-plus', run: () => newGroup([e.key]) }], b) },
+      editables().some(x => x.key === e.key) && EDITING.has(e.key)
+        ? { label: 'Stop Editing', icon: 'fa-circle-stop', run: () => setEditing([e.key], false) }
+        : { label: 'Start Editing', icon: 'fa-pen-to-square', disabled: true },   // as every layer's (user, 2026-11-24): the Editor on the toolbar starts it
+      { label: 'Delete table', icon: 'fa-trash-can', danger: true, disabled: !l.can_manage, hint: l.can_manage ? 'from every map' : 'made by ' + (l.created_by_name || 'someone else'), run: () => flDeleteLayer(l) }], btn, ev);
+  }
   // Reference layers (Kunle, 2026-11-23): never deleted from the map, only taken out of the Layers panel (and put back).
   const REF_OUT = [];
   function refRemove(e) {
@@ -2167,6 +2322,8 @@ window.addEventListener('load', function () {
       { label: 'Restore the default order', icon: 'fa-arrow-down-short-wide', hint: 'all groups', run: tocDefault },
       '-',
       ...(g.plt && g.plt.local ? [{ label: 'Save to this computer', icon: 'fa-download', hint: g.plt.local === 'gdb' ? 'inside ' + (g.plt.gdb || g.plt.name) + '.gdb' : 'three Shapefiles (.zip)', run: () => flLocalSave(g.plt).catch(x => topMsg('Not saved: ' + x.message)) }] : []),
+      ...(g.plt && !g.plt.local ? [{ label: 'Export to File Geodatabase', icon: 'fa-database', hint: 'Points, Lines, Plots and their relationship classes',
+        run: () => flPltExportGdb(g.plt).catch(x => topMsg('Not exported: ' + x.message)) }] : []),
       ...(g.plt ? [{ label: 'Properties…', icon: 'fa-layer-group', hint: g.plt.can_manage ? 'fields, name, colour, delete' : 'made by ' + (g.plt.created_by_name || 'someone else'), disabled: !g.plt.can_manage, run: () => flEditor(g.plt, { tab: 'fields' }) }]
         : [{ label: 'Rename…', icon: 'fa-pen', run: () => renameGroup(g) }]),
       ...(g.plt ? [{ label: 'Delete plotting layer', icon: 'fa-trash-can', danger: true, disabled: !g.plt.can_manage, hint: g.plt.can_manage ? 'Points, Lines and Polygon together' : 'made by ' + (g.plt.created_by_name || 'someone else'), run: () => flDeleteLayer(g.plt) }]
@@ -2240,6 +2397,7 @@ window.addEventListener('load', function () {
     if (map.getSource(e.lyr.id)) map.removeSource(e.lyr.id);
     if (i >= 0) LYR.splice(i, 1);
     if (ATTR && ATTR.e === e) closeAttr();
+    if (e.lyr.db) dbKeepLayers();
     renderToc();
   }
 
@@ -2247,7 +2405,7 @@ window.addEventListener('load', function () {
   function zoomFeats(fs) {
     const bb = new maplibregl.LngLatBounds(); let any = false;
     fs.forEach(f => lyrParts(f.geometry, c => { bb.extend(c); any = true; }, () => {}));
-    if (any && mapReady) map.fitBounds(bb, { padding: 60, maxZoom: 18, duration: 500 });
+    if (any && mapReady) map.fitBounds(bb, { padding: fitPad(60), maxZoom: 18, duration: 500 });
     return any;
   }
   function zoomEntry(e) {
@@ -2360,6 +2518,7 @@ window.addEventListener('load', function () {
       // Shown again with them.
       Object.values(ENTRY).forEach(e => { e._lp = false; e._lbl = false; applyVis(e); });
       renderToc();
+      dbRestoreLayers();
     } catch (_) { /* the map works without them */ }
   }
   // The road label has its own settings (Road properties); Map Graphics text is the graphic itself.
@@ -2524,10 +2683,10 @@ window.addEventListener('load', function () {
         ['Geometry Type', { point: 'Point', line: 'Polyline', polygon: 'Polygon' }[l.geometry_type]], ['Fields', (l.fields || []).length], ['Made by', l.created_by_name || '—']]
       : e.gis ? [['Data Type', 'Kano GIS reference layer (vector tiles)'], ['Database', 'KLAES GIS store (kano_gis_tables)'], ['Note', 'Reference data: never deleted from the map']]
       : e.lyr ? [['Data Type', 'Added file'], ['From', e.lyr.fc._from || e.lyr.name]]
-      : [['Data Type', 'This plan (on the card)'], ['Note', e.group === 'plan-feat' ? 'Goes with the plan when it is submitted' : e.group === 'plan-gfx' || e.group === 'plan-text' ? 'Graphics stay on this map: they are not submitted with the plan' : '']];
+      : [['Data Type', THIS_PLAN + ' (on the card)'], ['Note', e.group === 'plan-feat' ? 'Goes with the plan when it is submitted' : e.group === 'plan-gfx' || e.group === 'plan-text' ? 'Graphics stay on this map: they are not submitted with the plan' : '']];
     src.push(['Projected Coordinate System', GRID_NAME[code] || code], ['Records', feats.length]);
     const scaleSel = (k, val) => `<select data-lp="${k}"><option value="0">&lt;None&gt;</option>${[...new Set([...LP_SCALES, val || 0].filter(Boolean))].sort((a, b) => a - b).map(s => `<option value="${s}" ${s === val ? 'selected' : ''}>1:${s.toLocaleString('en')}</option>`).join('')}</select>`;
-    const fieldsList = lpFields(e), colsAll = l ? ['_oid', '_shape', ...fieldsList, ...(l.geometry_type !== 'point' ? ['_len'] : []), ...(l.geometry_type === 'polygon' ? ['_area'] : [])] : fieldsList;
+    const fieldsList = lpFields(e), colsAll = l ? [...(SHOW_OID_TABLE ? ['_oid'] : []), '_shape', ...fieldsList, ...(l.geometry_type !== 'point' ? ['_len'] : []), ...(l.geometry_type === 'polygon' ? ['_area'] : [])] : fieldsList;
     const colName = k => ({ _oid: 'OID', _shape: 'Shape', _len: 'Shape_Length', _area: 'Shape_Area' })[k] || k;
     const ordered = (e.attrOrder || v0.attrOrder || []).filter(k => colsAll.includes(k)); colsAll.forEach(k => { if (!ordered.includes(k)) ordered.push(k); });
     const off = new Set(e.attrOff || v0.attrOff || []);
@@ -2734,6 +2893,240 @@ window.addEventListener('load', function () {
     if (l.local) { l.unsaved = true; flLocalKeep(); flLocalSave(l, true).catch(() => {}); }
     if (delAfter && n) { const gone = new Set(items.map(g => g.id)); for (let i = GFX.length - 1; i >= 0; i--) if (gone.has(GFX[i].id)) GFX.splice(i, 1); selectShape(null); renderGfx(); renderDrawn(); }
     topMsg(`${n} graphic(s) converted into ${flName(l)}${delAfter ? '; the graphics were deleted' : ''}.`);
+  }
+
+  /* ---------- Buffer (Kunle, 2026-11-29, ArcToolbox's Buffer dialog + its help) ----------
+   | Buffer polygons around the features of a layer, to a distance: a value in a unit, or a number field of the input
+   | (each feature its own distance). Side Type FULL / LEFT / RIGHT (lines) / OUTSIDE_ONLY (polygons); End Type ROUND /
+   | FLAT (lines); Method PLANAR (in the card's coordinate system, metres) or GEODESIC (each feature in its own
+   | transverse Mercator, centred on it); Dissolve Type NONE (one buffer per feature, keeping its attributes, BUFF_DIST, ORIG_FID),
+   | ALL (one merged buffer) or LIST (merged where the Dissolve Fields are the same). Written into a new or existing
+   | polygon feature class. The geometry is JSTS (maps/vendor/jsts.min.js, loaded when the tool opens). A merged buffer
+   | made of separate pieces is saved as one feature per piece: feature classes hold single-part shapes. */
+  const BUF_UNITS = { Meters: 1, Kilometers: 1000, Feet: 0.3048, Yards: 0.9144, Miles: 1609.344, 'Nautical Miles': 1852 };
+  const BUF_MAX = 2000;
+  let jstsReady = null;
+  function loadJsts() {
+    if (window.jsts) return Promise.resolve(window.jsts);
+    if (jstsReady) return jstsReady;
+    const base = document.querySelector('script[src*="maps/vendor/proj4.js"]');
+    const src = base ? base.src.replace(/proj4\.js.*$/, 'jsts.min.js') : '/maps/vendor/jsts.min.js';
+    jstsReady = new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = () => window.jsts ? ok(window.jsts) : no(new Error('The geometry library did not load.')); s.onerror = () => { jstsReady = null; no(new Error('The geometry library could not be loaded.')); }; document.head.appendChild(s); });
+    return jstsReady;
+  }
+  // The layers a buffer can be made from: feature classes with shapes (a plotting layer's Points / Lines / Polygon too)
+  // and the shapes drawn on this map.
+  function bufInputs() {
+    const out = FL.filter(l => !flIsTable(l) && !pltType(l.geometry_type) && (l.features.features || []).length)
+      .map(l => ({ id: String(l.id), name: flName(l) + (l.local ? ' (this computer)' : ''), geo: l.geometry_type, fields: (l.fields || []).filter(f => f.type !== 'image'), feats: () => l.features.features, l }));
+    const dr = DRAWN.filter(f => ['point', 'line', 'polygon', 'road'].includes(f.type));
+    if (dr.length) out.push({ id: 'drawn', name: 'Drawn shapes (this map)', geo: 'mixed', fields: [{ name: 'name', alias: 'Name', type: 'text', length: 120 }],
+      feats: () => dr.map(f => ({ type: 'Feature', id: f.id, geometry: f.type === 'point' ? { type: 'Point', coordinates: f.coords[0] } : f.type === 'polygon' ? { type: 'Polygon', coordinates: [[...f.coords, f.coords[0]]] } : { type: 'LineString', coordinates: f.coords }, properties: { name: f.name, _fid: f.id } })) });
+    return out;
+  }
+  function bufferTool(pre) {
+    if (!FL_URL) { topMsg('Feature layers are not available on this map.'); return; }
+    const ins = bufInputs();
+    if (!ins.length) { topMsg('There is nothing to buffer: add a layer with features, or draw a shape first.'); return; }
+    const in0 = pre ? ins.find(x => x.id === String(pre.id)) : null;
+    const unitOpts = Object.keys(BUF_UNITS).map(u => `<option ${u === 'Meters' ? 'selected' : ''}>${u}</option>`).join('');
+    const d = flDialog('<i class="fas fa-bullseye" style="color:#1d4ed8"></i> Buffer',
+      // One column, Property | Value, as the Plan properties' Attributes (user, 2026-11-29: "no need to make this side by side").
+      `<div class="spc-fl-at"><table class="spc-fl-pg"><thead><tr><th>Property</th><th>Value</th></tr></thead><tbody>
+         <tr><th><label for="spc-bf-in">Input Features</label></th><td><select id="spc-bf-in" data-bf="in">${ins.map(x => `<option value="${esc(x.id)}" ${in0 && in0.id === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></td></tr>
+         <tr><th>Selected features only</th><td><label style="display:flex;gap:8px;align-items:center;font-weight:400"><input type="checkbox" data-bf="sel"> <span data-bf-seltext></span></label></td></tr>
+         <tr><th><label for="spc-bf-out">New layer name</label></th><td><input type="text" id="spc-bf-out" data-bf="out" maxlength="60"><div class="spc-fl-note" style="margin-top:4px">The buffers go into a new layer with this name. After OK you choose where it is saved (KLAES server or this computer); find it again in the Layers panel or under My saved buffers below.</div></td></tr>
+         <tr><th>Distance from</th><td><label style="display:inline-flex;gap:6px;align-items:center;font-weight:400;margin-right:14px"><input type="radio" name="spc_bf_dk" value="unit" checked> Linear unit</label><label style="display:inline-flex;gap:6px;align-items:center;font-weight:400"><input type="radio" name="spc_bf_dk" value="field"> Field</label></td></tr>
+         <tr><th><label for="spc-bf-dist">Distance</label></th><td><input id="spc-bf-dist" type="number" step="any" data-bf="dist" placeholder="e.g. 100" aria-label="Distance"></td></tr>
+         <tr><th><label for="spc-bf-unit">Distance unit</label></th><td><select id="spc-bf-unit" data-bf="unit" aria-label="Unit">${unitOpts}</select></td></tr>
+         <tr><th><label for="spc-bf-dfield">Distance field</label></th><td><select id="spc-bf-dfield" data-bf="dfield" aria-label="Distance field" disabled></select></td></tr>
+         <tr><th><label for="spc-bf-funit">Field unit</label></th><td><select id="spc-bf-funit" data-bf="funit" aria-label="Unit of the field" disabled>${unitOpts}</select></td></tr>
+         <tr><th><label for="spc-bf-side">Side Type</label></th><td><select id="spc-bf-side" data-bf="side"><option value="FULL">FULL</option><option value="LEFT">LEFT</option><option value="RIGHT">RIGHT</option><option value="OUTSIDE_ONLY">OUTSIDE_ONLY</option></select></td></tr>
+         <tr><th><label for="spc-bf-end">End Type</label></th><td><select id="spc-bf-end" data-bf="end"><option value="ROUND">ROUND</option><option value="FLAT">FLAT</option></select></td></tr>
+         <tr><th><label for="spc-bf-method">Method</label></th><td><select id="spc-bf-method" data-bf="method"><option value="PLANAR">PLANAR</option><option value="GEODESIC">GEODESIC</option></select></td></tr>
+         <tr><th><label for="spc-bf-dis">Dissolve Type</label></th><td><select id="spc-bf-dis" data-bf="dis"><option value="NONE">NONE</option><option value="ALL">ALL</option><option value="LIST">LIST</option></select></td></tr>
+         <tr><th style="vertical-align:top">Dissolve Field(s)</th><td><fieldset data-bf="listbox" style="border:0;padding:0;margin:0" disabled>
+           <div data-bf="list" style="display:grid;gap:4px;max-height:140px;overflow:auto"></div>
+           <div style="display:flex;gap:8px;margin-top:6px"><button type="button" data-bf="all">Select All</button><button type="button" data-bf="none">Unselect All</button></div></fieldset></td></tr>
+       </tbody></table></div>
+       <div class="spc-fl-note" data-bf="note"></div>
+       <details data-bf="saved" style="border:1.5px solid #cbd5e1;border-radius:6px;padding:6px 10px"></details>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save><i class="fas fa-check"></i> OK</button>', true);
+    const q = k => d.querySelector(`[data-bf="${k}"]`);
+    const inp = () => ins.find(x => x.id === q('in').value);
+    const selIds = x => {
+      if (!x.l) return [];
+      if (ATTR && ATTR.e.fl === x.l && ATTR.sel && ATTR.sel.size) return [...ATTR.sel].map(i => ATTR.fs[i]).map(f => String(f.properties._fid ?? f.id));
+      return selected && selected.set === 'f' && String(selected.layer) === x.id ? [String(selected.id)] : [];
+    };
+    const sync = () => {
+      const x = inp(), ids = selIds(x), numeric = x.fields.filter(f => ['integer', 'decimal'].includes(f.type));
+      q('sel').disabled = !ids.length; if (!ids.length) q('sel').checked = false;
+      d.querySelector('[data-bf-seltext]').textContent = `Selected features only (${ids.length} selected)`;
+      const keepD = q('dfield').value;
+      q('dfield').innerHTML = numeric.length ? numeric.map(f => `<option value="${esc(f.name)}" ${f.name === keepD ? 'selected' : ''}>${esc(f.alias || f.name)}</option>`).join('') : '<option value="">(no number field)</option>';
+      const byField = (d.querySelector('[name=spc_bf_dk]:checked') || {}).value === 'field';
+      q('dist').disabled = byField; q('unit').disabled = byField; q('dfield').disabled = !byField || !numeric.length; q('funit').disabled = !byField;
+      const keepL = new Set([...d.querySelectorAll('[data-bf="list"] input:checked')].map(i => i.value));
+      q('list').innerHTML = x.fields.map(f => `<label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" value="${esc(f.name)}" ${keepL.has(f.name) ? 'checked' : ''}> ${esc(f.alias || f.name)}</label>`).join('') || '<span class="spc-fl-note">This layer has no fields.</span>';
+      q('listbox').disabled = q('dis').value !== 'LIST';
+      // The buffers always go into a new layer, as ArcGIS's Buffer (user, 2026-11-30: "these two options are confusing";
+      // chose "always a new layer"): its name follows the input until it is typed over.
+      if (!q('out').dataset.typed) q('out').value = bufName(x);
+      const n = (q('sel').checked ? ids.length : x.feats().length);
+      q('note').innerHTML = `${n} feature(s) will be buffered${x.geo === 'polygon' ? '' : x.geo === 'point' ? ' (End Type does not apply to points)' : ''}. PLANAR uses <b>${esc(GRID_NAME[gridCode()] || gridCode())}</b>, the coordinate system chosen on the card.`;
+    };
+    // My saved buffers (user, 2026-11-30: "where will they go back to the ones that they saved before ... edit or delete"):
+    // the layers made by this tool that this map shows (one's own), with Open table, Zoom to and Delete.
+    const savedIn = l => l.local ? `this computer (${l.local === 'gdb' ? (l.gdb || 'File Geodatabase') + '.gdb' : 'Shapefile'})` : `KLAES server${l.geodatabase ? ' · ' + l.geodatabase + (l.feature_dataset ? ' › ' + l.feature_dataset : '') : ''}`;
+    const drawSaved = () => {
+      const bs = FL.filter(l => l.is_buffer && !l.parent_id).sort((a, b) => flName(a).localeCompare(flName(b)));
+      const box = q('saved'), was = box.open;
+      box.innerHTML = `<summary style="cursor:pointer;font-weight:600;font-size:13px"><i class="fas fa-layer-group" style="color:#1d4ed8"></i> My saved buffers (${bs.length})</summary>`
+        + (bs.length ? `<table class="spc-fl-t" style="margin-top:6px;width:100%;table-layout:fixed"><thead><tr><th style="width:44px">S/N</th><th>Layer</th><th style="width:44px"></th></tr></thead><tbody>${bs.map((l, i) => `<tr data-bl="${esc(l.id)}"><td>${i + 1}</td>
+            <td style="overflow-wrap:anywhere"><b>${esc(flName(l))}</b><div class="spc-fl-note">${l.features.features.length.toLocaleString('en')} shape(s) · ${esc(savedIn(l))}</div></td>
+            <td><button type="button" class="tl-menu" data-ba aria-label="Actions" title="Actions"><i class="fas fa-ellipsis-vertical"></i></button></td></tr>`).join('')}</tbody></table>`
+          : '<p class="spc-fl-note" style="margin:6px 0 0">None yet. A buffer saved into a new layer is listed here, and in the Layers panel.</p>');
+      box.open = was || (bs.length > 0 && bs.length <= 5);
+      box.querySelectorAll('tr[data-bl]').forEach(tr => {
+        const l = FL.find(y => String(y.id) === tr.dataset.bl), e = l && ENTRY[flKey(l)]; if (!l) return;
+        const show = () => { if (e && !e.on) { e.on = true; applyVis(e, true); renderToc(); } };
+        tr.querySelector('[data-ba]').onclick = ev => { ev.stopPropagation(); showMenu([
+          { label: 'Open table', icon: 'fa-table', hint: 'edit or delete its buffers', run: () => { d.close(); show(); if (e) openAttr(e); } },
+          { label: 'Zoom to', icon: 'fa-magnifying-glass-location', run: () => { d.close(); show(); if (!zoomFeats(l.features.features)) topMsg(`${flName(l)} has no shapes.`); bufReveal(l); } },
+          '-',
+          { label: 'Delete layer', icon: 'fa-trash-can', danger: true, disabled: !l.can_manage, hint: l.can_manage ? '' : 'made by someone else', run: () => flDeleteLayer(l, () => { drawSaved(); sync(); }) },
+        ], ev.currentTarget); };
+      });
+    };
+    drawSaved();
+    q('in').onchange = sync; q('sel').onchange = sync; q('dis').onchange = sync;
+    q('out').oninput = () => { q('out').dataset.typed = q('out').value.trim() ? '1' : ''; d.err(''); };
+    d.querySelectorAll('[name=spc_bf_dk]').forEach(r => r.onchange = sync);
+    q('all').onclick = () => d.querySelectorAll('[data-bf="list"] input').forEach(i => { i.checked = true; });
+    q('none').onclick = () => d.querySelectorAll('[data-bf="list"] input').forEach(i => { i.checked = false; });
+    sync();
+    if (in0 && selIds(in0).length) { q('sel').checked = true; sync(); }
+    d.querySelector('[data-cancel]').onclick = d.close;
+    d.querySelector('[data-save]').onclick = async ev => {
+      const btn = ev.currentTarget; d.err('');
+      const x = inp(), ids = new Set(q('sel').checked ? selIds(x) : []);
+      const feats = x.feats().filter(f => !ids.size || ids.has(String(f.properties._fid ?? f.id)));
+      const byField = (d.querySelector('[name=spc_bf_dk]:checked') || {}).value === 'field';
+      const opt = { side: q('side').value, end: q('end').value, method: q('method').value, dis: q('dis').value,
+        list: [...d.querySelectorAll('[data-bf="list"] input:checked')].map(i => i.value),
+        dist: byField ? null : +q('dist').value * BUF_UNITS[q('unit').value], field: byField ? q('dfield').value : null, fscale: BUF_UNITS[q('funit').value] };
+      if (!feats.length) { d.err('No features to buffer.'); return; }
+      const name = q('out').value.trim();
+      if (!/^[A-Za-z][A-Za-z0-9 _-]*$/.test(name)) { d.err('New layer name: start with a letter; letters, numbers, spaces, _ or - only.'); q('out').focus(); return; }
+      if (feats.length > BUF_MAX) { d.err(`At most ${BUF_MAX.toLocaleString('en')} features at a time: select some first.`); return; }
+      if (!byField && (!isFinite(opt.dist) || opt.dist === 0)) { d.err('Type the distance.'); return; }
+      if (byField && !opt.field) { d.err('Choose the field that holds each feature\'s distance.'); return; }
+      if (opt.dis === 'LIST' && !opt.list.length) { d.err('Tick the Dissolve Field(s), or choose another Dissolve Type.'); return; }
+      if ((opt.side === 'LEFT' || opt.side === 'RIGHT') && x.geo !== 'line' && x.geo !== 'mixed') { d.err(`Side Type ${opt.side} is for line features only.`); return; }
+      if (opt.side === 'OUTSIDE_ONLY' && x.geo !== 'polygon' && x.geo !== 'mixed') { d.err('Side Type OUTSIDE_ONLY is for polygon features only.'); return; }
+      btn.disabled = true;
+      let res;
+      try { res = bufMake(await loadJsts(), feats, opt); } catch (e) { d.err(e.message); btn.disabled = false; return; }
+      if (!res.items.length) { d.err('No buffer was made: check the distance (a zero or blank distance makes none).'); btn.disabled = false; return; }
+      const fields = bufFields(x, opt);
+      const go = l => bufWrite(l, res, x);
+      d.close(); flEditor(null, { type: 'polygon', name: name, fields, madeBy: 'buffer', after: go });
+    };
+  }
+  const bufName = x => ((x.l ? (x.l.name || 'Layer') : 'Drawn').replace(/[^A-Za-z0-9 _-]/g, '').replace(/^[^A-Za-z]+/, '') || 'Layer').slice(0, 50) + '_Buffer';
+  // The output's fields: NONE keeps the input's fields (keys become plain numbers) + BUFF_DIST, ORIG_FID; LIST the
+  // Dissolve Fields; ALL none but BUFF_DIST when the distance is one value.
+  function bufFields(x, opt) {
+    const plain = f => ({ name: f.name, alias: f.alias || f.name, type: f.type, length: f.length ?? null });
+    const bd = { name: 'BUFF_DIST', alias: 'Buffer distance (m)', type: 'decimal', length: 18 }, of = { name: 'ORIG_FID', alias: 'Original FID', type: 'integer', length: 18 };
+    if (opt.dis === 'NONE') return [...x.fields.filter(f => !['BUFF_DIST', 'ORIG_FID'].includes(f.name)).map(plain), bd, of];
+    if (opt.dis === 'LIST') return x.fields.filter(f => opt.list.includes(f.name)).map(plain);
+    return opt.field ? [] : [bd];
+  }
+  // The buffers, in lon / lat: [{ geometry (Polygon), values }].
+  function bufMake(J, feats, opt) {
+    const R = new J.io.GeoJSONReader(), W = new J.io.GeoJSONWriter(), BP = J.operation.buffer.BufferParameters, BO = J.operation.buffer.BufferOp;
+    const code = gridCode();
+    const projOf = f => {
+      if (opt.method === 'PLANAR') return { fwd: c => toXY(code, c[0], c[1]), inv: c => toLL(code, c[0], c[1]) };
+      // GEODESIC: the feature's own transverse Mercator, centred on it at scale 1 (true to well under 0.01% within a
+      // few kilometres of the feature), not the card's zone.
+      const cs = []; const walk = a => Array.isArray(a[0]) ? a.forEach(walk) : cs.push(a); walk(f.geometry.coordinates);
+      const lon0 = cs.reduce((t, c) => t + c[0], 0) / cs.length, lat0 = cs.reduce((t, c) => t + c[1], 0) / cs.length;
+      const def = `+proj=tmerc +lat_0=${lat0} +lon_0=${lon0} +k=1 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs`;
+      return { fwd: c => proj4('EPSG:4326', def, [c[0], c[1]]), inv: c => proj4(def, 'EPSG:4326', [c[0], c[1]]) };
+    };
+    const mapC = (a, fn) => Array.isArray(a[0]) ? a.map(x => mapC(x, fn)) : fn(a);
+    const out = [];
+    feats.forEach(f => {
+      const g0 = f.geometry; if (!g0 || !g0.coordinates) return;
+      let m = opt.dist;
+      if (opt.field) { const v = f.properties[opt.field]; m = v === null || v === undefined || v === '' ? NaN : +v * opt.fscale; }
+      if (!isFinite(m) || m === 0) return;
+      const t = g0.type, isLine = /LineString/.test(t), isPoly = /Polygon/.test(t);
+      if (m < 0 && !isPoly) return;                                   // only a polygon shrinks (a negative distance)
+      const pr = projOf(f), g = R.read({ type: t, coordinates: mapC(g0.coordinates, pr.fwd) });
+      const bp = new BP(); bp.setQuadrantSegments(16);
+      if (isLine && opt.end === 'FLAT') bp.setEndCapStyle(BP.CAP_FLAT);
+      let b;
+      if (isLine && (opt.side === 'LEFT' || opt.side === 'RIGHT')) { bp.setSingleSided(true); b = BO.bufferOp(g, opt.side === 'LEFT' ? Math.abs(m) : -Math.abs(m), bp); }
+      else b = BO.bufferOp(g, m, bp);
+      if (isPoly && opt.side === 'OUTSIDE_ONLY') b = b.difference(g);
+      if (b.isEmpty()) return;
+      out.push({ jg: b, pr, props: f.properties, fid: f.properties._fid ?? f.id, m });
+    });
+    // Back to lon / lat, each piece of a multi-part result its own polygon.
+    const pieces = (jg, pr) => { const gj = W.write(jg); const polys = gj.type === 'Polygon' ? [gj.coordinates] : gj.type === 'MultiPolygon' ? gj.coordinates : [];
+      return polys.map(p => ({ type: 'Polygon', coordinates: p.map(ring => ring.map(c => { const ll = pr.inv(c); return [+ll[0].toFixed(8), +ll[1].toFixed(8)]; })) })); };
+    const items = [];
+    if (opt.dis === 'NONE') {
+      out.forEach(o => { const v = {}; Object.entries(o.props).forEach(([k, val]) => { if (!k.startsWith('_')) v[k] = val; }); v.BUFF_DIST = +o.m.toFixed(3); v.ORIG_FID = /^\d+$/.test(String(o.fid)) ? +o.fid : null;
+        pieces(o.jg, o.pr).forEach(geometry => items.push({ geometry, values: v })); });
+    } else {
+      // Merged: in one projection (the card's system), so the pieces can be joined.
+      const pl = { fwd: c => toXY(code, c[0], c[1]), inv: c => toLL(code, c[0], c[1]) };
+      const inPlanar = o => { if (opt.method === 'PLANAR') return o.jg; const gj = W.write(o.jg); return R.read({ type: gj.type, coordinates: mapC(mapC(gj.coordinates, o.pr.inv), pl.fwd) }); };
+      const groups = new Map();
+      out.forEach(o => { const key = opt.dis === 'ALL' ? '*' : JSON.stringify(opt.list.map(n => o.props[n] ?? null)); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(o); });
+      const gf = new J.geom.GeometryFactory();
+      groups.forEach(os => {
+        const u = J.operation.union.UnaryUnionOp.union(gf.createGeometryCollection(os.map(inPlanar)));
+        const v = {}; if (opt.dis === 'LIST') opt.list.forEach(n => { v[n] = os[0].props[n] ?? null; });
+        if (opt.dis === 'ALL' && !opt.field) v.BUFF_DIST = +os[0].m.toFixed(3);
+        pieces(u, pl).forEach(geometry => items.push({ geometry, values: v }));
+      });
+    }
+    return { items, made: out.length };
+  }
+  async function bufWrite(l, res, x) {
+    const has = n => (l.fields || []).some(f => f.name === n);
+    let n = 0;
+    const made = [];
+    topMsg(`Buffer: writing ${res.items.length} polygon(s) into ${flName(l)}…`);
+    try {
+      for (const it of res.items) {
+        const values = {}; Object.entries(it.values).forEach(([k, v]) => { if (has(k)) values[k] = v; });
+        if (l.local) { const fid = Date.now() + n; const f = { type: 'Feature', id: fid, geometry: it.geometry, properties: { ...values, _fid: fid, _layer: l.id, _mine: true, _by: 'this computer', _at: new Date().toLocaleString('en-GB') } }; l.features.features.push(f); made.push(f); }
+        else { const j = await flFetch(`${FL_URL}/${l.id}/features`, { method: 'POST', json: Object.assign({ values, geometry: it.geometry }, FL_PLAN ? { plan: FL_PLAN } : {}) }); l.features.features.push(j.feature); made.push(j.feature); }
+        n++;
+      }
+    } catch (e) { topMsg(`Buffer: ${n} of ${res.items.length} written, then: ${e.message}`); flRefreshLayer(l); return; }
+    flRefreshLayer(l);
+    if (l.local) { l.unsaved = true; flLocalKeep(); flLocalSave(l, true).catch(() => {}); }
+    // Where they went (user, 2026-11-30): the layer is turned on, lit up in the Layers panel and the map zooms to them.
+    const e = ENTRY[flKey(l)]; if (e && !e.on) { e.on = true; applyVis(e, true); renderToc(); }
+    zoomFeats(made); bufReveal(l);
+    topMsg(`Buffer: ${res.made} feature(s) of ${x.name} buffered; ${n} polygon(s) saved in ${flName(l)} (${l.local ? 'this computer' : 'KLAES server'}). Find it again in the Layers panel, or Buffer › My saved buffers.`);
+  }
+  // The layer's row in the Layers panel: scrolled to and lit up for a few seconds.
+  function bufReveal(l) {
+    setTimeout(() => {
+      const row = root.querySelector(`.tl[data-k="${CSS.escape(flKey(l))}"]`); if (!row) return;
+      row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      row.style.transition = 'background-color .3s'; row.style.backgroundColor = '#fef08a';
+      setTimeout(() => { row.style.backgroundColor = ''; }, 4000);
+    }, 150);
   }
 
   /* ---------- Representations (Kunle, 2026-11-23, Recording 88 + "What are representations"): a feature layer's
@@ -3002,16 +3395,16 @@ window.addEventListener('load', function () {
    | selection's Zoom To / Clear / Copy / Delete), the Table Options menu (Find and Replace, Select By Attributes,
    | Clear / Switch Selection, Select All, Add Field, Turn All Fields On, Show Field Aliases, Export, Print, Reload),
    | and right-click a heading to sort or turn the field off. */
-  function openAttr(e) {
+  function openAttr(e, pick) {
     if (e.gis && GIS_TABLE_URL) return openGisTable(e);
     const l = e.fl, MAX = 2000;
     let fs, cols;
     if (l) {
       fs = l.features.features;
       const fields = l.fields || [], gt = l.geometry_type, shape = { point: 'Point', line: 'Polyline', polygon: 'Polygon' }[gt];
-      cols = [{ k: '_oid', h: 'OID *', a: 'Object ID', v: f => f.properties._fid ?? f.id }, { k: '_shape', h: 'Shape *', a: 'Geometry', v: () => shape },
-        ...fields.map(d => ({ k: d.name, h: d.name, a: d.alias && d.alias !== d.name ? d.alias : '', v: f => f.properties[d.name], field: d })),
-        ...(gt !== 'point' ? [{ k: '_len', h: 'Shape_Length', a: 'Metres', v: f => { const m = flMeasure(f.geometry); return m.len === null ? '' : m.len.toFixed(6); } }] : []),
+      cols = [...(SHOW_OID_TABLE ? [{ k: '_oid', h: 'OBJECTID *', a: 'Object ID', v: f => flOid(f) }] : []), ...(gt === 'table' ? [] : [{ k: '_shape', h: 'Shape *', a: 'Geometry', v: () => shape }]),
+        ...fields.map(d => ({ k: d.name, h: d.name, a: d.alias && d.alias !== d.name ? d.alias : '', v: f => flKeyShow(f.properties, d.name), field: d })),
+        ...(gt !== 'point' && gt !== 'table' ? [{ k: '_len', h: 'Shape_Length', a: 'Metres', v: f => { const m = flMeasure(f.geometry); return m.len === null ? '' : m.len.toFixed(6); } }] : []),
         ...(gt === 'polygon' ? [{ k: '_area', h: 'Shape_Area', a: 'Square metres', v: f => { const m = flMeasure(f.geometry); return m.area === null ? '' : m.area.toFixed(6); } }] : [])];
     } else {
       fs = e.feats();
@@ -3020,29 +3413,44 @@ window.addEventListener('load', function () {
     }
     const prev = ATTR && ATTR.e === e ? ATTR : null;
     if (e.attrOrder) { const pos = k => { const i = e.attrOrder.indexOf(k); return i < 0 ? 999 : i; }; cols.sort((a, b) => pos(a.k) - pos(b.k)); }
-    ATTR = { e, fs, cols, sel: new Set(), off: prev ? prev.off : new Set(e.attrOff || []), alias: prev ? prev.alias : !!e.attrAlias, sort: prev ? prev.sort : null, anchor: null };
-    const A = ATTR, shown = () => A.cols.filter(c => !A.off.has(c.k));
-    const order = () => { const idx = fs.map((f, i) => i).slice(0, MAX); if (A.sort) { const c = A.cols.find(x => x.k === A.sort.k);
-      if (c) idx.sort((a, b) => { const x = c.v(fs[a]), y = c.v(fs[b]), nx = parseFloat(x), ny = parseFloat(y);
-        const r = Number.isFinite(nx) && Number.isFinite(ny) ? nx - ny : String(x ?? '').localeCompare(String(y ?? ''), 'en', { numeric: true }); return A.sort.dir * r; }); } return idx; };
+    // pick: OBJECTIDs to start selected (Sheet Directory › Select its plots).
+    ATTR = { e, fs, cols, sel: new Set(pick ? fs.map((f, i) => pick.has(String(f.properties?._fid ?? f.id)) ? i : -1).filter(i => i >= 0) : []), off: prev ? prev.off : new Set(e.attrOff || []), alias: prev ? prev.alias : !!e.attrAlias, sort: prev ? prev.sort : null, sorts: prev ? prev.sorts : null,
+      frozen: prev ? prev.frozen : new Set(), anchor: null };
+    // Frozen columns stand first and stay in view while the table scrolls sideways (phase 3, 2026-11-27).
+    const A = ATTR, shown = () => { const s = A.cols.filter(c => !A.off.has(c.k)); return [...s.filter(c => A.frozen.has(c.k)), ...s.filter(c => !A.frozen.has(c.k))]; };
+    // Sorting: one field (heading click), or several (Advanced Sorting: up to four, each ascending or descending).
+    const cmpVals = (x, y) => { const nx = parseFloat(x), ny = parseFloat(y);
+      return Number.isFinite(nx) && Number.isFinite(ny) && /^-?[\d.]+$/.test(String(x)) && /^-?[\d.]+$/.test(String(y)) ? nx - ny : String(x ?? '').localeCompare(String(y ?? ''), 'en', { numeric: true }); };
+    const order = () => { const idx = fs.map((f, i) => i).slice(0, MAX), keys = (A.sorts || (A.sort ? [A.sort] : [])).map(s => [A.cols.find(x => x.k === s.k), s.dir]).filter(([c]) => c);
+      if (keys.length) idx.sort((a, b) => { for (const [c, dir] of keys) { const r = cmpVals(c.v(fs[a]), c.v(fs[b])); if (r) return dir * r; } return a - b; }); return idx; };
     const canDel = f => l && (l.local || f?.properties?._mine) && EDITING.has(flKey(l));
+    const tbl = flIsTable(l);
     const tools = `<span class="at-tools"><button type="button" data-at-opt title="Table Options"><i class="fas fa-table-list"></i> Table Options <i class="fas fa-caret-down"></i></button>`
+      // A table's rows are added here (2026-11-27): Editor > Start Editing first.
+      + (tbl ? `<button type="button" data-at-add title="Add Row: a new row (Start Editing first)"><i class="fas fa-plus"></i> Add Row</button>` : '')
       + (l ? `<button type="button" data-at-edit disabled title="Open the selected record's attributes (or double-click a row)"><i class="fas fa-pen-to-square"></i> Attributes</button><button type="button" data-at-del disabled title="Delete the selected records"><i class="fas fa-trash-can"></i> Delete</button>` : '') + '</span>';
     attrShow(`<b><i class="fas fa-table"></i> ${esc(e.name)}</b><span class="spc-note" data-at-count></span>${tools}`, '<table><thead></thead><tbody></tbody></table>');
     const thead = attrEl.querySelector('thead'), tbody = attrEl.querySelector('tbody'), count = attrEl.querySelector('[data-at-count]');
     const draw = () => {
       const cs = shown();
-      thead.innerHTML = `<tr><th>S/N</th>${cs.map(c => `<th data-col="${esc(c.k)}" title="${esc(c.a || c.h)} · right-click: sort, turn off">${esc(A.alias && c.a ? c.a : c.h)}${A.sort && A.sort.k === c.k ? (A.sort.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr>`;
+      const sortMark = k => { const ss = A.sorts || (A.sort ? [A.sort] : []), i = ss.findIndex(x => x.k === k); return i < 0 ? '' : (ss[i].dir > 0 ? ' ▲' : ' ▼') + (ss.length > 1 ? i + 1 : ''); };
+      thead.innerHTML = `<tr><th>S/N</th>${cs.map(c => `<th data-col="${esc(c.k)}" title="${esc(c.a || c.h)} · right-click: sort, summarize, statistics, calculate, freeze, turn off">${A.frozen.has(c.k) ? '<i class="fas fa-thumbtack" style="font-size:9px;color:#64748b"></i> ' : ''}${esc(A.alias && c.a ? c.a : c.h)}${sortMark(c.k)}</th>`).join('')}</tr>`;
       const idx = order();
       tbody.innerHTML = idx.length ? idx.map((i, n) => `<tr data-r="${i}" class="${A.sel.has(i) ? 'sel' : ''}"><td>${n + 1}</td>${cs.map(c => `<td>${attrCell(c.v(fs[i]))}</td>`).join('')}</tr>`).join('')
-        : `<tr class="none"><td colspan="${cs.length + 1}">No records yet${l ? ': draw a shape into this layer and it is listed here.' : '.'}</td></tr>`;
+        : `<tr class="none"><td colspan="${cs.length + 1}">No records yet${tbl ? ': Start Editing (Editor on the toolbar), then Add Row.' : l ? ': draw a shape into this layer and it is listed here.' : '.'}</td></tr>`;
       syncSel();
+      // Freeze: S/N and the frozen columns stick to the left edge.
+      const nf = cs.filter(c => A.frozen.has(c.k)).length;
+      if (nf) { const ths = [...thead.querySelectorAll('th')].slice(0, nf + 1), lefts = ths.map(th => th.offsetLeft);
+        attrEl.querySelectorAll('tr').forEach(tr => [...tr.children].slice(0, nf + 1).forEach((td, i) => { td.style.position = 'sticky'; td.style.left = lefts[i] + 'px'; td.style.zIndex = td.tagName === 'TH' ? 3 : 1; td.style.background = td.tagName === 'TH' ? '' : (tr.classList.contains('sel') ? '' : '#fff'); if (i === nf) td.style.boxShadow = '2px 0 0 #cbd5e1'; })); }
     };
     // The selection: highlighted in the table and on the map; the buttons follow it.
     const syncSel = () => {
       tbody.querySelectorAll('tr[data-r]').forEach(tr => tr.classList.toggle('sel', A.sel.has(+tr.dataset.r)));
       count.textContent = `${fs.length.toLocaleString()} record${fs.length === 1 ? '' : 's'}${fs.length > MAX ? ` · first ${MAX.toLocaleString()} shown` : ''} · ${A.sel.size} selected`;
-      if (mapReady) { attrHl([...A.sel].map(i => fs[i]).filter(Boolean)); }
+      if (mapReady && !tbl) { attrHl([...A.sel].map(i => fs[i]).filter(Boolean)); }
+      if (tbl) { const ab = attrEl.querySelector('[data-at-add]'), ed = EDITING.has(flKey(l)), hist = l.versioned && typeof VER !== 'undefined' && VER.hist;
+        ab.disabled = !ed || !!hist; ab.title = hist ? 'A historical version is read only' : ed ? 'Add Row: a new row in this table' : 'Start editing this table first (Editor on the toolbar)'; }
       if (l) {
         const one = A.sel.size === 1 ? fs[[...A.sel][0]] : null, del = attrEl.querySelector('[data-at-del]'), any = [...A.sel].map(i => fs[i]);
         attrEl.querySelector('[data-at-edit]').disabled = !one;
@@ -3066,14 +3474,14 @@ window.addEventListener('load', function () {
       const many = selFeats();
       showMenu([
         { head: 'Record ' + (tr.firstElementChild.textContent) },
-        { label: 'Flash', icon: 'fa-bolt', run: () => attrFlash([f]) },
+        ...(tbl ? [] : [{ label: 'Flash', icon: 'fa-bolt', run: () => attrFlash([f]) },
         { label: 'Zoom To', icon: 'fa-magnifying-glass-plus', run: () => attrGoTo(f.geometry) },
-        { label: 'Pan To', icon: 'fa-hand', run: () => attrPan([f]) },
+        { label: 'Pan To', icon: 'fa-hand', run: () => attrPan([f]) }]),
         { label: 'Identify…', icon: 'fa-circle-info', run: () => attrIdentify(e, f) },
         { label: A.sel.has(i) && A.sel.size > 1 ? 'Unselect' : 'Select/Unselect', icon: 'fa-square-check', run: () => { if (A.sel.has(i)) A.sel.delete(i); else A.sel.add(i); syncSel(); } },
         ...(l ? [{ label: 'Attributes…', icon: 'fa-pen-to-square', run: () => flAttrForm(l, f, null) }] : []),
         '-',
-        { label: 'Zoom To Selected', icon: 'fa-magnifying-glass-location', disabled: !many.length, run: () => zoomFeats(many) },
+        { label: 'Zoom To Selected', icon: 'fa-magnifying-glass-location', disabled: !many.length || tbl, run: () => zoomFeats(many) },
         { label: 'Clear Selected', icon: 'fa-eraser', disabled: !many.length, run: () => { A.sel.clear(); syncSel(); } },
         { label: 'Copy Selected', icon: 'fa-copy', disabled: !many.length, run: () => attrCopy(many) },
         ...(l ? [{ label: 'Delete Selected', icon: 'fa-trash-can', danger: true, disabled: !many.length || !many.every(canDel),
@@ -3084,13 +3492,24 @@ window.addEventListener('load', function () {
     thead.oncontextmenu = ev => {
       const th = ev.target.closest('th[data-col]'); if (!th) return; ev.preventDefault();
       const k = th.dataset.col, c = A.cols.find(x => x.k === k);
+      // The column menu, as ArcMap's (phase 3, 2026-11-27).
+      const ed = l && (l.local || EDITING.has(flKey(l))), hist = l && l.versioned && typeof VER !== 'undefined' && VER.hist;
+      const calcOk = l && c.field && c.field.type !== 'image' && !(l.editor_tracking && ATTR_TRACK.includes(c.k));
+      const why = !l ? 'feature layers only' : !c.field ? 'not a field' : c.field.type === 'image' ? 'a picture field' : !calcOk ? 'KLAES fills it (editor tracking)' : hist ? 'historical: read only' : !ed ? 'start editing first' : '';
       showMenu([{ head: c.a || c.h },
-        { label: 'Sort Ascending', icon: 'fa-arrow-up-a-z', run: () => { A.sort = { k, dir: 1 }; draw(); } },
-        { label: 'Sort Descending', icon: 'fa-arrow-down-z-a', run: () => { A.sort = { k, dir: -1 }; draw(); } },
+        { label: 'Sort Ascending', icon: 'fa-arrow-up-a-z', run: () => { A.sort = { k, dir: 1 }; A.sorts = null; draw(); } },
+        { label: 'Sort Descending', icon: 'fa-arrow-down-z-a', run: () => { A.sort = { k, dir: -1 }; A.sorts = null; draw(); } },
+        { label: 'Advanced Sorting…', icon: 'fa-arrow-down-wide-short', run: () => attrAdvSort(A, draw) }, '-',
+        { label: 'Summarize…', icon: 'fa-layer-group', run: () => attrSummarize(e, A, k, selFeats()) },
+        { label: 'Statistics…', icon: 'fa-chart-column', run: () => attrStats(e, A, k, selFeats()) }, '-',
+        { label: 'Field Calculator…', icon: 'fa-calculator', disabled: !calcOk || !ed || !!hist, hint: why, run: () => attrCalc(e, A, k, selFeats(), draw) },
+        { label: 'Calculate Geometry…', icon: 'fa-ruler-combined', disabled: !calcOk || !ed || !!hist || flIsTable(l) || !['decimal', 'integer', 'text'].includes(c.field?.type), hint: why || (['decimal', 'integer', 'text'].includes(c.field?.type) ? '' : 'a number or text field'), run: () => attrCalcGeom(e, A, k, selFeats(), draw) }, '-',
         { label: 'Turn Field Off', icon: 'fa-eye-slash', disabled: shown().length <= 1, run: () => { A.off.add(k); draw(); } },
-        ...(c.field && l && l.can_manage ? [{ label: 'Properties…', icon: 'fa-sliders', run: () => flEditor(l, { tab: 'fields' }) }] : [])], null, ev);
+        { label: A.frozen.has(k) ? 'Unfreeze Column' : 'Freeze Column', icon: 'fa-thumbtack', run: () => { if (A.frozen.has(k)) A.frozen.delete(k); else A.frozen.add(k); draw(); } }, '-',
+        { label: 'Delete Field', icon: 'fa-trash-can', danger: true, disabled: !l || !c.field || !l.can_manage || !!l.portal && !FL_PORTAL, hint: !l || !c.field ? 'not a field' : l.can_manage ? '' : 'made by someone else', run: () => attrDeleteField(e, l, c.field) },
+        { label: 'Properties…', icon: 'fa-sliders', disabled: !(c.field && l && l.can_manage), run: () => flEditor(l, { tab: 'fields' }) }], null, ev);
     };
-    thead.onclick = ev => { const th = ev.target.closest('th[data-col]'); if (!th) return; const k = th.dataset.col; A.sort = A.sort && A.sort.k === k ? { k, dir: -A.sort.dir } : { k, dir: 1 }; draw(); };
+    thead.onclick = ev => { const th = ev.target.closest('th[data-col]'); if (!th) return; const k = th.dataset.col; A.sorts = null; A.sort = A.sort && A.sort.k === k ? { k, dir: -A.sort.dir } : { k, dir: 1 }; draw(); };
     attrEl.querySelector('.af').oninput = ev => { const q = ev.target.value.trim().toLowerCase(); let n = 0; tbody.querySelectorAll('tr[data-r]').forEach(tr => { const show = !q || tr.textContent.toLowerCase().includes(q); tr.hidden = !show; if (show) tr.firstElementChild.textContent = ++n; }); };
     // Table Options (ArcMap sample 09).
     attrEl.querySelector('[data-at-opt]').onclick = ev => {
@@ -3113,6 +3532,7 @@ window.addEventListener('load', function () {
         { label: 'Reload Cache', icon: 'fa-rotate', run: () => openAttr(e) },
       ], ev.currentTarget);
     };
+    if (tbl) attrEl.querySelector('[data-at-add]').onclick = () => flAttrForm(l, null, null);
     if (l) {
       attrEl.querySelector('[data-at-edit]').onclick = () => { const f = selFeats()[0]; if (f) flAttrForm(l, f, null); };
       attrEl.querySelector('[data-at-del]').onclick = () => { const many = selFeats(); if (many.length === 1) flDeleteFeature(l, many[0].properties._fid ?? many[0].id); else if (many.length) flDeleteMany(l, many); };
@@ -3142,7 +3562,7 @@ window.addEventListener('load', function () {
   // Identify: every value of one record, read only.
   function attrIdentify(e, f) {
     const l = e.fl, m = flMeasure(f.geometry), p = f.properties || {};
-    const rows = l ? [['OID', p._fid ?? f.id], ...(l.fields || []).map(d => [d.alias || d.name, p[d.name]])] : Object.entries(p).filter(([k]) => !k.startsWith('_'));
+    const rows = l ? [...(SHOW_OID ? [['OID', flOid(f)]] : []), ...(l.fields || []).map(d => [d.alias || d.name, flKeyShow(p, d.name)])] : Object.entries(p).filter(([k]) => !k.startsWith('_'));
     if (m.len !== null) rows.push(['Shape_Length', fmt(m.len, 2) + ' m']); if (m.area !== null) rows.push(['Shape_Area', fmt(m.area, 2) + ' m²']);
     if (l && p._by) rows.push(['Drawn by', `${p._by}${p._at ? ' · ' + p._at : ''}`]);
     const d = flDialog(`<i class="fas fa-circle-info" style="color:#1d4ed8"></i> Identify · ${esc(e.name)}`,
@@ -3258,6 +3678,10 @@ window.addEventListener('load', function () {
       { label: 'Select', icon: 'fa-arrow-pointer', run: () => selectShape({ set: 'f', layer: l.id, id: f.id }) },
       { label: 'Attributes…', icon: 'fa-pen-to-square', run: () => flAttrForm(l, f, null) },
       ...(l.representation ? [{ label: 'Representation overrides…', icon: 'fa-paintbrush', disabled: !(own || l.can_manage), hint: 'its rule, colour, width, gap, text', run: () => repOverride(l, f) }] : []),
+      // Move Point (2026-11-29): a plot corner moves with its lines and plots (PlotFabricEdits on the server).
+      ...(gt === 'point' && !l.local ? [{ label: 'Move Point', icon: 'fa-up-down-left-right', disabled: !(own || l.can_manage) || !ed,
+        hint: !(own || l.can_manage) ? 'drawn by someone else' : !ed ? 'start editing the layer first' : l.plotting_role === 'points' && f.properties.PlotID != null ? 'its lines and plot follow' : 'drag it, then Save',
+        run: () => flMovePoint(l, f) }] : []),
       { label: 'Add access road', icon: 'fa-road', disabled: gt === 'point', hint: gt === 'point' ? 'a line or a polygon' : gt === 'polygon' ? 'on the sides you choose' : 'along this line', run: () => addRoadAlong(flName(l), ring, line) },
       '-',
       { label: 'Open Attribute Table', icon: 'fa-table', run: () => { const e = ENTRY[flKey(l)]; if (e) openAttr(e); } },
@@ -3265,6 +3689,60 @@ window.addEventListener('load', function () {
         run: () => { selectShape({ set: 'f', layer: l.id, id: f.id }); deleteSelected(); } },
       { label: 'Layer Properties…', icon: 'fa-sliders', disabled: !l.can_manage, run: () => flEditor(l, { tab: 'fields' }) },
     ], null, ev);
+  }
+  /* Move Point (2026-11-29, the plan's 2a): the point as a handle; drag it (it snaps to other points and corners), Save
+   | sends the new place with its X / Y in the map's grid. A plot corner of a plotting / e-Charting layer takes its copies,
+   | lines and plots with it (the server answers with the parts to redraw); inside a version a corner is refused. */
+  let flMv = null;
+  function flMovePoint(l, f) {
+    if (flMv) flMvEnd();
+    if (typeof dbVx !== 'undefined' && dbVx) dbVxEnd();
+    const corner = l.plotting_role === 'points' && f.properties.PlotID != null;
+    const bar = document.createElement('div');
+    bar.className = 'spc-dbvx-bar';
+    bar.style.cssText = 'position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:30;background:#fff;border:1px solid #cbd5e1;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.18);padding:5px 8px;display:flex;gap:8px;align-items:center;font-size:12px;white-space:nowrap;max-width:calc(100% - 20px)';
+    bar.innerHTML = `<i class="fas fa-up-down-left-right" style="color:#1d4ed8"></i> <span style="overflow:hidden;text-overflow:ellipsis">Moving <b>${esc(flName(l))} ${esc(f.properties._fid)}</b>: drag it${corner ? '; its lines and plot follow' : ''}</span>
+      <span data-mv-xy style="color:#64748b"></span>
+      <button type="button" data-mv-cancel style="padding:3px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff">Cancel</button>
+      <button type="button" data-mv-save style="padding:3px 10px;border:0;border-radius:6px;background:#1d4ed8;color:#fff" disabled>Save</button>`;
+    map.getContainer().appendChild(bar);
+    flMv = { l, f, bar, at: [...f.geometry.coordinates], drag: false };
+    map.addSource('flmv', { type: 'geojson', data: { type: 'Point', coordinates: flMv.at } });
+    map.addLayer({ id: 'flmv-pt', type: 'circle', source: 'flmv', paint: { 'circle-radius': 8, 'circle-color': '#f59e0b', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+    map.on('mousedown', 'flmv-pt', flMvDown); map.on('mousemove', flMvMove); map.on('mouseup', flMvUp);
+    bar.querySelector('[data-mv-cancel]').onclick = () => { flMvEnd(); topMsg('Point not moved.'); };
+    bar.querySelector('[data-mv-save]').onclick = async ev => {
+      const b = ev.currentTarget; b.disabled = true;
+      const p = f.properties, values = Object.fromEntries((l.fields || []).filter(fd => fd.type !== 'image').map(fd => [fd.name, p[fd.name] ?? null]));
+      const xy = toXY(gridCode(), flMv.at[0], flMv.at[1]), names = (l.fields || []).map(fd => fd.name);
+      if (names.includes('x')) values.x = +xy[0].toFixed(3);
+      if (names.includes('y')) values.y = +xy[1].toFixed(3);
+      try {
+        const j = await flFetch(`${FL_URL.replace(/\/feature-layers$/, '')}/layer-features/${p._fid}`, { method: 'POST', json: { values, geometry: { type: 'Point', coordinates: flMv.at } } });
+        flMvEnd();
+        if (j.parts && j.parts.length) flApplyParts(j.parts);
+        else { const arr = l.features.features, i = arr.findIndex(x => x.id === j.feature.id); if (i >= 0) arr[i] = j.feature; flRefreshLayer(l); }
+        topMsg(`${flName(l)} ${p._fid}: moved${j.parts && j.parts.length ? ' with its lines and plot' : ''}.`);
+      } catch (e) { b.disabled = false; topMsg(e.message); }
+    };
+  }
+  function flMvDown(e) { if (!flMv || e.originalEvent.button !== 0) return; e.preventDefault(); flMv.drag = true; map.dragPan.disable(); map.getCanvas().style.cursor = 'grabbing'; }
+  function flMvMove(e) {
+    if (!flMv || !flMv.drag) return;
+    const s = typeof snapAt === 'function' ? snapAt(e.point) : null;
+    flMv.at = s && s.c ? [s.c[0], s.c[1]] : [e.lngLat.lng, e.lngLat.lat];
+    map.getSource('flmv').setData({ type: 'Point', coordinates: flMv.at });
+    const xy = toXY(gridCode(), flMv.at[0], flMv.at[1]);
+    flMv.bar.querySelector('[data-mv-xy]').textContent = `X ${fmt(xy[0], 3)}  Y ${fmt(xy[1], 3)}`;
+    flMv.bar.querySelector('[data-mv-save]').disabled = false;
+  }
+  function flMvUp() { if (!flMv || !flMv.drag) return; flMv.drag = false; map.dragPan.enable(); map.getCanvas().style.cursor = ''; }
+  function flMvEnd() {
+    if (!flMv) return;
+    map.off('mousedown', 'flmv-pt', flMvDown); map.off('mousemove', flMvMove); map.off('mouseup', flMvUp);
+    if (map.getLayer('flmv-pt')) map.removeLayer('flmv-pt');
+    if (map.getSource('flmv')) map.removeSource('flmv');
+    flMv.bar.remove(); map.dragPan.enable(); flMv = null;
   }
   // Add access road: on the sides of a plot that are ticked (outside it, the road's width apart), or along a line.
   function addRoadAlong(name, ring, line) {
@@ -3305,8 +3783,8 @@ window.addEventListener('load', function () {
     if (!EDITING.has(flKey(l))) { topMsg(`Start editing ${flName(l)} first (Editor on the toolbar, or the layer's menu).`); return; }
     const fields = (l.fields || []).slice(0, 4);
     const d = flDialog(`<i class="fas fa-trash-can" style="color:#dc2626"></i> Delete ${feats.length} record(s)?`,
-      `<div style="max-height:300px;overflow:auto"><table class="spc-fl-t"><thead><tr><th>OID</th>${fields.map(x => `<th>${esc(x.alias || x.name)}</th>`).join('')}</tr></thead>
-        <tbody>${feats.map(f => `<tr><td>${esc(f.properties._fid ?? f.id)}</td>${fields.map(x => `<td>${attrCell(f.properties[x.name])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+      `<div style="max-height:300px;overflow:auto"><table class="spc-fl-t"><thead><tr>${SHOW_OID ? '<th>OID</th>' : ''}${fields.map(x => `<th>${esc(x.alias || x.name)}</th>`).join('')}</tr></thead>
+        <tbody>${feats.map(f => `<tr>${SHOW_OID ? `<td>${esc(f.properties._fid ?? f.id)}</td>` : ''}${fields.map(x => `<td>${attrCell(f.properties[x.name])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
        <p style="margin:8px 0 0">They leave <b>${esc(flName(l))}</b>.${l.local ? '' : ' They are kept in the records (not erased).'}</p>`,
       '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" style="background:#dc2626;border-color:#dc2626" data-go><i class="fas fa-trash-can"></i> Delete all</button>', true);
     d.querySelector('[data-cancel]').onclick = d.close;
@@ -3315,8 +3793,11 @@ window.addEventListener('load', function () {
       try {
         for (const f of feats) {
           const fid = f.properties._fid ?? f.id;
-          if (!l.local) await flFetch(`${FL_URL.replace(/\/feature-layers$/, '')}/layer-features/${fid}`, { method: 'DELETE' });
+          // A plot corner deleted earlier in this loop takes its copies with it: those are gone already.
+          if (!l.features.features.some(x => (x.properties._fid ?? x.id) === fid)) { n++; continue; }
+          const j = !l.local ? await flFetch(`${FL_URL.replace(/\/feature-layers$/, '')}/layer-features/${fid}`, { method: 'DELETE' }) : null;
           l.features.features = l.features.features.filter(x => x !== f); n++;
+          if (j && j.parts) flApplyParts(j.parts);   // a plot corner: its lines and plot changed too (2026-11-29)
         }
       } catch (x) { d.err(`${n} deleted, then: ${x.message}`); }
       if (l.local) { l.unsaved = true; flLocalKeep(); }
@@ -3573,10 +4054,26 @@ window.addEventListener('load', function () {
   // KN-MLPP-SG portal (user, 2026-11-23: "own layers on their PC"): layers kept on the surveyor's computer only (Shapefile
   // / File Geodatabase), no KLAES shared layers, no plotting layers; domains read-only from the safe KLAES lists.
   const FL_PORTAL = root.dataset.flPortal === '1';
+  // Data Catalog and versioning: a KLAES Super Admin only; greyed out for everyone else and for every portal surveyor
+  // (Kunle's recap, 2026-11-28; user, 2026-11-29: option 3). The desktop keeps them (the heavy work goes there).
+  const GIS_ADMIN = root.dataset.gisAdmin === '1' && !FL_PORTAL;
+  const GIS_ADMIN_ONLY = 'Super Admin only';
   const FL = [];                                   // layers from the server, each with .features (FeatureCollection)
+  // OBJECTID / OID hidden on the maps for now (user, 2026-11-29); KLAES still keeps it (keys, selection). true shows it again.
+  const SHOW_OID = false;
+  // ...except as the first column of the attribute table (user, 2026-11-30: "show the ... objects ID ... only on the
+  // attribute table, not the card"), so PlotID / FromPointID / ToPointID can be matched to the rows they name.
+  const SHOW_OID_TABLE = true;
+  // The OBJECTID shown is the shape's number within its layer, 1, 2, 3 ... (user, 2026-11-30: the shared row ids ran past
+  // 1,034,000); a shape new in a version has none until it is posted. Shapes on this computer keep their own numbers.
+  const flOid = f => { const p = (f && f.properties) || {}; return '_oid' in p ? (p._oid ?? '') : (p._fid ?? f.id); };
+  // PlotID / FromPointID / ToPointID hold KLAES row ids; shown as the OBJECTIDs they name (_ko from KLAES).
+  const flKeyShow = (p, n) => p && p._ko && p._ko[n] != null ? p._ko[n] : p ? p[n] : undefined;
   const FLP = [];                                  // plotting layers: each has three layers in FL (parent_id, plotting_role)
   const FL_ROLE = { points: 'Points', lines: 'Lines', polygon: 'Polygon' };
   const FL_ROLE_TOC = { points: 'Points (beacons)', lines: 'Lines (bearing, distance)', polygon: 'Polygon (plots)' };
+  const FL_ROLE_CHT = { plan: 'Sheet', points: 'Points (corners)', lines: 'Lines (sides)', polygon: 'Plots' };   // e-Charting (2026-11-28; Sheet table 2026-11-29)
+  const FL_ROLE_ORDER = ['plan', 'points', 'lines', 'polygon'];
   // The fields the plotting fills in (PlottingLayers / SurveyFeatureLayer::PLOTTING_ROLES): they stay; more can be added.
   const FL_PLT_DEF = {
     points: [['beacon_no', 'Beacon No.', 'text', 40], ['x', 'X (Easting)', 'decimal', 18], ['y', 'Y (Northing)', 'decimal', 18], ['z', 'Z (Height)', 'decimal', 18]],
@@ -3593,6 +4090,63 @@ window.addEventListener('load', function () {
   // Fields a new plotting layer starts with that are not locked (Kunle, 2026-11-23): Points' beacon type, Default Value
   // "Reference Beacon" (Kunle, 2026-11-23; was Beacon) (the plotting fills X1 in as Reference (X1)). Kept in step with SurveyFeatureLayer::PLOTTING_EXTRA.
   const FL_PLT_EXTRA = { points: [{ name: 'beacon_type', alias: 'Beacon type', type: 'text', length: 40, default: 'Reference Beacon' }] };
+  /* Configurable Entries › Plotting Layer Fields (user, 2026-11-27): KLAES sends the default fields with the layers; they
+   | replace the built-in ones above. All of them (fixed + extra) are locked on a plotting layer. A plotting layer kept on
+   | this computer is brought in line too: the locked fields' alias, length and default; an extra field added (empty). */
+  function pltDefaults(defs) {
+    if (!defs) return;
+    Object.keys(FL_PLT_DEF).forEach(r => {
+      const list = (defs[r] || []).map(f => ({ name: f.name, alias: f.alias, type: f.type, length: f.length, ...(f.key ? { key: true } : {}), ...(f.default !== null && f.default !== undefined && f.default !== '' ? { default: f.default } : {}) }));
+      if (!list.length) return;
+      FL_PLT_DEF[r] = list.filter((f, i) => (defs[r][i] || {}).fixed);
+      FL_PLT_EXTRA[r] = list.filter((f, i) => !(defs[r][i] || {}).fixed);
+      FL_PLT_FIELDS[r] = list.map(f => f.name);
+    });
+    let changed = false;
+    FL.filter(l => l.local && l.plotting_role && FL_PLT_FIELDS[l.plotting_role]).forEach(l => {
+      const want = [...FL_PLT_DEF[l.plotting_role], ...(FL_PLT_EXTRA[l.plotting_role] || [])];
+      want.forEach(d => { const i = l.fields.findIndex(f => f.name === d.name);
+        if (i < 0) { l.fields.push({ ...d, domain: null }); changed = true; }
+        else if (l.fields[i].type === d.type) { const nf = { ...l.fields[i], alias: d.alias, length: d.length }; if (d.default !== undefined) nf.default = d.default; else delete nf.default;
+          if (JSON.stringify(nf) !== JSON.stringify(l.fields[i])) { l.fields[i] = nf; changed = true; } } });
+    });
+    if (changed) flLocalKeep();
+  }
+  /* e-Charting layers (Kunle, 2026-11-28): a plotting layer's three parts with the plot's SheetID and his "Charting Layer
+   | Fields.xlsx" fields; KLAES staff only. Plot Fabric keys (PlotID, LineID, PointID, Sequence, FromPointID, ToPointID,
+   | SheetID) are filled by KLAES on save: shown, never typed (fields marked key). */
+  const pltType = g => g === 'plotting' || g === 'charting';
+  const FL_CHT_DEF = { plan: [], points: [], lines: [], polygon: [] }, FL_CHT_EXTRA = { plan: [], points: [], lines: [], polygon: [] };
+  let FL_CHT_ON = false, FL_SHEETS = [];
+  function chtDefaults(defs) {
+    if (!defs || FL_PORTAL) return;
+    FL_CHT_ON = true;
+    Object.keys(FL_CHT_DEF).forEach(r => {
+      const list = (defs[r] || []).map(f => ({ name: f.name, alias: f.alias, type: f.type, length: f.length, ...(f.key ? { key: true } : {}), ...(f.default !== null && f.default !== undefined && f.default !== '' ? { default: f.default } : {}) }));
+      FL_CHT_DEF[r] = list.filter((f, i) => (defs[r][i] || {}).fixed);
+      FL_CHT_EXTRA[r] = list.filter((f, i) => !(defs[r][i] || {}).fixed);
+    });
+  }
+  // The names locked on a part of this kind (fixed + extra default fields).
+  // Charting layer (Physical Planning) (2026-11-29): one polygon layer; its fields from Configurable Entries (kind planning).
+  // Building layer (KADCA) (2026-11-29): the same, its outlines carry the PlotID of the plot they sit in.
+  let FL_PLN = null, FL_BLD = null;
+  const FL_PP = root.dataset.pp === '1';   // opened from the Physical Planning sidebar
+  // Each department's layer type is made only on its own map (user, 2026-11-29): e-Charting from Cadastral (?url=cadastral),
+  // Charting layer (Physical Planning) from Physical Planning (?url=pp), Building layer (KADCA) from KADCA (?url=kadca).
+  // Survey keeps Point, Line, Polygon and Plotting. Layers already made show and work everywhere.
+  const FL_AREA = root.dataset.flArea || (FL_PP ? 'pp' : '');
+  // KAMMA (?url=kamma, 2026-11-29) makes the same Charting layer as Physical Planning (Kunle: "physical planning and KAMMA").
+  const FL_MAKE = { charting: FL_AREA === 'cadastral', planning: FL_AREA === 'pp' || FL_AREA === 'kamma', building: FL_AREA === 'kadca' };
+  const FL_AREA_KIND = { pp: 'planning', kamma: 'planning', kadca: 'building' }[FL_AREA] || null;   // the polygon layer this map draws into first
+  const PLN_NAME = FL_AREA === 'kamma' ? 'Charting layer (KAMMA)' : 'Charting layer (Physical Planning)';
+  const TPL_KINDS = ['planning', 'building'];
+  const tplOf = l => l && TPL_KINDS.includes(l.layer_kind) ? l.layer_kind : null;
+  const tplFields = defs => !defs || FL_PORTAL ? null : defs.map(f => ({ name: f.name, alias: f.alias, type: f.type, length: f.length, ...(f.key ? { key: true } : {}), ...(f.default !== null && f.default !== undefined && f.default !== '' ? { default: f.default } : {}) }));
+  function plnDefaults(defs, bdefs) { FL_PLN = tplFields(defs); FL_BLD = tplFields(bdefs); }
+  const tplDefs = kind => kind === 'building' ? FL_BLD : FL_PLN;
+  const pltLocked = (kind, role) => TPL_KINDS.includes(kind) ? (tplDefs(kind) || []).map(f => f.name) : kind === 'charting' ? [...FL_CHT_DEF[role], ...FL_CHT_EXTRA[role]].map(f => f.name) : (FL_PLT_FIELDS[role] || []);
+  const pltNew = (kind, role) => TPL_KINDS.includes(kind) ? [...(tplDefs(kind) || [])] : kind === 'charting' ? [...FL_CHT_DEF[role], ...FL_CHT_EXTRA[role]] : [...FL_PLT_DEF[role], ...(FL_PLT_EXTRA[role] || [])];
   const flParent = l => l && l.parent_id ? FLP.find(x => String(x.id) === String(l.parent_id)) : null;
   const flName = l => { const p = flParent(l); return p ? `${p.alias || p.name} · ${FL_ROLE[l.plotting_role]}` : (l.alias || l.name); };
   // The layer each feature tool draws into (Kunle, 2026-11-23, Recording 88: "once I select that polygon feature, it
@@ -3601,9 +4155,12 @@ window.addEventListener('load', function () {
   const FL_TARGET = { point: '', line: '', polygon: '' };
   const FL_GEOM = { point: 'Point', line: 'LineString', polygon: 'Polygon' };
   const FL_TYPES = { integer: ['Integer', 10], decimal: ['Decimal', 18], text: ['Text (string)', 255], date: ['Date', 0], boolean: ['Yes / No', 0], image: ['Image (attachment)', 0] };
-  const FL_KIND = { point: 'pt', line: 'line', polygon: 'poly' };
+  const FL_KIND = { point: 'pt', line: 'line', polygon: 'poly', table: 'tbl' };   // table: New > Table (2026-11-27)
+  const flIsTable = l => !!l && l.geometry_type === 'table';
   const flCsrf = () => document.querySelector('meta[name="csrf-token"]')?.content || '';
   async function flFetch(url, opts = {}) {
+    // Versioning (2026-11-27): while a version is chosen, the versioned layers are read and edited in it (verRewrite).
+    if (window.__spcVerRewrite) url = window.__spcVerRewrite(url, opts);
     const r = await fetch(url, Object.assign({ credentials: 'same-origin', headers: Object.assign({ Accept: 'application/json', 'X-CSRF-TOKEN': flCsrf() }, opts.json ? { 'Content-Type': 'application/json' } : {}) }, opts, opts.json ? { body: JSON.stringify(opts.json) } : {}));
     let j = null; try { j = await r.json(); } catch (e) { j = null; }
     if (!r.ok) { const errs = j && j.errors ? Object.values(j.errors).flat() : []; throw new Error(errs.join(' ') || (j && j.message) || 'Not saved (' + r.status + ').'); }
@@ -3611,9 +4168,20 @@ window.addEventListener('load', function () {
   }
   (function flStyle() {
     if (!FL_URL || document.getElementById('spc-fl-style')) return;
+    // .spc-fl-dlg is position:relative so a drop-down list (select2, dropdownParent the dialog) opens under its field when
+    // the pop-up has been scrolled; it opened that much higher, over the rows above (user, 2026-11-29: Land Use).
     const s = document.createElement('style'); s.id = 'spc-fl-style';
     s.textContent = `.spc-fl-ovl{position:fixed;inset:0;z-index:4000;background:rgba(15,23,42,.45);display:flex;align-items:flex-start;justify-content:center;padding:40px 16px;overflow:auto}
-.spc-fl-ovl[hidden],.spc-fl-ovl [hidden]{display:none!important}.spc-fl-dlg{background:#fff;border-radius:12px;width:100%;max-width:760px;box-shadow:0 20px 50px rgba(0,0,0,.25);font-size:14px;color:#111827}
+.spc-fl-ovl[hidden],.spc-fl-ovl [hidden]{display:none!important}
+.spc-fl-locked td{background:#f1f5f9}.spc-fl-locked input,.spc-fl-locked select,.spc-fl-locked button{background:#f1f5f9!important;color:#64748b!important;border-color:#e2e8f0!important;cursor:not-allowed!important;pointer-events:none}
+.spc-fl-ovl.dock{inset:0 0 0 auto;width:var(--dockw,520px);max-width:100vw;background:none;padding:0;display:block;overflow:visible;pointer-events:none}
+.spc-fl-ovl.dock .spc-fl-dlg{pointer-events:auto;width:100%!important;max-width:none!important;height:100vh;border-radius:0;display:flex;flex-direction:column;box-shadow:-8px 0 24px rgba(15,23,42,.18);position:relative}
+.spc-fl-ovl.dock .spc-fl-b{flex:1;overflow:auto;align-content:start}.spc-fl-ovl.dock .spc-catw-main{grid-template-columns:1fr;min-height:0}
+.spc-fl-ovl.dock .spc-catw-tree{max-height:32vh}.spc-fl-ovl.dock .spc-catw-bar [data-cw-conn] span{display:none}
+.spc-fl-h [data-dock]{margin-left:auto;font-size:14px}.spc-fl-h [data-dock]+[data-x]{margin-left:4px}
+.spc-fl-pg input:disabled,.spc-fl-pg input[readonly]{background:#f3f4f6!important;color:#6b7280;cursor:not-allowed}.spc-sd-pop{position:fixed;z-index:3900;width:min(460px,calc(100vw - 16px));display:flex;flex-direction:column;background:#fff;border:1px solid #d1d5db;border-radius:10px;box-shadow:0 14px 36px rgba(15,23,42,.22);font-size:14px;color:#111827}.spc-sd-pop .spc-pd-lbl{font-weight:600;font-size:13px}.spc-sd-pop .select2-container .select2-selection--single{height:38px;border:1.5px solid #d1d5db;border-radius:7px}.spc-sd-pop .select2-selection__rendered{line-height:35px!important;font-size:14px}.spc-sd-pop .select2-selection__arrow{height:36px!important}.spc-sd-pop .select2-results__options{max-height:260px}.spc-pd{display:grid;gap:8px}.spc-pd-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.spc-pd-grid{max-height:300px;overflow:auto;border:1px solid #e5e7eb;border-radius:6px}.spc-pd-grid tr.on td{background:#dbeafe}.spc-pd-active{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;background:#fdf2f8;border:1px solid #fbcfe8;border-radius:6px;font-size:13px}.spc-pp-row{display:grid;grid-template-columns:200px 1fr;gap:8px;align-items:center;font-size:13px;font-weight:500}.spc-pp-row:has(textarea){align-items:start}.spc-pp-row:has(textarea)>textarea{margin-top:0}.spc-pp-row textarea,.spc-pd input[type=search]{width:100%;border:1.5px solid #d1d5db;border-radius:7px;padding:7px 9px;font:inherit;font-size:14px;font-weight:400;background:#fff;box-sizing:border-box}.spc-pp-row textarea{min-height:110px;resize:vertical}.spc-pp-row .select2-container .select2-selection--single,.spc-pd-bar .select2-container .select2-selection--single{height:38px;border:1.5px solid #d1d5db;border-radius:7px}.spc-pp-row .select2-selection__rendered,.spc-pd-bar .select2-selection__rendered{line-height:35px!important;font-size:14px}.spc-pp-row .select2-selection__arrow,.spc-pd-bar .select2-selection__arrow{height:36px!important}.spc-pd input[type=search]:focus,.spc-pp-row textarea:focus{outline:2px solid #93c5fd;outline-offset:0;border-color:#3b82f6}.spc-pp-box{border:1px solid #d1d5db;border-radius:6px;padding:10px 12px;display:grid;gap:8px;margin:0 0 10px}.spc-pp-box legend{font-weight:600;font-size:13px;padding:0 4px}
+.cw-grip{position:absolute;left:-4px;top:0;bottom:0;width:8px;cursor:ew-resize;z-index:2}.spc-fl-ovl:not(.dock) .cw-grip{display:none}
+.cw-status{font-size:12.5px;color:#334155;display:flex;align-items:center;gap:6px;min-height:18px}.cw-status.err{color:#b91c1c}.cw-status.ok{color:#047857}.spc-fl-dlg{position:relative;background:#fff;border-radius:12px;width:100%;max-width:760px;box-shadow:0 20px 50px rgba(0,0,0,.25);font-size:14px;color:#111827}
 .spc-fl-dlg.sm{max-width:460px}.spc-fl-h{display:flex;align-items:center;gap:8px;padding:14px 18px;border-bottom:1px solid #e5e7eb;font-weight:800;font-size:16px}
 .spc-fl-h button{margin-left:auto;border:0;background:none;font-size:20px;color:#6b7280;cursor:pointer}.spc-fl-b{padding:14px 18px;display:grid;gap:12px}
 .spc-fl-b label{font-weight:600;font-size:13px;display:grid;gap:4px}.spc-fl-b input[type=text],.spc-fl-b input[type=number],.spc-fl-b input[type=date],.spc-fl-b select{border:1.5px solid #d1d5db;border-radius:7px;padding:7px 9px;font:inherit;font-size:14px;width:100%}
@@ -3649,7 +4217,7 @@ window.addEventListener('load', function () {
 .spc-fl-b .spc-fl-pg input[type=text],.spc-fl-b .spc-fl-pg input[type=number],.spc-fl-b .spc-fl-pg input[type=date],.spc-fl-b .spc-fl-pg select{border:1px solid transparent;border-radius:3px;padding:3px 5px;font-size:13px;background:transparent}
 .spc-fl-b .spc-fl-pg input:focus,.spc-fl-b .spc-fl-pg select:focus{border-color:#1d4ed8;background:#fff;outline:0}
 .spc-fl-pg-info{border:1.5px solid #cbd5e1;border-radius:4px;background:#f8fafc;padding:6px 8px;font-size:12.5px;line-height:1.45;min-height:58px}
-.spc-fl-pop .acts{display:flex;gap:6px;margin-top:8px}.spc-fl-pop .acts button{padding:4px 10px;border-radius:6px;border:1px solid #d1d5db;background:#fff;font-weight:700;font-size:12px;cursor:pointer}`;
+.spc-fl-b .cw-pvtable{overflow:auto;border:1px solid #e5e7eb;border-radius:6px}.spc-fl-pop .acts{display:flex;gap:6px;margin-top:8px}.spc-fl-pop .acts button{padding:4px 10px;border-radius:6px;border:1px solid #d1d5db;background:#fff;font-weight:700;font-size:12px;cursor:pointer}`;
     document.head.appendChild(s);
   })();
 
@@ -3659,7 +4227,7 @@ window.addEventListener('load', function () {
     o.innerHTML = `<div class="spc-fl-dlg${small ? ' sm' : ''}"><div class="spc-fl-h">${title}<button type="button" data-x aria-label="Close">&times;</button></div><div class="spc-fl-b">${bodyHtml}<div class="spc-fl-err" data-err hidden></div></div><div class="spc-fl-f">${foot}</div></div>`;
     document.body.appendChild(o);
     const close = () => { o.remove(); document.removeEventListener('keydown', onKey, true); if (o._onClose) o._onClose(); };
-    const onKey = ev => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+    const onKey = ev => { if (ev.key === 'Escape' && menuEl.hidden) { ev.stopPropagation(); close(); } };   // an open menu closes first
     document.addEventListener('keydown', onKey, true);
     o.querySelector('[data-x]').onclick = close;
     // Buttons stay as written: Cancel on the left, Save on the right (user, 2026-11-23: "move the save button back").
@@ -3732,13 +4300,15 @@ window.addEventListener('load', function () {
   // Geodatabases on the KLAES server (Save to › KLAES server: layer inside a Geodatabase, user 2026-11-24): the names
   // the server layers carry, and the feature datasets in one.
   const flSrvAll = () => [...FL, ...FLP].filter(x => !x.local && x.geodatabase);
-  const flSrvGdbs = () => [...new Set(flSrvAll().map(x => x.geodatabase))].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
-  const flSrvDatasets = g => [...new Set(flSrvAll().filter(x => x.geodatabase === g && x.feature_dataset).map(x => x.feature_dataset))].sort();
+  // Feature datasets made empty with New > Feature Dataset (2026-11-27) are listed too.
+  const SRV_DS = [];
+  const flSrvGdbs = () => [...new Set([...flSrvAll().map(x => x.geodatabase), ...SRV_DS.map(x => x.geodatabase)])].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  const flSrvDatasets = g => [...new Set([...flSrvAll().filter(x => x.geodatabase === g && x.feature_dataset).map(x => x.feature_dataset), ...SRV_DS.filter(x => x.geodatabase === g).map(x => x.name)])].sort();
   // A server geodatabase downloaded whole: every layer in it (a plotting layer's three), each in its feature dataset,
   // in the card's coordinate system, as one zipped File Geodatabase.
   async function flSrvGdbDownload(g) {
     const code = gridCode(), xy = c => toXY(code, c[0], c[1]).map(n => +n.toFixed(3));
-    const ls = FL.filter(l => !l.local && l.geodatabase === g && l.geometry_type !== 'plotting');
+    const ls = FL.filter(l => !l.local && l.geodatabase === g && !pltType(l.geometry_type));
     if (!ls.length) throw new Error(`${g} has no layers yet.`);
     const r = await fetch(FL_URL + '/export', { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-TOKEN': flCsrf() },
@@ -3754,14 +4324,18 @@ window.addEventListener('load', function () {
     fields: (x.fields || []).map(f => ({ name: f.name, type: f.type, alias: f.alias || null, domain: flDomLink(f.domain), default: f.default ?? null })),
     subtypes: x.subtypes && x.subtypes.field ? { field: x.subtypes.field, default: x.subtypes.default, items: x.subtypes.items.map(it => ({ code: it.code, description: it.description,
       defaults: it.defaults || {}, domains: Object.fromEntries(Object.entries(it.domains || {}).map(([n, dm]) => [n, flDomLink(dm)])) })) } : null,
-    features: x.features.features.map(f => ({ geometry: mapCoords(f.geometry, xy), properties: Object.fromEntries(Object.entries(f.properties).filter(([k]) => !k.startsWith('_'))) })) });
+    // A plotting / e-Charting part (2026-11-29): its role, group and each shape's own id (KLAES_OID in the .gdb, which
+    // the keys hold), so the .gdb gets the relationship classes.
+    ...(x.plotting_role && flParent(x) ? { role: x.plotting_role, group: flParent(x).name } : {}),
+    features: x.features.features.map(f => ({ geometry: mapCoords(f.geometry, xy), properties: Object.fromEntries(Object.entries(f.properties).filter(([k]) => !k.startsWith('_'))),
+      ...(x.plotting_role ? { oid: f.properties._fid } : {}) })) });
   async function flLocalSave(l, quiet) {
     if (l.plotting_role) l = flParent(l) || l;   // a part of a plotting layer: the three are written together
     const code = gridCode(), xy = c => toXY(code, c[0], c[1]).map(n => +n.toFixed(3));
     const one = x => flOneSpec(x, xy);
-    const isPlt = l.geometry_type === 'plotting', parts = isPlt ? Object.keys(FL_ROLE).map(r => FL.find(x => String(x.parent_id) === String(l.id) && x.plotting_role === r)).filter(Boolean) : [l];
+    const isPlt = pltType(l.geometry_type), parts = isPlt ? Object.keys(FL_ROLE).map(r => FL.find(x => String(x.parent_id) === String(l.id) && x.plotting_role === r)).filter(Boolean) : [l];
     const body = Object.assign({ format: l.local, epsg: code, gdb: l.local === 'gdb' ? (l.gdb || l.name) : null, feature_dataset: l.local === 'gdb' && l.fd ? l.fd : null }, isPlt
-      ? { name: l.name, geometry_type: 'plotting', fields: [], layers: parts.map(one) } : one(l));
+      ? { name: l.name, geometry_type: l.geometry_type, fields: [], layers: parts.map(one) } : one(l));
     // Into the folder / .gdb chosen in Save to, when the browser still has it and may write there.
     const h = l.loc && flCanPick() ? await flHandle(l.id) : null;
     if (h) {
@@ -3801,7 +4375,7 @@ window.addEventListener('load', function () {
       ? { ...f, properties: { ...f.properties, _up: -1 } } : f);
     return { type: 'FeatureCollection', features: l.representation ? repData(l, fs) : fs }; };
   function flAddMapLayer(l) {
-    if (!mapReady) return;
+    if (!mapReady || flIsTable(l)) return;   // a table's rows have no shapes: it lists under Standalone Tables only
     const id = flKey(l), c = l.color || '#7c3aed';
     if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: flData(l) });
     else map.getSource(id).setData(flData(l));
@@ -3838,22 +4412,56 @@ window.addEventListener('load', function () {
   }
   function flPltGroup(p) {
     let g = GROUPS.find(x => x.id === 'plt-' + p.id);
-    if (!g) { g = { id: 'plt-' + p.id, name: p.alias || p.name, on: true, open: true, keys: [], plt: p, empty: 'Its layers could not be loaded.' }; GROUPS.unshift(g); }
-    g.name = p.alias || p.name; g.plt = p;
+    const nm = (p.geometry_type === 'charting' && !/^e-Charting/i.test(p.alias || p.name) ? 'e-Charting · ' : '') + (p.alias || p.name);
+    if (!g) { g = { id: 'plt-' + p.id, name: nm, on: true, open: true, keys: [], plt: p, empty: 'Its layers could not be loaded.' }; GROUPS.unshift(g); }
+    g.name = nm; g.plt = p;
     return g;
   }
   function flEntry(l) {
+    if (flIsTable(l)) return flTableEntry(l);
     const k = flKey(l), kind = FL_KIND[l.geometry_type], par = flParent(l);
-    ent({ key: k, name: par ? FL_ROLE_TOC[l.plotting_role] : l.alias || l.name, kind, sw: [l.color || '#7c3aed', kind], group: par ? 'plt-' + par.id : 'feat', fl: l,
+    ent({ key: k, name: par ? (par.geometry_type === 'charting' ? FL_ROLE_CHT : FL_ROLE_TOC)[l.plotting_role] : l.alias || l.name, kind, sw: [l.color || '#7c3aed', kind], group: par ? 'plt-' + par.id : 'feat', fl: l,
       ids: [k + '-fill', k + '-line', k + '-point', ...repIds(l)], labels: [k + '-label'],
-      meta: () => `${({ point: 'Point', line: 'Line', polygon: 'Polygon' })[l.geometry_type]} layer${l.representation ? ' · representation: ' + l.representation.name : ''} · ${l.features.features.length} shape${l.features.features.length === 1 ? '' : 's'} · ${l.fields.length} field${l.fields.length === 1 ? '' : 's'}`
+      meta: () => `${({ point: 'Point', line: 'Line', polygon: 'Polygon' })[l.geometry_type]} layer${l.representation ? ' · representation: ' + l.representation.name : ''} · ${l.by_area ? `${(l.feature_count || 0).toLocaleString('en-GB')} shapes (${l.features.features.length.toLocaleString('en-GB')} in view${l._areaNote ? ', ' + l._areaNote : ''})` : `${l.features.features.length} shape${l.features.features.length === 1 ? '' : 's'}`} · ${l.fields.length} field${l.fields.length === 1 ? '' : 's'}`
         + (l.local ? ` · ${l.local === 'gdb' ? 'in ' + (l.gdb || l.name) + '.gdb' : 'Shapefile'} on this computer${flLocText(l)}${l.unsaved ? ' · NOT SAVED to the file yet' : ''}` : '')
         + (l.geodatabase && !par ? ` · in ${l.geodatabase}${l.feature_dataset ? ' › ' + l.feature_dataset : ''} (KLAES server)` : '')
         + (l.portal && !FL_PORTAL ? ` · from KN-MLPP-SG: ${l.created_by_name || ''}` : ''),
       feats: () => l.features.features.map(f => ({ ...f, properties: Object.fromEntries(Object.entries(f.properties).filter(([p]) => !p.startsWith('_'))) })) });
     if (groupOf(k)) return;
-    let g = par ? flPltGroup(par) : GROUPS.find(x => x.id === 'feat');
+    let g = par ? flPltGroup(par) : l.geodatabase && !l.local ? srvGdbGroup(l.geodatabase) : GROUPS.find(x => x.id === 'feat');
     if (!g) { g = { id: 'feat', name: 'Feature layers', on: true, open: true, keys: [], empty: 'None yet. Use Create Feature on the map tools.' }; GROUPS.unshift(g); }
+    if (!g.keys.includes(k)) g.keys.push(k);
+    // A plotting / e-Charting layer's parts in their order: Points, Lines, Polygon (Kunle, 2026-11-29).
+    if (par) g.keys.sort((a, b) => FL_ROLE_ORDER.indexOf(ENTRY[a]?.fl?.plotting_role) - FL_ROLE_ORDER.indexOf(ENTRY[b]?.fl?.plotting_role));
+  }
+  // The Layers list group of a KLAES server geodatabase (user, 2026-11-28: "I did not see the version I created on the
+  // map"): named with the version the map reads, renamed when the version changes (verUi).
+  const srvGdbGroupName = g => `${g}.gdb (${GV_URL ? verCur().full_name : 'KLAES server'})`;
+  function srvGdbGroup(g) {
+    let grp = GROUPS.find(x => x.id === 'sgdb-' + g);
+    if (!grp) {
+      grp = { id: 'sgdb-' + g, name: srvGdbGroupName(g), on: true, open: true, keys: [], user: true };
+      const i = GROUPS.findIndex(x => x.id === 'feat');
+      GROUPS.splice(i < 0 ? 0 : i, 0, grp);
+    }
+    return grp;
+  }
+  function srvGdbGroupsRename() {
+    GROUPS.filter(x => String(x.id).startsWith('sgdb-')).forEach(x => { x.name = srvGdbGroupName(String(x.id).slice(5)); });
+  }
+  // A table (New > Table, 2026-11-27), as ArcMap's standalone tables: listed in its own group, never drawn; its rows
+  // are opened, added (Editor > Start Editing) and changed in the attribute table.
+  function flTableEntry(l) {
+    const k = flKey(l), n = () => l.features.features.length, par = flParent(l);
+    ent({ key: k, name: par ? FL_ROLE_CHT[l.plotting_role] || l.alias || l.name : l.alias || l.name, kind: 'tbl', sw: [l.color || '#7c3aed', 'tbl'], group: par ? 'plt-' + par.id : 'tables', fl: l, ids: [], labels: [],
+      meta: () => `Table · ${n()} row${n() === 1 ? '' : 's'} · ${l.fields.length} field${l.fields.length === 1 ? '' : 's'}`
+        + (l.geodatabase ? ` · in ${l.geodatabase} (KLAES server)` : '') + (l.versioned ? ' · versioned' : '') + (l.portal && !FL_PORTAL ? ` · from KN-MLPP-SG: ${l.created_by_name || ''}` : ''),
+      feats: () => l.features.features.map(f => ({ ...f, properties: Object.fromEntries(Object.entries(f.properties).filter(([p]) => !p.startsWith('_'))) })) });
+    if (groupOf(k)) return;
+    // An e-Charting layer's Plan table (2026-11-29): first in its group, before Points, Lines and Plots.
+    if (par) { const pg = flPltGroup(par); if (!pg.keys.includes(k)) pg.keys.push(k); pg.keys.sort((a, b) => FL_ROLE_ORDER.indexOf(ENTRY[a]?.fl?.plotting_role) - FL_ROLE_ORDER.indexOf(ENTRY[b]?.fl?.plotting_role)); return; }
+    let g = GROUPS.find(x => x.id === 'tables');
+    if (!g) { g = { id: 'tables', name: 'Standalone Tables', on: true, open: true, keys: [], empty: 'No tables yet: Data Catalog › KLAES › New › Table…' }; const i = GROUPS.findIndex(x => x.id === 'feat'); GROUPS.splice(i < 0 ? 0 : i + 1, 0, g); }
     if (!g.keys.includes(k)) g.keys.push(k);
   }
   // A plotting layer's three layers from the server (new, renamed, recoloured or with new shapes).
@@ -3864,23 +4472,84 @@ window.addEventListener('load', function () {
       else { FL.push(np); flAddMapLayer(np); flEntry(np); applyVis(ENTRY[flKey(np)]); }
     });
     applyOrder(); renderToc(); flTargetUi(); flPlotUi();
+    // A large layer's part comes back without shapes: read its area again (2026-11-29).
+    (parts || []).forEach(np => { const l = FL.find(x => x.id === np.id); if (l && l.by_area) flAreaLoad(l); });
+    if ((parts || []).some(np => np.by_area) && !FL_AREA_HOOKED) { FL_AREA_HOOKED = true; map.on('moveend', flAreaAll); }
   }
+  /* Large layers read by area (2026-11-29: the general e-Charting layer starts with the 41,180 Kano GIS parcels): from
+   | zoom AREA_ZOOM, the shapes in the view (and a margin) are asked for as the map moves; zoomed out, none are drawn and the
+   | Layers panel says to zoom in. A shape drawn or changed shows at once; the next move reads the area again. */
+  const AREA_ZOOM = 15;
+  let areaTimer = 0, FL_AREA_HOOKED = false;
+  function flAreaLoad(l) {
+    if (!l || !l.by_area || l.local || !mapReady) return;
+    const e = ENTRY[flKey(l)], far = map.getZoom() < AREA_ZOOM;
+    if (!e || !effOn(e) || far) {
+      l._areaNote = far ? 'zoom in to see them' : '';
+      if (l.features.features.length) { l.features = { type: 'FeatureCollection', features: [] }; flRefreshLayer(l); } else renderToc();
+      return;
+    }
+    const b = map.getBounds(), dx = (b.getEast() - b.getWest()) * 0.2, dy = (b.getNorth() - b.getSouth()) * 0.2;
+    const bbox = [b.getWest() - dx, b.getSouth() - dy, b.getEast() + dx, b.getNorth() + dy].map(v => v.toFixed(7)).join(',');
+    const seq = l._areaSeq = (l._areaSeq || 0) + 1;
+    flFetch(`${FL_URL}/${l.id}/area?bbox=${bbox}`).then(j => {
+      if (seq !== l._areaSeq) return;   // the map moved again meanwhile
+      l.features = j.features; l.feature_count = j.feature_count; l._areaNote = j.truncated ? 'zoom in further to see them all' : '';
+      flRefreshLayer(l);
+    }).catch(err => { l._areaNote = 'could not be read: ' + err.message; renderToc(); });
+  }
+  function flAreaAll() { clearTimeout(areaTimer); areaTimer = setTimeout(() => FL.filter(l => l.by_area).forEach(flAreaLoad), 250); }
   function flRefreshLayer(l) {
     if (mapReady && map.getSource(flKey(l))) map.getSource(flKey(l)).setData(flData(l));
+    if (tplOf(l)) renderDims();
     renderToc(); flTargetUi();
     if (ATTR && ATTR.e.fl === l && !attrEl.hidden) openAttr(ATTR.e);   // an open table shows the change
+  }
+  /* Which server layers this map lists (Kunle, 2026-11-29): Cadastral charts, so it shows e-Charting and never the
+   | plotting layer; every other map is the other way round. On KLAES a person sees the general layers and the layers
+   | they made, not everyone's (the portal has its own scope). */
+  function flShown(l, all) {
+    const top = (l.parent_id && all.find(x => String(x.id) === String(l.parent_id))) || l;
+    if (top.geometry_type === 'charting' && FL_AREA !== 'cadastral') return false;
+    if (top.geometry_type === 'plotting' && FL_AREA === 'cadastral') return false;
+    if (top.gis_plots && FL_AREA === 'cadastral') return false;   // the Kano GIS plots stay off the charting map (user, 2026-11-30)
+    return FL_PORTAL || !!(top.is_general || top.mine);
+  }
+  /* Cadastral charts into the e-Charting layer only (Kunle, 2026-11-29): the tools that make feature layers or other
+   | features are shown greyed out; Select, Line, Polygon (they draw the plot), Buffer, Snap, Delete and Sizes stay. A Super Admin
+   | keeps them (Kunle: "anybody with the admin will get the option ... if you are not an admin you can't create"). The
+   | Plan Directory button on the Features toolbar opens its card, greyed until the e-Charting layer is in. */
+  function flCadastralTools() {
+    if (FL_AREA !== 'cadastral') return;
+    const tb = $('tools');
+    if (tb && !$('flSheetDir')) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'mb'; b.id = 'spc-flSheetDir'; b.disabled = true;
+      b.setAttribute('aria-label', 'Sheet Directory'); b.setAttribute('aria-haspopup', 'dialog'); b.setAttribute('aria-expanded', 'false'); b.title = 'Sheet Directory: loading the e-Charting layer…';
+      b.innerHTML = '<i class="fas fa-book-open"></i><span class="tb-txt">Sheet Directory</span>';
+      const at = $('flCreate'); if (at) at.before(b); else tb.insertBefore(b, tb.querySelector('[data-tool="select"]'));
+    }
+    if (GIS_ADMIN) return;
+    // Buffer stays: GIS under Cadastral uses it (Kunle, recording 144).
+    ['flCreate', 'flDomains'].map($).concat([...document.querySelectorAll('#spc-tools [data-tool="point"], #spc-tools [data-tool="road"]')])
+      .forEach(b => { if (!b) return; b.disabled = true; b.title = (b.getAttribute('aria-label') || '') + ': not on e-Charting (Cadastral charts into the e-Charting layer)'; });
   }
   async function flInit() {
     if (!FL_URL) return;
     flToolbar();
     try {
+      flCadastralTools();
       const j = await flFetch(FL_URL);
-      (j.layers || []).forEach(l => { if (l.geometry_type === 'plotting') { FLP.push(l); flPltGroup(l); } });
-      (j.layers || []).forEach(l => { if (l.geometry_type === 'plotting') return; FL.push(l); flAddMapLayer(l); flEntry(l); applyVis(ENTRY[flKey(l)]); });
+      j.layers = (j.layers || []).filter(l => flShown(l, j.layers));
+      (j.layers || []).forEach(l => { if (pltType(l.geometry_type)) { FLP.push(l); flPltGroup(l); } });
+      pltDefaults(j.plotting_fields); chtDefaults(j.charting_fields); plnDefaults(j.planning_fields, j.building_fields); FL_SHEETS = j.charting_sheets || [];
+      (j.layers || []).forEach(l => { if (pltType(l.geometry_type)) return; FL.push(l); flAddMapLayer(l); flEntry(l); applyVis(ENTRY[flKey(l)]); });
+      // Large layers come without shapes: read for the view as the map moves (2026-11-29).
+      if (FL.some(l => l.by_area)) { FL_AREA_HOOKED = true; map.on('moveend', flAreaAll); flAreaAll(); }
       const local = flLocalLoad();
-      local.forEach(l => { if (l.geometry_type === 'plotting') { FLP.push(l); flPltGroup(l); } });
-      local.forEach(l => { if (l.geometry_type === 'plotting') return; FL.push(l); flAddMapLayer(l); flEntry(l); applyVis(ENTRY[flKey(l)]); });
-      if (!GROUPS.find(x => x.id === 'feat')) GROUPS.unshift({ id: 'feat', name: 'Feature layers', on: true, open: true, keys: [], empty: 'None yet. Use Create Feature on the map tools.' });
+      local.forEach(l => { if (pltType(l.geometry_type)) { FLP.push(l); flPltGroup(l); } });
+      local.forEach(l => { if (pltType(l.geometry_type)) return; FL.push(l); flAddMapLayer(l); flEntry(l); applyVis(ENTRY[flKey(l)]); });
+      pltDefaults(j.plotting_fields);   // plotting layers kept on this computer, too
+      // No empty "Feature layers" group (Kunle, recording 144): flEntry makes it with the first feature layer.
       applyOrder(); renderToc(); flTargetUi(); flPlotUi();
     } catch (e) { topMsg('Feature layers could not be loaded: ' + e.message); }
     msInit();
@@ -3903,6 +4572,12 @@ window.addEventListener('load', function () {
       dbn.setAttribute('aria-label', 'Domains'); dbn.innerHTML = '<i class="fas fa-list-ul"></i>';
       b.after(dbn);
       dbn.onclick = () => flDomainManager();
+      // Buffer (Kunle, 2026-11-29), as ArcToolbox's.
+      const bfn = document.createElement('button');
+      bfn.type = 'button'; bfn.className = 'mb'; bfn.id = 'spc-flBuffer'; bfn.title = 'Buffer: polygons around features at a distance (Side, End, Method, Dissolve as in ArcGIS)';
+      bfn.setAttribute('aria-label', 'Buffer'); bfn.innerHTML = '<i class="fas fa-bullseye"></i>';
+      dbn.after(bfn);
+      bfn.onclick = () => bufferTool(null);
     }
     if (!$('flTarget')) {
       const t = document.createElement('div'); t.className = 'spc-fl-target'; t.id = 'spc-flTarget'; t.hidden = true;
@@ -3910,6 +4585,9 @@ window.addEventListener('load', function () {
       $('map').appendChild(t);
       $('flTargetSel').onchange = () => { const type = $('flTarget').dataset.type; if (!type) return;
         if ($('flTargetSel').value === '+new') { flTargetUi(); flEditor(null, { type }); return; }
+        if ($('flTargetSel').value === '+cht') { flTargetUi(); flEditor(null, { type: 'charting' }); return; }
+        if ($('flTargetSel').value === '+pln') { flTargetUi(); flEditor(null, { type: 'planning' }); return; }
+        if ($('flTargetSel').value === '+bld') { flTargetUi(); flEditor(null, { type: 'building' }); return; }
         FL_TARGET[type] = $('flTargetSel').value; };
     }
   }
@@ -3917,21 +4595,31 @@ window.addEventListener('load', function () {
     const box = $('flTarget'); if (!box) return;
     const type = tool === 'polygon' ? 'polygon' : tool === 'line' ? 'line' : tool === 'point' ? 'point' : null;
     if (!type) { box.hidden = true; return; }
-    const ls = FL.filter(l => l.geometry_type === type), plan = type === 'polygon' && !!root.closest('form');
-    if (FL_TARGET[type] && FL_TARGET[type] !== 'plan' && !ls.some(l => String(l.id) === String(FL_TARGET[type]))) FL_TARGET[type] = '';
+    const ls = FL.filter(l => l.geometry_type === type && flParent(l)?.geometry_type !== 'charting'), plan = type === 'polygon' && !!root.closest('form');
+    if (FL_AREA_KIND && type === 'polygon') ls.sort((a, b) => (b.layer_kind === FL_AREA_KIND ? 1 : 0) - (a.layer_kind === FL_AREA_KIND ? 1 : 0));
+    const cs = type === 'point' || FL_PP ? [] : chtLayers();
+    if (FL_AREA_KIND && type === 'polygon' && !FL_TARGET.polygon) { const p = ls.find(l => l.layer_kind === FL_AREA_KIND); if (p) FL_TARGET.polygon = String(p.id); }
+    // e-Charting first and chosen (Kunle, recording 148: "let the e-charting layer be the first option"): the general one.
+    if (cs.length && !FL_TARGET[type]) { const c = cs.find(x => x.is_general) || cs[0]; FL_TARGET[type] = 'c' + c.id; }
+    if (FL_TARGET[type] && FL_TARGET[type] !== 'plan' && !ls.some(l => String(l.id) === String(FL_TARGET[type])) && !cs.some(c => 'c' + c.id === FL_TARGET[type])) FL_TARGET[type] = '';
     if (FL_TARGET[type] === 'plan' && !plan) FL_TARGET[type] = '';
     $('flTargetSel').innerHTML = (FL_TARGET[type] ? '' : '<option value="" selected disabled>Choose the layer…</option>')
+      + (cs.length ? `<optgroup label="e-Charting (the plot; corners and lines made for you)">${cs.map(c => `<option value="c${c.id}" ${'c' + c.id === FL_TARGET[type] ? 'selected' : ''}>${esc(c.alias || c.name)}${c.is_general ? ' (general)' : ''}</option>`).join('')}</optgroup>` : '')
       + (plan ? `<option value="plan" ${FL_TARGET[type] === 'plan' ? 'selected' : ''}>This plan: the plot, digitized</option>` : '')
-      + ls.map(l => `<option value="${l.id}" ${String(l.id) === String(FL_TARGET[type]) ? 'selected' : ''}>${esc(flName(l))}</option>`).join('')
+      + ls.map(l => `<option value="${l.id}" ${String(l.id) === String(FL_TARGET[type]) ? 'selected' : ''}>${esc(flName(l))}${l.layer_kind === 'planning' ? ' (Charting)' : l.layer_kind === 'building' ? ' (Building, KADCA)' : ''}</option>`).join('')
+      + (FL_CHT_ON && FL_MAKE.charting && type !== 'point' ? '<option value="+cht">+ New e-Charting layer…</option>' : '')
+      + (FL_PLN && FL_MAKE.planning && type === 'polygon' ? `<option value="+pln">+ New ${PLN_NAME}…</option>` : '')
+      + (FL_BLD && FL_MAKE.building && type === 'polygon' ? '<option value="+bld">+ New Building layer (KADCA)…</option>' : '')
       + '<option value="+new">+ New layer…</option>';
     box.dataset.type = type; box.hidden = false;
   }
   // Which layer a new point / line / polygon goes into: asked when the tool is picked and nothing is chosen yet.
   function flAskTarget(type, after) {
     if (!FL_URL) return;
-    const ls = FL.filter(l => l.geometry_type === type), plan = type === 'polygon' && !!root.closest('form');
+    const ls = FL.filter(l => l.geometry_type === type && flParent(l)?.geometry_type !== 'charting'), plan = type === 'polygon' && !!root.closest('form');
+    const cs = type === 'point' ? [] : chtLayers();
     const cur = FL_TARGET[type];
-    if (!after && (cur === 'plan' ? plan : ls.some(l => String(l.id) === String(cur)))) return;
+    if (!after && (cur === 'plan' ? plan : ls.some(l => String(l.id) === String(cur)) || cs.some(c => 'c' + c.id === cur))) return;
     const T = { point: 'point', line: 'line', polygon: 'polygon' }[type];
     const opt = (v, t, sub, on) => `<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid #e2e8f0;border-radius:8px;cursor:pointer">
         <input type="radio" name="spc_fl_tgt" value="${esc(v)}" ${on ? 'checked' : ''} style="margin-top:3px"><span><b>${esc(t)}</b>${sub ? `<br><small style="color:#64748b">${esc(sub)}</small>` : ''}</span></label>`;
@@ -3939,15 +4627,16 @@ window.addEventListener('load', function () {
     const d = flDialog(`<i class="fas fa-layer-group" style="color:#1d4ed8"></i> Which ${T} layer?`,
       `<p class="spc-fl-note" style="margin:0">A ${T} feature goes into a ${T} layer (feature class). Choose one, or make a new one: it is added to the Layers panel under Feature layers.</p>
        <div style="display:grid;gap:6px;max-height:320px;overflow:auto">
+         ${cs.map((c, i) => opt('c' + c.id, (/^e-Charting/i.test(c.alias || c.name) ? '' : 'e-Charting · ') + (c.alias || c.name), type === 'polygon' ? 'Draw the plot: a point goes on each corner and the lines are made for you.' : 'Draw the sides of the plot: when they close, the plot, its corner points and lines are made.', 'c' + c.id === cur || (!cur && (c.is_general || (i === 0 && !cs.some(x => x.is_general)))))).join('')}
          ${plan ? opt('plan', 'This plan: the plot, digitized', 'The plot drawn by hand (when the beacons are not typed in); goes in with the plan.', cur === 'plan') : ''}
-         ${ls.map((l, i) => opt(String(l.id), flName(l), `${where(l)} · ${l.features.features.length} shape(s)`, String(l.id) === String(cur) || (!cur && !plan && i === 0))).join('')}
-         ${!ls.length && !plan ? `<p class="spc-fl-note" style="margin:0">There is no ${T} layer yet: create one.</p>` : ''}
+         ${ls.map((l, i) => opt(String(l.id), flName(l), `${where(l)} · ${l.features.features.length} shape(s)`, String(l.id) === String(cur) || (!cur && !plan && !cs.length && i === 0))).join('')}
+         ${!ls.length && !plan && !cs.length ? `<p class="spc-fl-note" style="margin:0">There is no ${T} layer yet: create one.</p>` : ''}
        </div>`,
-      `<span><button type="button" data-new><i class="fas fa-plus"></i> Create a new ${T} layer…</button></span><span style="display:flex;gap:8px"><button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save ${ls.length || plan ? '' : 'disabled'}><i class="fas fa-check"></i> Draw into it</button></span>`, true);
+      `<span><button type="button" data-new><i class="fas fa-plus"></i> Create a new ${T} layer…</button></span><span style="display:flex;gap:8px"><button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save ${ls.length || plan || cs.length ? '' : 'disabled'}><i class="fas fa-check"></i> Draw into it</button></span>`, true);
     let chosen = false;
     d._onClose = () => { if (!chosen && !FL_TARGET[type] && tool === type) setTool(type); };   // closed without a layer: the tool is put down
     d.querySelector('[data-cancel]').onclick = d.close;
-    d.querySelector('[data-new]').onclick = () => { chosen = true; d.close(); flEditor(null, { type }); };
+    d.querySelector('[data-new]').onclick = () => { chosen = true; d.close(); flEditor(null, { type: FL_AREA_KIND && type === 'polygon' && (FL_AREA_KIND === 'building' ? FL_BLD : FL_PLN) ? FL_AREA_KIND : type }); };
     d.querySelector('[data-save]').onclick = () => {
       const v = (d.querySelector('[name=spc_fl_tgt]:checked') || {}).value; if (!v) { d.err('Choose a layer.'); return; }
       FL_TARGET[type] = v; chosen = true; d.close(); flTargetUi(); if (after) after();
@@ -3959,13 +4648,446 @@ window.addEventListener('load', function () {
     if (!FL_URL) return false;
     const t = type === 'road' ? null : type, lid = t ? FL_TARGET[t] : '';
     if (!t || lid === 'plan') return false;   // the access road and the plan's digitized plot stay with the plan
+    if (String(lid).startsWith('c')) {        // e-Charting: the plot (or a side of it) drawn into a charting layer
+      const cp = chtLayers().find(x => 'c' + x.id === lid);
+      if (cp && (t === 'polygon' || t === 'line')) { chtTake(cp, t, coords); return true; }
+    }
     const l = lid && FL.find(x => String(x.id) === String(lid));
     if (!l) { flAskTarget(t, () => flTake(type, coords)); return true; }
     const geometry = t === 'point' ? { type: 'Point', coordinates: coords[0] } : t === 'line' ? { type: 'LineString', coordinates: coords } : { type: 'Polygon', coordinates: [[...coords, coords[0]]] };
     flAttrForm(l, null, geometry);
     return true;
   }
+  /* ---------- e-Charting (Kunle, 2026-11-28, Recording 136 + recap) ----------
+   | Charting comes before beacons: staff draw only the plot. With the Polygon tool the plot is drawn as a shape; with the
+   | Line tool its sides are drawn as lines, and once they close the plot is made from them (polygonize). KLAES then puts
+   | an ordinary point (no beacon number) on every corner, an angle of the outline (a bend of less than CHT_ANGLE degrees
+   | is a straight side, not a corner), makes the lines between them, asks for the Sheet (UTM / Intelligent Sheet) and
+   | the plot's details, and saves all three with the Plot Fabric keys (PlottingLayers::save). */
+  const CHT_ANGLE = 2, CHT_SNAP_M = 0.05;
+  const CHT_PENDING = {};                           // charting layer id -> lines drawn so far (DRAWN ids), not yet closed
+  // The e-Charting layers to draw into (Kunle, 2026-11-29): the general one, or one the person made.
+  const chtLayers = () => FLP.filter(p => p.geometry_type === 'charting' && !p.local && (p.is_general || p.can_manage)).sort((a, b) => (b.is_general ? 1 : 0) - (a.is_general ? 1 : 0));
+  // The corners of a ring (lon/lat, not closed): repeated points dropped, then every vertex whose outline turns by less
+  // than CHT_ANGLE degrees, until none is left (a long side drawn with several clicks becomes one side).
+  function chtCorners(ring) {
+    const code = gridCode();
+    let pts = ring.map(c => ({ c, xy: toXY(code, c[0], c[1]) }));
+    pts = pts.filter((p, i) => { const q = pts[(i + pts.length - 1) % pts.length]; return i === 0 || Math.hypot(p.xy[0] - q.xy[0], p.xy[1] - q.xy[1]) > 0.01; });
+    if (pts.length > 1 && Math.hypot(pts[0].xy[0] - pts[pts.length - 1].xy[0], pts[0].xy[1] - pts[pts.length - 1].xy[1]) <= 0.01) pts.pop();
+    const turn = i => { const a = pts[(i + pts.length - 1) % pts.length].xy, b = pts[i].xy, c = pts[(i + 1) % pts.length].xy;
+      const h1 = Math.atan2(b[1] - a[1], b[0] - a[0]), h2 = Math.atan2(c[1] - b[1], c[0] - b[0]);
+      let t = Math.abs(h2 - h1) * 180 / Math.PI; if (t > 180) t = 360 - t; return t; };
+    for (let changed = true; changed && pts.length > 3;) {
+      changed = false;
+      let min = Infinity, at = -1; pts.forEach((p, i) => { const t = turn(i); if (t < min) { min = t; at = i; } });
+      if (min < CHT_ANGLE) { pts.splice(at, 1); changed = true; }
+    }
+    return pts.map(p => p.c);
+  }
+  // Lines joined end to end into one closed ring (lon/lat, not closed), or null while they do not close. Ends meet when
+  // they are within CHT_SNAP_M metres, or within the map's snap distance on screen (a click on the same corner).
+  function chtPolygonize(lines) {
+    if (!lines.length) return null;
+    const code = gridCode();
+    const near = (a, b) => { const pa = toXY(code, a[0], a[1]), pb = toXY(code, b[0], b[1]);
+      if (Math.hypot(pa[0] - pb[0], pa[1] - pb[1]) <= CHT_SNAP_M) return true;
+      if (!map) return false; const sa = map.project(a), sb = map.project(b); return Math.hypot(sa.x - sb.x, sa.y - sb.y) <= SNAP_PX; };
+    const left = lines.map(l => l.slice());
+    let chain = left.shift();
+    while (left.length) {
+      const end = chain[chain.length - 1];
+      const i = left.findIndex(l => near(l[0], end) || near(l[l.length - 1], end));
+      if (i < 0) return null;                      // a line that does not join on
+      const l = left.splice(i, 1)[0], seg = near(l[0], end) ? l : l.slice().reverse();
+      chain = chain.concat(seg.slice(1));
+    }
+    if (chain.length < 4 || !near(chain[0], chain[chain.length - 1])) return null;
+    chain.pop();
+    return chain;
+  }
+  // A shape finished with the Polygon / Line tool while drawing into an e-Charting layer.
+  function chtTake(p, type, coords) {
+    if (type === 'polygon') { chtSave(p, coords.map(c => [...c])); return; }
+    // A line: kept on the map with the others drawn for this plot until they close.
+    const id = nextId++;
+    DRAWN.push({ id, type: 'line', name: `e-Charting side ${(CHT_PENDING[p.id] || []).length + 1}`, coords: coords.map(c => [...c]), cht: p.id });
+    (CHT_PENDING[p.id] = CHT_PENDING[p.id] || []).push(id); renderDrawn();
+    const lines = CHT_PENDING[p.id].map(i => DRAWN.find(f => f.id === i)).filter(Boolean).map(f => f.coords);
+    const ring = chtPolygonize(lines);
+    if (!ring) { topMsg(`${p.alias || p.name}: ${lines.length} side(s) drawn. Draw the next side from the end of the last one; the plot is made when the sides close.`); return; }
+    chtSave(p, ring, () => chtClearPending(p.id));
+  }
+  function chtClearPending(pid) {
+    const ids = CHT_PENDING[pid] || [];
+    for (let i = DRAWN.length - 1; i >= 0; i--) if (ids.includes(DRAWN[i].id)) DRAWN.splice(i, 1);
+    delete CHT_PENDING[pid]; renderDrawn();
+  }
+  // The plotting payload made from the plot's outline: a point on each corner, a line along each side, the plot.
+  function chtPayload(ring) {
+    const code = gridCode(), f2 = n => +n.toFixed(2), f3 = n => +n.toFixed(3);
+    const corners = chtCorners(ring);
+    if (corners.length < 3) return { error: 'The plot needs at least three corners.' };
+    const pts = corners.map(c => { const [x, y] = toXY(code, c[0], c[1]); return { lon: c[0], lat: c[1], x, y }; });
+    const area = Math.abs(pts.reduce((t, o, i) => { const n = pts[(i + 1) % pts.length]; return t + o.x * n.y - n.x * o.y; }, 0) / 2);
+    return {
+      points: pts.map(o => ({ lon: o.lon, lat: o.lat, beacon_no: null, x: f3(o.x), y: f3(o.y), z: null, auto: true })),
+      lines: pts.map((a, i) => { const b = pts[(i + 1) % pts.length];
+        return { from: null, to: null, coords: [[a.lon, a.lat], [b.lon, b.lat]], auto: true,
+          bearing: wcb((Math.atan2(b.x - a.x, b.y - a.y) * 180 / Math.PI + 360) % 360), distance: f2(Math.hypot(b.x - a.x, b.y - a.y)),
+          from_x: f3(a.x), from_y: f3(a.y), from_z: null, to_x: f3(b.x), to_y: f3(b.y), to_z: null }; }),
+      polygon: { ring: [...pts.map(o => [o.lon, o.lat]), [pts[0].lon, pts[0].lat]], plot_no: null, area_sqm: f2(area), area_ha: +(area / 10000).toFixed(4) },
+    };
+  }
+  // The plot's details (the attribute form after the shape, Kunle), then Save. The plot goes on the active UTM sheet
+  // (Kunle, recording 148: the sheet in place of the plan), shown first and changeable. The fields run straight down, one
+  // per line, as ArcGIS's Parcel Details (Property | Value), all of them showing; TP numbers are a searchable drop-down.
+  function chtSave(p, ring, done) {
+    const pl = chtPayload(ring);
+    if (pl.error) { topMsg(pl.error); return; }
+    const P = chtPlanPart(p), plan = P ? chtActivePlan(p) : null;
+    // No plan in the layer yet: the Plan Directory first, to create one.
+    if (P && !P.features.features.length) { topMsg('Create the sheet first: Sheet Directory → Create Sheet…, then Set as Active Sheet.'); planDirectory(p, () => chtSave(p, ring, done)); return; }
+    const sheet = planSheet(plan);
+    const G = FL.find(x => String(x.parent_id) === String(p.id) && x.plotting_role === 'polygon');
+    const own = ['plot_no', 'area_sqm', 'area_ha'];
+    const extra = (G ? G.fields : []).filter(f => !f.key && !own.includes(f.name) && f.type !== 'image');
+    const TP_FIELDS = ['TPPlanNo', 'approvedPlanNo'];
+    // Lookup tables as drop-downs (user, 2026-11-29: "LGA, district, land use ... metric sheet number ... lookup tables from
+    // the database"), each with one Other (specify). Only on this form: the imported Kano GIS plots keep their own spellings.
+    // Surveyed / Drawn / Checked / Passed By: the surveyors' names (user, 2026-11-29).
+    // Then (user, 2026-11-29): Company (survey companies), the MLS / KANGIS / New KANGIS file numbers (from the indexed
+    // files, searched as you type), TP numbers and Scale; every one with Other (specify).
+    const CHT_LISTS = { districtName: 'district', lgaName: 'lga', landUse: 'land_use_type', streetName: 'street', metricSheetNo: 'metric_sheet',
+      SurveyedBy: 'surveyor', DrawnBy: 'surveyor', CheckedBy: 'surveyor', PassedBy: 'surveyor', Company: 'survey_company',
+      mlsfNo: 'mls_file_no', kangisFileNo: 'kangis_file_no', NewKANGISFileno: 'new_kangis_file_no', TPPlanNo: 'tp', approvedPlanNo: 'tp', Scale: 'fixed:scale' };
+    const CHT_REMOTE = ['mls_file_no', 'kangis_file_no', 'new_kangis_file_no'];
+    const sheetIndex = sh => ((sh && String(sh.label).match(/\(([^)]+)\)/)) || [])[1] || '';
+    // Editor Tracking fields (Created by / on, Last edited by / on): the signed-in user and now, greyed out; KLAES fills them on save.
+    const now = new Date(), z = n => String(n).padStart(2, '0'), nowTxt = `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())} ${z(now.getHours())}:${z(now.getMinutes())}`;
+    const TRACK = { created_user: root.dataset.me || '', created_date: nowTxt, last_edited_user: root.dataset.me || '', last_edited_date: nowTxt };
+    const input = f => {
+      const id = 'cht-f-' + f.name;
+      // Beacon Control Name (user, 2026-11-29): from the Beacon Register / Control Point Register; X and Y follow it.
+      if (f.name === 'beaconControlName') return `<tr><th><label for="${id}">${esc(f.alias || f.name)}</label></th><td><select id="${id}" data-cf="${esc(f.name)}" data-beacon-ctl data-other="1"><option value="">Choose…</option></select>
+            <input type="text" data-other-for="${esc(f.name)}" maxlength="${f.length || 255}" placeholder="Specify ${esc(f.alias || f.name)}" aria-label="Specify ${esc(f.alias || f.name)}" hidden style="margin-top:6px"></td></tr>`;
+      if (f.name in TRACK) return `<tr><th><label for="${id}">${esc(f.alias || f.name)}</label></th><td><input type="text" id="${id}" value="${esc(TRACK[f.name])}" disabled title="Filled in by KLAES: the signed-in user and the time of saving"></td></tr>`;
+      let v = f.default ?? '';
+      if (f.name === 'metricSheetNo' && sheet) v = sheet.label;            // backfilled from the sheet chosen above
+      if (f.name === 'metricSheetIndex' && sheet) v = sheetIndex(sheet);
+      const vals = f.domain && Array.isArray(f.domain.values) && f.domain.values.length ? f.domain.values : null;
+      const lk = CHT_LISTS[f.name] || (TP_FIELDS.includes(f.name) ? 'tp' : null);
+      const ctl = lk && !vals ? `<select id="${id}" data-cf="${esc(f.name)}" data-fl-dom="${lk.startsWith('fixed:') ? lk : 'list:' + lk}" data-remote="${CHT_REMOTE.includes(lk) ? '1' : '0'}" data-other="1"><option value="">Choose…</option>${v !== '' ? `<option value="${esc(String(v))}" selected>${esc(String(v))}</option>` : ''}</select>
+            <input type="text" data-other-for="${esc(f.name)}" maxlength="${f.length || 255}" placeholder="Specify ${esc(f.alias || f.name)}" aria-label="Specify ${esc(f.alias || f.name)}" hidden style="margin-top:6px">`
+        : vals ? `<select id="${id}" data-cf="${esc(f.name)}"><option value=""></option>${vals.map((x, i) => `<option value="${esc(x)}" ${String(x) === String(v) ? 'selected' : ''}>${esc((f.domain.descriptions || [])[i] || x)}</option>`).join('')}</select>`
+        : f.type === 'boolean' ? `<input type="checkbox" id="${id}" data-cf="${esc(f.name)}" ${v === true || v === 1 || v === '1' ? 'checked' : ''}>`
+        : `<input id="${id}" data-cf="${esc(f.name)}" type="${f.type === 'date' ? 'date' : f.type === 'integer' || f.type === 'decimal' ? 'number' : 'text'}" ${f.type === 'integer' ? 'step="1"' : f.type === 'decimal' ? 'step="any"' : `maxlength="${f.length || 255}"`} value="${esc(String(v))}">`;
+      return `<tr><th><label for="${id}">${esc(f.alias || f.name)}</label></th><td>${ctl}</td></tr>`;
+    };
+    const body = `<p class="spc-fl-note" style="margin:0">The plot goes into <b>${esc(p.alias || p.name)}</b> with <b>${pl.points.length} corner point(s)</b> and <b>${pl.lines.length} line(s)</b>, ${fmt(pl.polygon.area_sqm, 2)} m² (${fmt(pl.polygon.area_ha, 4)} ha). The links (SheetID, PlotID, Sequence, From / To Point ID) are filled in by KLAES.</p>
+      <div class="spc-pd-active"><i class="fas fa-book-open"></i> <label for="cht-plan">Sheet</label> <span style="flex:1;min-width:240px"><select id="cht-plan" data-plan-sel aria-label="Sheet">${planOptions(p, plan && plan.properties._fid)}</select></span>
+        <span class="spc-fl-note" data-plan-sheet style="flex-basis:100%">${sheet ? 'UTM sheet: <b>' + esc(sheet.label) + '</b>' : plan ? 'This sheet has no UTM sheet ID: set it in the Sheet Directory › Properties….' : ''}</span></div>
+      <div class="spc-fl-at"><table class="spc-fl-pg"><tbody>
+        <tr><th><label for="cht-plotno">Plot No.</label></th><td><input type="text" id="cht-plotno" data-plotno maxlength="100" placeholder="e.g. 12"></td></tr>
+        ${extra.map(input).join('')}</tbody></table></div>`;
+    const d = flDialog(`<i class="fas fa-map" style="color:${esc(p.color)}"></i> ${/^e-Charting/i.test(p.alias || p.name) ? '' : 'e-Charting · '}${esc(p.alias || p.name)}`, body,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save><i class="fas fa-floppy-disk"></i> Save the plot</button>', true);
+    const sel = d.querySelector('[data-plan-sel]');
+    if (sel) try { jq(sel).select2({ width: '100%', placeholder: 'Choose the sheet', allowClear: true, dropdownParent: jq(d.querySelector('.spc-fl-dlg')) }); } catch (_) { /* plain list */ }
+    flDomSelects(d);
+    // Beacon Control Name: searched in the Beacon Register and the Control Point Register; a beacon chosen fills in its X
+    // and Y (locked); Other (specify) leaves them to be typed.
+    const bc = d.querySelector('[data-beacon-ctl]');
+    if (bc) {
+      const bx = d.querySelector('[data-cf=beaconControlX]'), by = d.querySelector('[data-cf=beaconControlY]');
+      const setXY = b => [[bx, b && b.x], [by, b && b.y]].forEach(([el, v]) => { if (!el) return; el.value = v == null ? '' : v; el.readOnly = !!b; el.title = b ? `From the ${b.kind}` : ''; });
+      try {
+        jq(bc).select2({ width: '100%', placeholder: 'Type the beacon, e.g. K2400', allowClear: true, minimumInputLength: 0, dropdownParent: jq(d.querySelector('.spc-fl-dlg')),
+          templateSelection: o => (o.b ? o.b.name : o.text),   // the beacon's name once chosen (its X / Y are in their own rows)
+          ajax: { url: FL_URL + '/control-beacons', dataType: 'json', delay: 250, data: q => ({ q: q.term || '' }),
+            processResults: r => ({ results: (r.results || []).map(b => ({ id: b.name, text: `${b.name} · X ${b.x} · Y ${b.y} (${b.kind})`, b }))
+              .concat([{ id: FL_OTHER, text: 'Other (specify)' }]) }) } })
+          .on('select2:open', () => setTimeout(() => { const f = document.querySelector('.select2-container--open .select2-search__field'); if (f) f.focus(); }, 0))
+          .on('select2:select', e => setXY(e.params.data.b || null))
+          .on('change', () => {
+            const box = d.querySelector('[data-other-for=beaconControlName]');
+            if (box) { box.hidden = bc.value !== FL_OTHER; box.required = !box.hidden; if (box.hidden) box.value = ''; else box.focus(); }
+            if (!bc.value || bc.value === FL_OTHER) setXY(null);
+          });
+      } catch (_) { /* plain list */ }
+    }
+    // A land (MLS) file chosen (user, 2026-11-29): its KANGIS and New KANGIS file numbers fill in from KLAES, and the Land
+    // Use from the file number's prefix (RES- residential; CON-COM- commercial: the use after CON- / ST- / CMD-; the RC of
+    // RES-RC- is a version, not a use). What is filled is greyed out; another land file, or none, clears what was filled
+    // and opens the field again. A block land file with several KANGIS files leaves KANGIS open and names them.
+    const mls = d.querySelector('[data-cf=mlsfNo]');
+    if (mls) {
+      const mlsBox = d.querySelector('[data-other-for=mlsfNo]');
+      const fill = (cf, v, note) => {
+        const el = d.querySelector(`[data-cf=${cf}]`); if (!el) return;
+        const box = d.querySelector(`[data-other-for=${cf}]`);
+        if (v) { if (![...el.options].some(o => o.value === v)) el.add(new Option(v, v)); el.value = v; el.dataset.filled = '1'; }
+        else if (el.dataset.filled) { el.value = ''; delete el.dataset.filled; }
+        el.disabled = !!v; el.title = v ? 'Filled from the land file' : '';
+        jq(el).trigger('change');
+        if (box && v) { box.hidden = true; box.required = false; box.value = ''; }
+        let n = el.closest('td').querySelector('[data-link-note]');
+        if (note && !n) { n = document.createElement('div'); n.className = 'spc-fl-note'; n.dataset.linkNote = ''; n.style.marginTop = '4px'; el.closest('td').appendChild(n); }
+        if (n) { n.textContent = note || ''; n.hidden = !note; }
+      };
+      const LAND_USE_OF = { RES: 'RESIDENTIAL', COM: 'COMMERCIAL', IND: 'INDUSTRIAL', AG: 'AGRICULTURAL' };
+      const useOf = no => { const p = String(no || '').toUpperCase().split('-').map(s => s.trim()); return LAND_USE_OF[['CON', 'ST', 'CMD'].includes(p[0]) ? p[1] : p[0]] || null; };
+      let seq = 0;
+      const follow = async () => {
+        const no = (mls.value === FL_OTHER ? (mlsBox ? mlsBox.value : '') : mls.value).trim(), my = ++seq;
+        fill('landUse', useOf(no));
+        let j = { kangis: [], new_kangis: [] };
+        if (no) try { j = await flFetch(`${FL_URL}/file-links?file=${encodeURIComponent(no)}`); } catch (_) { /* left to be chosen */ }
+        if (my !== seq) return;   // another land file was chosen meanwhile
+        const many = (j.kangis || []).length > 1, manyNew = (j.new_kangis || []).length > 1;
+        fill('kangisFileNo', many ? null : (j.kangis || [])[0] || null, many ? `This land file has ${j.kangis.length} KANGIS files: ${j.kangis.join(', ')}. Choose the one for this plot.` : '');
+        fill('NewKANGISFileno', manyNew ? null : (j.new_kangis || [])[0] || null, manyNew ? `This land file has ${j.new_kangis.length} New KANGIS files: ${j.new_kangis.join(', ')}. Choose the one for this plot.` : '');
+      };
+      jq(mls).on('change', follow);
+      if (mlsBox) mlsBox.addEventListener('change', follow);
+      if (mls.value) follow();
+    }
+    // Another plan above: its sheet shows, and Metric Sheet No. and Metric Sheet Index follow it.
+    if (sel) jq(sel).on('change', () => {
+      const pf = planById(p, sel.value), sh = planSheet(pf);
+      d.querySelector('[data-plan-sheet]').innerHTML = sh ? 'UTM sheet: <b>' + esc(sh.label) + '</b>' : pf ? 'This sheet has no UTM sheet ID: set it in the Sheet Directory › Properties….' : '';
+      if (!sh) return;
+      const ms = d.querySelector('[data-cf=metricSheetNo]');
+      if (ms) { if (![...ms.options].some(o => o.value === sh.label)) ms.add(new Option(sh.label, sh.label)); ms.value = sh.label; jq(ms).trigger('change'); }
+      const mi = d.querySelector('[data-cf=metricSheetIndex]'); if (mi && mi.tagName === 'INPUT') mi.value = sheetIndex(sh);
+    });
+    d.querySelector('[data-cancel]').onclick = d.close;
+    d.querySelector('[data-save]').onclick = async ev => {
+      const btn = ev.currentTarget; btn.disabled = true; d.err('');
+      pl.polygon.plot_no = d.querySelector('[data-plotno]').value.trim() || null;
+      const chosenPlan = sel ? planById(p, sel.value) : null, sh = planSheet(chosenPlan);
+      if (!chosenPlan) { d.err('Choose the sheet the plot goes on.'); btn.disabled = false; return; }
+      if (!sh) { d.err(`${planName(chosenPlan)} has no UTM sheet ID: set it in the Sheet Directory › Properties….`); btn.disabled = false; return; }
+      // Other (specify): the value typed is the one kept; it may not be left blank.
+      const blankOther = [...d.querySelectorAll('select[data-other]')].find(x => x.value === FL_OTHER && !d.querySelector(`[data-other-for="${x.dataset.cf}"]`).value.trim());
+      if (blankOther) { d.err(`${blankOther.closest('tr').querySelector('th').textContent.trim()}: specify the value (Other).`); d.querySelector(`[data-other-for="${blankOther.dataset.cf}"]`).focus(); btn.disabled = false; return; }
+      pl.polygon.sheet_id = sh.id; chtSetActive(p, chosenPlan);   // the plan's sheet; no PlanID on the plot (recording 148)
+      const valOf = i => i.tagName === 'SELECT' && i.value === FL_OTHER ? d.querySelector(`[data-other-for="${i.dataset.cf}"]`).value : i.value;
+      pl.polygon.attributes = Object.fromEntries([...d.querySelectorAll('[data-cf]')].map(i => [i.dataset.cf, i.type === 'checkbox' ? i.checked : String(valOf(i) || '').trim() === '' ? null : String(valOf(i)).trim()]));
+      try {
+        const j = await flFetch(`${FL_URL}/${p.id}/plot`, { method: 'POST', json: Object.assign({ plotting: pl }, GV_URL && VER.id !== 1 && !VER.hist ? { version: VER.id } : {}) });
+        flApplyParts(j.parts); d.close(); if (done) done();
+        const r = j.result;
+        topMsg(`${p.alias || p.name}: ${r.polygon === 'kept' ? 'the plot was already there' : 'the plot'}, ${r.points} corner point(s) and ${r.lines} line(s) saved${r.points_kept || r.lines_kept ? ` (${r.points_kept + r.lines_kept} already there)` : ''} on ${planName(chosenPlan)} (sheet ${sheetLabel(pl.polygon.sheet_id)}).`);
+      } catch (e) { d.err(e.message); btn.disabled = false; }
+    };
+  }
+
+  /* --- The Plan (Kunle, recordings 142-145 and his Plan Directory screenshots, 2026-11-29): e-Charting starts from a
+   | plan, a row of the layer's flat Plan table. The Plan Directory (toolbar) lists the plans (List: all, or those of one
+   | UTM sheet; Search), Create Plan… opens the Plan properties (General, Record Format, Corrections, Attributes), and Set
+   | as Active Plan makes it the plan the plots drawn go on. Since recording 148 a plot carries no PlanID: it takes the
+   | active plan's sheet as its SheetID (user, 2026-11-29: "SheetID from the plan"). The active plan is kept in this browser. --- */
+  const PLAN_KEY = 'spc-active-plan';
+  const chtPlanPart = p => p ? FL.find(x => String(x.parent_id) === String(p.id) && x.plotting_role === 'plan') : null;
+  const planName = f => f ? (f.properties.Name || 'Sheet ' + f.properties._fid) : '';
+  const sheetLabel = id => (FL_SHEETS.find(x => String(x.id) === String(id)) || {}).label || '';
+  const planSheet = f => (f ? FL_SHEETS.find(x => String(x.id) === String(f.properties.SheetID)) : null) || null;
+  // The plans as a drop-down (Kunle, recording 144: "they will have to select the plan from a drop-down list").
+  const planOptions = (p, cur) => { const P = chtPlanPart(p), fs = P ? P.features.features.slice().sort((a, b) => planName(a).localeCompare(planName(b))) : [];
+    return `<option value="">${fs.length ? '(choose the sheet)' : '(no sheet yet: Sheet Directory → Create Sheet…)'}</option>`
+      + fs.map(f => `<option value="${f.properties._fid}" ${String(f.properties._fid) === String(cur ?? '') ? 'selected' : ''}>${esc(planName(f))}${sheetLabel(f.properties.SheetID) && sheetLabel(f.properties.SheetID) !== planName(f) ? ' · ' + esc(sheetLabel(f.properties.SheetID)) : ''}</option>`).join(''); };
+  const planById = (p, id) => (chtPlanPart(p)?.features.features || []).find(f => String(f.properties._fid) === String(id)) || null;
+  function chtActivePlan(p) {
+    const P = chtPlanPart(p); if (!P) return null;
+    let id = null;
+    try { id = (JSON.parse(localStorage.getItem(PLAN_KEY) || '{}') || {})[p.id]; } catch (_) { /* private window */ }
+    return P.features.features.find(f => String(f.properties._fid) === String(id)) || null;
+  }
+  function chtSetActive(p, f) {
+    try { const m = JSON.parse(localStorage.getItem(PLAN_KEY) || '{}') || {}; if (f) m[p.id] = f.properties._fid; else delete m[p.id]; localStorage.setItem(PLAN_KEY, JSON.stringify(m)); } catch (_) { /* private window */ }
+    renderToc(); if (FL_AREA === 'cadastral' && $('flPlot')) flChartUi();
+  }
+  function planDirectory(p, after) {
+    const P = chtPlanPart(p);
+    if (!P) { topMsg(`${p.alias || p.name} has no Sheet table.`); return; }
+    const act = chtActivePlan(p);
+    const body = `<div class="spc-pd">
+        <div class="spc-pd-bar"><label>List: <select data-pd-list aria-label="List"><option value="">All</option>${FL_SHEETS.map(x => `<option value="${x.id}">${esc(x.label)}</option>`).join('')}</select></label>
+          <button type="button" class="spc-lp-btn" data-pd-new><i class="fas fa-plus"></i> Create Sheet…</button></div>
+        <input type="search" data-pd-q placeholder="Search Results List" aria-label="Search Results List">
+        <div class="spc-pd-grid"><table class="spc-fl-t"><thead><tr><th>Sheet Name</th><th>Description</th><th>Survey Date</th><th>Legal Date</th><th>Surveyor</th></tr></thead><tbody data-pd-rows></tbody></table></div>
+        <div class="spc-pd-bar"><button type="button" class="spc-lp-btn" data-pd-plots disabled><i class="fas fa-object-group"></i> Select its plots</button><span class="spc-fl-note" data-pd-plotsmsg></span></div>
+        <div class="spc-fl-note" data-pd-act>${act ? 'Active sheet: <b>' + esc(planName(act)) + '</b>' : 'No active sheet yet: choose one (or Create Sheet…), then Set as Active Sheet.'}</div></div>`;
+    const d = flDialog('<i class="fas fa-book-open" style="color:#be185d"></i> Sheet Directory', body,
+      '<button type="button" data-cancel>Close</button><button type="button" data-pd-props disabled><i class="fas fa-sliders"></i> Properties…</button><button type="button" class="ok" data-pd-set disabled><i class="fas fa-check"></i> Set as Active Sheet</button>');
+    d.querySelector('.spc-fl-dlg').classList.add('wide');
+    const q = d.querySelector('[data-pd-q]'), list = d.querySelector('[data-pd-list]'), rows = d.querySelector('[data-pd-rows]');
+    let pick = act ? String(act.properties._fid) : null;
+    const fmtD = v => v ? String(v).slice(0, 10) : '';
+    const chosen = () => P.features.features.find(f => String(f.properties._fid) === pick) || null;
+    const sync = () => { const c = chosen(); d.querySelector('[data-pd-set]').disabled = !c; d.querySelector('[data-pd-props]').disabled = !c; d.querySelector('[data-pd-plots]').disabled = !c; };
+    // Select its plots (Kunle, recording 144: "I can even query all ... under this plan"): every plot on the plan's sheet (SheetID),
+    // read from KLAES (the Plots are read by area), selected in the Plots table and zoomed to.
+    d.querySelector('[data-pd-plots]').onclick = async ev => {
+      const c = chosen(), btn = ev.currentTarget, msg = d.querySelector('[data-pd-plotsmsg]'); if (!c) return;
+      btn.disabled = true; msg.textContent = 'Finding its plots…';
+      try {
+        if (!c.properties.SheetID) { msg.textContent = `${planName(c)} has no UTM sheet ID: set it in Properties….`; btn.disabled = false; return; }
+        const j = await flFetch(`${FL_URL}/${p.id}/sheet-plots?sheet=${encodeURIComponent(c.properties.SheetID)}`);
+        const G = FL.find(x => String(x.id) === String(j.layer)), got = j.features.features;
+        if (!got.length) { msg.textContent = `${planName(c)}: no plots on it yet.`; btn.disabled = false; return; }
+        if (G) { const have = new Set(G.features.features.map(f => String(f.properties._fid))); got.forEach(f => { if (!have.has(String(f.properties._fid))) G.features.features.push(f); }); flRefreshLayer(G); }
+        d.close();
+        const e = G && ENTRY[flKey(G)];
+        if (e) { e.on = true; applyVis(e, true); openAttr(e, new Set(got.map(f => String(f.properties._fid)))); }
+        zoomFeats(got);
+        topMsg(`${planName(c)}: ${got.length.toLocaleString()} plot${got.length === 1 ? '' : 's'} selected${j.truncated ? ' (the first ' + got.length.toLocaleString() + ')' : ''}.`);
+      } catch (x) { msg.textContent = x.message; btn.disabled = false; }
+    };
+    const draw = () => {
+      const t = q.value.trim().toLowerCase(), sh = list.value;
+      const fs = P.features.features.filter(f => (!sh || String(f.properties.SheetID ?? '') === sh)
+        && (!t || ['Name', 'Description', 'Surveyor', 'Company'].some(k => String(f.properties[k] ?? '').toLowerCase().includes(t))))
+        .sort((a, b) => planName(a).localeCompare(planName(b)));
+      rows.innerHTML = fs.length ? fs.map(f => `<tr data-pid="${f.properties._fid}" class="${String(f.properties._fid) === pick ? 'on' : ''}" style="cursor:pointer"><td>${esc(planName(f))}</td><td>${esc(f.properties.Description || '')}</td><td>${esc(fmtD(f.properties.SurveyDate))}</td><td>${esc(fmtD(f.properties.LegalDate))}</td><td>${esc(f.properties.Surveyor || '')}</td></tr>`).join('')
+        : `<tr class="none"><td colspan="5">${P.features.features.length ? 'No sheet matches.' : 'No sheets yet: Create Sheet…'}</td></tr>`;
+      rows.querySelectorAll('tr[data-pid]').forEach(tr => {
+        tr.onclick = () => { pick = tr.dataset.pid; rows.querySelectorAll('tr.on').forEach(x => x.classList.remove('on')); tr.classList.add('on'); sync(); };
+        tr.ondblclick = () => { pick = tr.dataset.pid; setActive(); };
+      });
+      sync();
+    };
+    const setActive = () => { const c = chosen(); if (!c) return; chtSetActive(p, c); d.close(); topMsg(`${planName(c)} is the active sheet: the plots you chart go on it${sheetLabel(c.properties.SheetID) ? ' (' + sheetLabel(c.properties.SheetID) + ')' : ''}.`); if (after) after(); };
+    try { jq(list).select2({ width: '280px', dropdownParent: jq(d.querySelector('.spc-fl-dlg')) }).on('change', draw); } catch (_) { list.onchange = draw; }
+    q.oninput = draw;
+    d.querySelector('[data-pd-set]').onclick = setActive;
+    d.querySelector('[data-pd-props]').onclick = () => { const c = chosen(); if (c) planProps(p, c, f => { pick = String(f.properties._fid); draw(); }); };
+    d.querySelector('[data-pd-new]').onclick = () => planProps(p, null, f => { pick = String(f.properties._fid); draw(); });
+    d.querySelector('[data-cancel]').onclick = d.close;
+    draw();
+  }
+  // Plan properties, as ArcGIS's: General, Record Format, Corrections and Attributes (every field of the Plan table, the
+  // ones an admin added too). One set of values: a change on one tab shows on the others.
+  const PLAN_CURVES = ['Radius and Chord Length', 'Radius and Arc Length', 'Radius and Delta', 'Chord Length and Delta'];
+  function planProps(p, f, done) {
+    const P = chtPlanPart(p), fields = P.fields || [];
+    const cur = {};
+    fields.forEach(x => { cur[x.name] = f ? (f.properties[x.name] ?? null) : (x.default ?? null); });
+    // The plan's Name is chosen from the UTM sheets and its Sheet follows, greyed (user, 2026-11-29: "the name should be the
+    // drop down ... the UTM sheet ... grayed out by default ... what they select as a name will now backfeed").
+    if (!f) cur.Name = '';
+    const [crvP, crvD] = String(cur.LineParameters || 'Radius and Chord Length, Chord').split(/\s*,\s*/);
+    const has = n => fields.some(x => x.name === n);
+    const opts = (vals, v) => vals.map(x => `<option value="${esc(x)}" ${String(x) === String(v ?? '') ? 'selected' : ''}>${esc(x)}</option>`).join('');
+    const dom = n => ((fields.find(x => x.name === n) || {}).domain || {}).values || [];
+    const pick = (n, label) => has(n) ? `<label class="spc-pp-row">${esc(label)}<select data-pv="${n}">${opts(dom(n), cur[n])}</select></label>` : '';
+    const PLAN_LISTS = { Surveyor: 'surveyor', Company: 'survey_company' };
+    const ctl = x => {
+      const v = cur[x.name], nm = esc(x.name);
+      if (PLAN_LISTS[x.name] && !(x.domain && (x.domain.values || []).length)) return `<select data-pv="${nm}" data-cf="${nm}" data-fl-dom="list:${PLAN_LISTS[x.name]}" data-remote="0" data-other="1"><option value="">Choose…</option>${v ? `<option value="${esc(String(v))}" selected>${esc(String(v))}</option>` : ''}</select>
+        <input type="text" data-other-for="${nm}" maxlength="${x.length || 255}" placeholder="Specify ${esc(x.alias || x.name)}" aria-label="Specify ${esc(x.alias || x.name)}" hidden style="margin-top:6px">`;
+      if (x.name === 'Name') return nameCtl();
+      if (x.name === 'SheetID') return `<select data-pv="SheetID" data-pv-sheet disabled title="Filled from the Name"><option value="">(from the Name)</option>${FL_SHEETS.map(s => `<option value="${s.id}" ${String(s.id) === String(v ?? '') ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select>`;
+      if (x.type === 'boolean') return `<select data-pv="${nm}" data-bool><option value="1" ${v === true || v === 1 || v === '1' ? 'selected' : ''}>True</option><option value="0" ${v === true || v === 1 || v === '1' ? '' : 'selected'}>False</option></select>`;
+      if (x.domain && (x.domain.values || []).length) return `<select data-pv="${nm}"><option value=""></option>${opts(x.domain.values, v)}</select>`;
+      const type = x.type === 'date' ? 'date' : x.type === 'integer' || x.type === 'decimal' ? 'number' : 'text';
+      return `<input type="${type}" data-pv="${nm}" ${x.type === 'integer' ? 'step="1"' : x.type === 'decimal' ? 'step="any"' : `maxlength="${x.length || 255}"`} value="${esc(v == null ? '' : x.type === 'date' ? String(v).slice(0, 10) : String(v))}">`;
+    };
+    // An older plan named before the sheets list keeps its name as a choice of its own.
+    const nameCtl = () => { const v = String(cur.Name ?? ''), known = FL_SHEETS.some(s => s.label === v);
+      return `<select data-pv="Name" data-pv-name><option value="">Choose the UTM sheet…</option>${v && !known ? `<option value="${esc(v)}" selected>${esc(v)}</option>` : ''}${FL_SHEETS.map(s => `<option value="${esc(s.label)}" ${s.label === v ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select>`; };
+    const sheetF = fields.find(x => x.name === 'SheetID');
+    const body = `<div class="spc-fl-tabs" role="tablist"><button type="button" data-pt="general" aria-selected="true">General</button><button type="button" data-pt="format" aria-selected="false">Record Format</button><button type="button" data-pt="corr" aria-selected="false">Corrections</button><button type="button" data-pt="attr" aria-selected="false">Attributes</button></div>
+      <div data-pp="general" style="display:grid;gap:10px;margin-top:10px">
+        <label class="spc-pp-row">Name:${nameCtl()}</label>
+        <label class="spc-pp-row">Description:<textarea data-pv="Description" rows="6" maxlength="1000">${esc(cur.Description || '')}</textarea></label>
+        ${sheetF ? `<label class="spc-pp-row">Sheet ID (UTM / Intelligent Sheet):${ctl(sheetF)}</label>` : ''}</div>
+      <div data-pp="format" hidden style="margin-top:10px">
+        <fieldset class="spc-pp-box"><legend>Directions and Distances</legend>${pick('DirectionFormat', 'Direction or Angle Type:')}${pick('AngleUnits', 'Direction and Angle Units:')}${pick('DistanceUnits', 'Distance and Length Units:')}${pick('AreaUnits', 'Area Units:')}</fieldset>
+        ${has('LineParameters') ? `<fieldset class="spc-pp-box"><legend>Circular Curves</legend>
+          <label class="spc-pp-row">Circular Curve Parameters:<select data-crv="p">${opts(PLAN_CURVES, crvP)}</select></label>
+          <label class="spc-pp-row">Circular Curve Direction:<select data-crv="d">${opts(['Chord', 'Tangent'], crvD || 'Chord')}</select></label></fieldset>` : ''}</div>
+      <div data-pp="corr" hidden style="margin-top:10px">
+        <fieldset class="spc-pp-box"><legend>Distance Corrections</legend><p class="spc-fl-note" style="margin:0">Distances on the sheet are assumed to be horizontal and at ground height.</p>
+          <p class="spc-fl-note" style="margin:0">The least squares adjustment uses the heights on the Control Points to convert ground distances into grid distances. Stored distances are unchanged.</p></fieldset>
+        ${has('TrueMidBrg') ? `<fieldset class="spc-pp-box"><legend>Bearing Corrections</legend><label style="display:flex;gap:8px;align-items:center;font-weight:500"><input type="checkbox" data-pv="TrueMidBrg" data-chk ${cur.TrueMidBrg === true || cur.TrueMidBrg === 1 || cur.TrueMidBrg === '1' ? 'checked' : ''}> Uses true mid-bearings</label>
+          <p class="spc-fl-note" style="margin:0">Check this option if the bearings on your sheet are given at the midpoint of the line.</p></fieldset>` : ''}</div>
+      <div data-pp="attr" hidden style="margin-top:10px"><div class="spc-fl-at"><table class="spc-fl-pg"><thead><tr><th>Property</th><th>Value</th></tr></thead><tbody>
+        ${fields.map(x => `<tr><th>${esc(x.name)}</th><td>${ctl(x)}</td></tr>`).join('')}</tbody></table></div></div>`;
+    const d = flDialog('<i class="fas fa-book-open" style="color:#be185d"></i> Sheet properties', body,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>OK</button>');
+    // One value per field: whatever is changed shows on every tab.
+    const read = el => el.dataset.chk !== undefined ? el.checked : el.dataset.bool !== undefined ? el.value === '1' : el.value;
+    const put = (n, v, from) => d.querySelectorAll(`[data-pv="${CSS.escape(n)}"]`).forEach(el => {
+      if (el === from) return;
+      if (el.dataset.chk !== undefined) el.checked = !!v; else if (el.dataset.bool !== undefined) el.value = v ? '1' : '0'; else el.value = v ?? '';
+      if (el._s2) jq(el).trigger('change.select2');
+    });
+    const setName = (v, from) => { cur.Name = v; put('Name', v, from);
+      const s = FL_SHEETS.find(x => x.label === v); if (s) { cur.SheetID = s.id; put('SheetID', s.id); } else if (!v) { cur.SheetID = null; put('SheetID', ''); } };
+    d.querySelectorAll('[data-pv]').forEach(el => el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', () => { cur[el.dataset.pv] = read(el); put(el.dataset.pv, cur[el.dataset.pv], el); }));
+    d.querySelectorAll('[data-crv]').forEach(el => { el.onchange = () => { cur.LineParameters = `${d.querySelector('[data-crv=p]').value}, ${d.querySelector('[data-crv=d]').value}`; put('LineParameters', cur.LineParameters); }; });
+    d.querySelectorAll('[data-pv-sheet]').forEach(el => { try { jq(el).select2({ width: '100%', dropdownParent: jq(d.querySelector('.spc-fl-dlg')) }); el._s2 = true; } catch (_) { /* plain list */ } });
+    d.querySelectorAll('[data-pv-name]').forEach(el => {
+      try { jq(el).select2({ width: '100%', placeholder: 'Choose the UTM sheet…', allowClear: true, dropdownParent: jq(d.querySelector('.spc-fl-dlg')) }).on('change', () => setName(el.value, el)); el._s2 = true; }
+      catch (_) { el.onchange = () => setName(el.value, el); }
+    });
+    d.querySelectorAll('[data-pt]').forEach(b => { b.onclick = () => { d.querySelectorAll('[data-pt]').forEach(x => x.setAttribute('aria-selected', String(x === b))); d.querySelectorAll('[data-pp]').forEach(x => { x.hidden = x.dataset.pp !== b.dataset.pt; }); }; });
+    flDomSelects(d);
+    d.querySelector('[data-cancel]').onclick = d.close;
+    d.querySelector('[data-save]').onclick = async ev => {
+      const btn = ev.currentTarget; d.err('');
+      if (!String(cur.Name || '').trim()) { d.err('Name: choose the UTM sheet.'); return; }
+      for (const sel of d.querySelectorAll('select[data-other]')) {
+        const box = d.querySelector(`[data-other-for="${sel.dataset.cf}"]`);
+        if (sel.value === FL_OTHER && !box.value.trim()) { d.err(`${sel.dataset.cf}: specify the value (Other).`); box.focus(); return; }
+        cur[sel.dataset.pv] = sel.value === FL_OTHER ? box.value.trim() : sel.value;
+      }
+      const values = Object.fromEntries(fields.map(x => [x.name, cur[x.name] === '' || cur[x.name] === undefined ? null : cur[x.name]]));
+      btn.disabled = true;
+      try {
+        let row;
+        if (f) {
+          const j = await flFetch(`${FL_URL.replace(/\/feature-layers$/, '')}/layer-features/${f.properties._fid}`, { method: 'POST', json: { values } });
+          row = j.feature; const i = P.features.features.indexOf(f); if (i >= 0) P.features.features[i] = row;
+        } else {
+          const j = await flFetch(`${FL_URL}/${P.id}/features`, { method: 'POST', json: { values } });
+          row = j.feature; P.features.features.push(row);
+        }
+        d.close(); renderToc(); if (FL_AREA === 'cadastral' && $('flPlot')) flChartUi();
+        topMsg(`${planName(row)} ${f ? 'saved' : 'created'}.`);
+        if (done) done(row);
+      } catch (e) { d.err(e.message); btn.disabled = false; }
+    };
+  }
   const flImgVal = (l, f) => (l.fields || []).filter(d => d.type === 'image');
+  // Drop-downs whose values KLAES sends when asked (a long list searched as you type, e.g. TP numbers).
+  const FL_OTHER = '__other__';
+  // Drop-downs that are not KLAES tables: the map scales (as the map's Scale list, plus 1:2,000 of the UTM sheets).
+  const FL_FIXED_LISTS = { scale: ['1:500', '1:1000', '1:2000', '1:2500', '1:5000', '1:10000', '1:24000', '1:50000', '1:100000', '1:250000', '1:500000', '1:1000000'] };
+  function flDomSelects(d) {
+    d.querySelectorAll('select[data-fl-dom]').forEach(sel => { try {
+      const key = sel.dataset.flDom, remote = sel.dataset.remote === '1', other = sel.dataset.other === '1';
+      const fixed = key.startsWith('fixed:') ? (FL_FIXED_LISTS[key.slice(6)] || []) : null;
+      jq(sel).select2({ width: '100%', placeholder: remote ? 'Type part of the number…' : 'Choose…', allowClear: true, minimumInputLength: 0,
+        dropdownParent: jq(d.querySelector('.spc-fl-dlg')),
+        ...(fixed ? { data: fixed.filter(x => ![...sel.options].some(o => o.value === x)).map(x => ({ id: x, text: x })).concat(other ? [{ id: FL_OTHER, text: 'Other (specify)' }] : []) } : {}),
+        ajax: fixed ? undefined : { url: FL_DOM_URL + '/values', dataType: 'json', delay: 250, cache: true,
+          data: q => key.startsWith('domain:') ? { domain: key.slice(7) } : { list: key.slice(5), q: q.term || '', limit: 50 },
+          processResults: (r, q) => { const t = (q.term || '').toLowerCase(), ds = r.descriptions || [];
+            let out = (r.values || []).map((x, k) => ({ id: x, text: ds[k] && ds[k] !== x ? `${ds[k]} (${x})` : x }));
+            if (!r.remote && t) out = out.filter(o => o.text.toLowerCase().includes(t));
+            out = out.slice(0, 200);
+            if (other) out.push({ id: FL_OTHER, text: 'Other (specify)' });
+            return { results: out }; } } })
+        .on('select2:open', () => setTimeout(() => { const f = document.querySelector('.select2-container--open .select2-search__field'); if (f) f.focus(); }, 0));
+      if (other) jq(sel).on('change', () => {
+        const box = d.querySelector(`[data-other-for="${sel.dataset.cf}"]`); if (!box) return;
+        box.hidden = sel.value !== FL_OTHER; box.required = !box.hidden; if (box.hidden) box.value = ''; else box.focus();
+      });
+    } catch (_) {} });
+  }
   function flAttrForm(l, feature, geometry) {
     const fields = l.fields || [];
     // Subtypes (2026-11-23): the subtype field is a drop-down of the subtype descriptions; each other field takes the
@@ -3976,6 +5098,15 @@ window.addEventListener('load', function () {
     let stCode = STY ? (cur[STY.field] ?? STY.default) : null;
     const applyDefaults = () => { const st = subOf(stCode); if (!st) return; Object.entries(st.defaults || {}).forEach(([n, v]) => { if (cur[n] === undefined || cur[n] === null || cur[n] === '') cur[n] = v; }); };
     if (STY && !feature) { cur[STY.field] = stCode; applyDefaults(); }
+    // A Charting layer (Physical Planning): Area / Perimeter of the shape, shown at once (KLAES works them out again on save).
+    if (l.layer_kind === 'building' && geometry && geometry.type === 'Polygon') cur.footprint_sqm = +areaOf(geometry.coordinates[0].slice(0, -1)).toFixed(2);
+    // The building site plan placed on the map (control points) goes with the building, with its four corners.
+    const placed = l.layer_kind === 'building' && !l.local && (l.fields || []).some(f => f.name === 'site_plan') && window.SPC_SCAN_PLACED ? window.SPC_SCAN_PLACED() : null;
+    if (l.layer_kind === 'planning' && geometry && geometry.type === 'Polygon') {
+      const ring = geometry.coordinates[0], open = ring.slice(0, -1);
+      cur.area_sqm = +areaOf(open).toFixed(2);
+      cur.perimeter_m = +ring.slice(1).reduce((t, c, i) => { const a = toXY(gridCode(), ...ring[i]), b = toXY(gridCode(), ...c); return t + Math.hypot(b[0] - a[0], b[1] - a[1]); }, 0).toFixed(2);
+    }
     // Then each field's own Default Value (Kunle, 2026-11-23).
     if (!feature) fields.forEach(f => { if (f.default !== undefined && f.default !== null && f.default !== '' && (cur[f.name] === undefined || cur[f.name] === null || cur[f.name] === '')) cur[f.name] = f.default; });
     const eff = () => fields.map(f => {
@@ -3987,6 +5118,12 @@ window.addEventListener('load', function () {
     // line, OID and the shape's length / area read-only, and the clicked field's type and length in a box underneath.
     const ctl = (d, id) => {
       const v = cur[d.name], nm = esc(d.name);
+      // A Plot Fabric key (2026-11-28): filled by KLAES on save; shown, never typed.
+      if (d.key && d.type === 'image') return `<span class="spc-fl-note" id="${id}" title="Filled by KLAES">${v ? `<a href="${esc(v)}" target="_blank" rel="noopener">Open the picture</a>` : placed ? 'the site plan on the map (below)' : 'none'}</span>`;
+      if (d.key && d.name === 'site_plan_corners') return `<span class="spc-fl-note" id="${id}" title="Filled by KLAES">${v ? 'kept (4 corners)' : '—'}</span>`;
+      if (d.key) return `<span class="spc-fl-note" id="${id}" title="Filled by KLAES (key)"><i class="fas fa-key" style="color:#be185d"></i> ${esc((feature ? flKeyShow(feature.properties, d.name) : v) ?? 'filled on save')}</span>`;
+      // Editor tracking (2026-11-27): KLAES fills these on every save; nobody types them.
+      if (l.editor_tracking && ATTR_TRACK.includes(d.name)) return `<span class="spc-fl-note" id="${id}" title="Filled by KLAES (editor tracking)">${esc(v ?? 'filled on save')}</span>`;
       if (d.type === 'boolean') return `<input type="checkbox" id="${id}" data-v="${nm}" ${v === true || v === 1 || v === '1' ? 'checked' : ''}>`;
       if (d.type === 'image') return `<input type="file" id="${id}" accept="image/jpeg,image/png,image/webp" data-file="${nm}">${v ? `<span class="spc-fl-note"><a href="${esc(v)}" target="_blank" rel="noopener">Current picture</a> · <label style="display:inline-flex;gap:4px;font-weight:500"><input type="checkbox" data-clear="${nm}"> remove it</label></span>` : ''}`;
       // A list whose values did not come with the layer (too long to send, or a layer kept on this computer): the
@@ -4013,15 +5150,17 @@ window.addEventListener('load', function () {
     const oid = feature ? feature.properties._fid : '(new)';
     const info = d => `<b>${esc(d.alias || d.name)}</b>${d.alias && d.alias !== d.name ? ` <span class="spc-fl-note">(${esc(d.name)})</span>` : ''}<br>${esc(FL_TYPES[d.type][0])}${d.length ? ` (Length = ${d.length})` : ''}<br>Null values allowed${d.default !== undefined && d.default !== null && d.default !== '' ? `<br>Default value: ${esc(d.type === 'boolean' ? (d.default ? 'Yes' : 'No') : String(d.default))}` : ''}${STY && d.name === STY.field ? '<br>Subtype field' : d.domain ? `<br>Domain: ${esc(d.domain.name || flDomLabel(d.domain))}` : ''}`;
     const rowsHtml = () => eff().map((d, i) => `<tr data-fi="${i}"><th><label for="spc-at-${i}">${esc(d.alias || d.name)}</label></th><td>${ctl(d, 'spc-at-' + i)}</td></tr>`).join('');
-    const body = `<div class="spc-fl-at-h"><i class="fas fa-layer-group" style="color:${esc(l.color)}"></i> <b>${esc(flName(l))}</b> <span class="spc-fl-note">› ${esc(String(oid))}</span></div>
+    const body = `<div class="spc-fl-at-h"><i class="fas fa-layer-group" style="color:${esc(l.color)}"></i> <b>${esc(flName(l))}</b> ${SHOW_OID ? `<span class="spc-fl-note">› ${esc(String(oid))}</span>` : ''}</div>
       <div class="spc-fl-at"><table class="spc-fl-pg"><tbody>
-        <tr class="ro"><th>OID</th><td>${esc(String(oid))}</td></tr></tbody><tbody data-at-rows>${rowsHtml()}</tbody><tbody>
+        ${SHOW_OID ? `<tr class="ro"><th>OID</th><td>${esc(String(oid))}</td></tr>` : ''}</tbody><tbody data-at-rows>${rowsHtml()}</tbody><tbody>
         ${g && g.type !== 'Point' ? `<tr class="ro"><th>Shape_Length</th><td>${len.toFixed(6)}</td></tr>` : ''}
         ${area !== null ? `<tr class="ro"><th>Shape_Area</th><td>${area.toFixed(6)}</td></tr>` : ''}
       </tbody></table></div>
-      <div class="spc-fl-pg-info" data-at-info>${fields.length ? info(eff()[0]) : 'This layer has no fields: Save keeps the shape only.'}</div>`;
+      <div class="spc-fl-pg-info" data-at-info>${fields.length ? info(eff()[0]) : flIsTable(l) ? 'This table has no fields yet: add them in Table Properties.' : 'This layer has no fields: Save keeps the shape only.'}</div>
+      ${placed ? `<label style="display:flex;gap:8px;align-items:flex-start;margin-top:8px;font-weight:500"><input type="checkbox" data-siteplan ${feature && cur.site_plan ? '' : 'checked'} style="margin-top:3px"> <span>Save the building site plan placed on the map (<b>${esc(placed.name || 'scan')}</b>) with this building${feature && cur.site_plan ? ': it replaces the one kept' : ''}.</span></label>` : ''}
+      ${l.layer_kind === 'building' && geometry ? '<p class="spc-fl-note" style="margin:6px 0 0"><i class="fas fa-circle-info"></i> KLAES fills the Plot ID from the plot of the general plotting (or e-Charting) layer the outline sits in; an outline outside every plot, or across a boundary, is refused.</p>' : ''}`;
     const d = flDialog(`<i class="fas fa-table-list" style="color:${esc(l.color)}"></i> Attributes`, body,
-      `<button type="button" data-cancel>${feature ? 'Cancel' : 'Cancel (discard the shape)'}</button><button type="button" class="ok" data-save><i class="fas fa-check"></i> Save</button>`, true);
+      `<button type="button" data-cancel>${feature || flIsTable(l) ? 'Cancel' : 'Cancel (discard the shape)'}</button><button type="button" class="ok" data-save><i class="fas fa-check"></i> Save</button>`, true);
     d.querySelector('[data-cancel]').onclick = d.close;
     const readInputs = () => d.querySelectorAll('[data-v]').forEach(i => { cur[i.dataset.v] = i.type === 'checkbox' ? i.checked : i.value; });
     // The rows' wiring: the clicked field's description underneath (as in ArcMap), searchable lists, and the subtype.
@@ -4033,18 +5172,7 @@ window.addEventListener('load', function () {
       // A long list (streets, TP numbers ...) can be searched by typing.
       d.querySelectorAll('select[data-fl-search]').forEach(sel => { try { jq(sel).select2({ width: '100%', placeholder: 'Choose…', allowClear: true, dropdownParent: jq(d.querySelector('.spc-fl-dlg')) }); } catch (_) {} });
       // A list not sent with the layer: KLAES is asked (a long one searched on the server, a short one filtered here).
-      d.querySelectorAll('select[data-fl-dom]').forEach(sel => { try {
-        const key = sel.dataset.flDom, remote = sel.dataset.remote === '1';
-        jq(sel).select2({ width: '100%', placeholder: remote ? 'Type part of the number…' : 'Choose…', allowClear: true, minimumInputLength: 0,
-          dropdownParent: jq(d.querySelector('.spc-fl-dlg')),
-          ajax: { url: FL_DOM_URL + '/values', dataType: 'json', delay: 250, cache: true,
-            data: q => key.startsWith('domain:') ? { domain: key.slice(7) } : { list: key.slice(5), q: q.term || '', limit: 50 },
-            processResults: (r, q) => { const t = (q.term || '').toLowerCase(), ds = r.descriptions || [];
-              let out = (r.values || []).map((x, k) => ({ id: x, text: ds[k] && ds[k] !== x ? `${ds[k]} (${x})` : x }));
-              if (!r.remote && t) out = out.filter(o => o.text.toLowerCase().includes(t));
-              return { results: out.slice(0, 200) }; } } })
-          .on('select2:open', () => setTimeout(() => { const f = document.querySelector('.select2-container--open .select2-search__field'); if (f) f.focus(); }, 0));
-      } catch (_) {} });
+      flDomSelects(d);
       // Choosing another subtype: its domains apply, and its default values fill the blank fields.
       const ss = STY && d.querySelector(`[data-v="${CSS.escape(STY.field)}"]`);
       if (ss) jq(ss).off('change.st').on('change.st', () => { readInputs(); stCode = ss.value === '' ? STY.default : ss.value; cur[STY.field] = stCode; applyDefaults();
@@ -4059,6 +5187,12 @@ window.addEventListener('load', function () {
       d.querySelectorAll('[data-v]').forEach(i => { values[i.dataset.v] = i.type === 'checkbox' ? i.checked : i.value; });
       d.querySelectorAll('[data-clear]').forEach(i => { if (i.checked) values[i.dataset.clear + '__clear'] = 1; });
       const files = [...d.querySelectorAll('[data-file]')].filter(i => i.files && i.files[0]);
+      // The site plan: the picture as placed (JPEG) and its four corners (longitude / latitude).
+      let siteBlob = null;
+      if (placed && d.querySelector('[data-siteplan]')?.checked) {
+        siteBlob = await new Promise(res => placed.canvas.toBlob(res, 'image/jpeg', 0.85));
+        if (!siteBlob) { d.err('The site plan could not be read from the map: place it again.'); btn.disabled = false; return; }
+      }
       if (l.local) {
         // A layer on this computer: the shape is kept here, and in the file at the next Save to this computer.
         const arr = l.features.features, fid = feature ? feature.properties._fid : Date.now();   // a number: the map drops text ids
@@ -4072,12 +5206,13 @@ window.addEventListener('load', function () {
       const url = feature ? `${base}/layer-features/${feature.properties._fid}` : `${FL_URL}/${l.id}/features`;
       try {
         let j;
-        if (files.length) {
+        if (files.length || siteBlob) {
           const fd = new FormData();
           fd.append('values', JSON.stringify(values));
           if (geometry) fd.append('geometry', JSON.stringify(geometry));
           if (FL_PLAN) fd.append('plan', FL_PLAN);
           files.forEach(i => fd.append(`files[${i.dataset.file}]`, i.files[0]));
+          if (siteBlob) { fd.append('files[site_plan]', siteBlob, 'site-plan.jpg'); fd.append('site_plan_corners', JSON.stringify(placed.corners)); }
           j = await flFetch(url, { method: 'POST', body: fd });
         } else {
           j = await flFetch(url, { method: 'POST', json: Object.assign({ values }, geometry ? { geometry } : {}, FL_PLAN ? { plan: FL_PLAN } : {}) });
@@ -4085,7 +5220,7 @@ window.addEventListener('load', function () {
         const arr = l.features.features, i = arr.findIndex(x => x.id === j.feature.id);
         if (i >= 0) arr[i] = j.feature; else arr.push(j.feature);
         flRefreshLayer(l); d.close();
-        topMsg(`${flName(l)}: ${feature ? 'details saved' : 'shape saved'}.`);
+        topMsg(`${flName(l)}: ${feature ? 'details saved' : flIsTable(l) ? 'row added' : 'shape saved'}.`);
       } catch (e) { d.err(e.message); btn.disabled = false; }
     };
   }
@@ -4099,29 +5234,50 @@ window.addEventListener('load', function () {
       return it ? `${esc(it.description)} <span class="spc-fl-note">(${esc(v)})</span>` : esc(v); };
     const html = `<div class="spc-fl-pop" data-column-picker="off"><b>${esc(flName(l))}</b><table>${(l.fields || []).map(d => `<tr><td>${esc(d.alias || d.name)}</td><td>${cell(d)}</td></tr>`).join('')}</table>`
       + `<div class="spc-fl-note">${esc(p._by || '')}${p._at ? ' · ' + esc(p._at) : ''}</div>`
-      + `<div class="acts"><button type="button" data-fl-edit>Edit</button>${p._mine || l.local ? `<button type="button" data-fl-del style="color:#b91c1c" ${EDITING.has(flKey(l)) ? '' : 'disabled title="Start editing this layer first (Editor on the toolbar)"'}>Delete</button>` : ''}</div></div>`;
-    const pop = new maplibregl.Popup({ maxWidth: '300px' }).setLngLat(at).setHTML(html).addTo(map);
+      + `<div class="acts"><button type="button" data-fl-edit>Edit</button>${l.layer_kind === 'building' && p.site_plan && p.site_plan_corners ? `<button type="button" data-fl-site>${map.getLayer('siteplan-' + p._fid) ? 'Hide site plan' : 'Show site plan'}</button>` : ''}${p._mine || l.local ? '<button type="button" data-fl-del style="color:#b91c1c">Delete</button>' : ''}</div></div>`;
+    const pop = popFit(new maplibregl.Popup({ maxWidth: '300px' }).setLngLat(at).setHTML(html).addTo(map));
     const el = pop.getElement();
     el.querySelector('[data-fl-edit]').onclick = () => { pop.remove(); flAttrForm(l, full, null); };
+    const site = el.querySelector('[data-fl-site]');
+    if (site) site.onclick = () => { pop.remove(); flSitePlan(p); };
     const del = el.querySelector('[data-fl-del]');
     if (del) del.onclick = () => { pop.remove(); flDeleteFeature(l, p._fid); };
   }
+  // A KADCA building's site plan (2026-11-29): the picture kept with it, put back where it was placed, see-through, under
+  // the outlines; the same button takes it off.
+  function flSitePlan(p) {
+    const id = 'siteplan-' + p._fid;
+    if (map.getLayer(id)) { map.removeLayer(id); map.removeSource(id); topMsg('Site plan taken off the map.'); return; }
+    let c; try { c = JSON.parse(p.site_plan_corners); } catch (_) { c = null; }
+    if (!Array.isArray(c) || c.length !== 4) { topMsg('This site plan has no corners kept.'); return; }
+    map.addSource(id, { type: 'image', url: p.site_plan, coordinates: c });
+    const below = FL.map(x => flKey(x)).find(k => map.getLayer(k + '-fill') || map.getLayer(k));
+    map.addLayer({ id, type: 'raster', source: id, paint: { 'raster-opacity': 0.7, 'raster-fade-duration': 0 } }, below && (map.getLayer(below + '-fill') ? below + '-fill' : below));
+    const b = new maplibregl.LngLatBounds(); c.forEach(x => b.extend(x)); map.fitBounds(b, { padding: 40, duration: 500 });
+    topMsg('Site plan on the map (see-through). Click the building again and Hide site plan to take it off.');
+  }
   function flDeleteFeature(l, fid) {
-    if (!EDITING.has(flKey(l))) { topMsg(`Start editing ${flName(l)} first (Editor on the toolbar, or the layer's menu).`); return; }
+    if (!EDITING.has(flKey(l))) setEditing([flKey(l)], true);   // easier to delete (user, 2026-11-29): editing goes on by itself
     // Its properties first (Kunle, 2026-11-23): what is about to go.
     const f = l.features.features.find(x => x.id === fid || x.properties._fid === fid), pr = f ? f.properties : {};
     const m = f ? flMeasure(f.geometry) : { len: null, area: null };
-    const props = `<table class="spc-fl-t"><tbody><tr><td><b>OID</b></td><td>${esc(fid)}</td></tr>${(l.fields || []).map(dd => `<tr><td><b>${esc(dd.alias || dd.name)}</b></td><td>${esc(pr[dd.name] ?? '')}</td></tr>`).join('')}
+    const props = `<table class="spc-fl-t"><tbody>${SHOW_OID ? `<tr><td><b>OID</b></td><td>${esc(fid)}</td></tr>` : ''}${(l.fields || []).map(dd => `<tr><td><b>${esc(dd.alias || dd.name)}</b></td><td>${esc(flKeyShow(pr, dd.name) ?? '')}</td></tr>`).join('')}
       ${m.len !== null ? `<tr><td><b>Shape_Length</b></td><td>${fmt(m.len, 2)} m</td></tr>` : ''}${m.area !== null ? `<tr><td><b>Shape_Area</b></td><td>${fmt(m.area, 2)} m²</td></tr>` : ''}</tbody></table>`;
-    const d = flDialog('<i class="fas fa-trash-can" style="color:#dc2626"></i> Delete this shape?', `${props}<p style="margin:8px 0 0">The shape and its details leave <b>${esc(flName(l))}</b>.${l.local ? '' : ' It is kept in the records (not erased).'}</p>`,
+    const corner = l.plotting_role === 'points' && !l.local && pr.PlotID != null ? '<p class="spc-fl-note" style="margin:8px 0 0"><i class="fas fa-circle-info"></i> A plot corner: it leaves every plot that has it, the two lines there become one, and the plot loses this corner (not allowed below three corners).</p>'
+      : l.plotting_role === 'polygon' && l.parent_id && !l.local ? (() => {
+        const part = r => FL.find(x => String(x.parent_id) === String(l.parent_id) && x.plotting_role === r);
+        const n = r => ((part(r) || {}).features || { features: [] }).features.filter(x => String(x.properties.PlotID) === String(fid)).length;
+        return `<p class="spc-fl-note" style="margin:8px 0 0"><i class="fas fa-circle-info"></i> A plot: its own corner points (${n('points')}) and lines (${n('lines')}) go with it. A neighbour's corners and sides stay.</p>`; })() : '';
+    const d = flDialog('<i class="fas fa-trash-can" style="color:#dc2626"></i> Delete this shape?', `${props}${corner}<p style="margin:8px 0 0">The shape and its details leave <b>${esc(flName(l))}</b>.${l.local ? '' : ' It is kept in the records (not erased).'}</p>`,
       '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" style="background:#dc2626;border-color:#dc2626" data-go>Delete</button>', true);
     d.querySelector('[data-cancel]').onclick = d.close;
     d.querySelector('[data-go]').onclick = async () => {
-      try { if (!l.local) await flFetch(`${FL_URL.replace(/\/feature-layers$/, '')}/layer-features/${fid}`, { method: 'DELETE' });
+      try { const j = !l.local ? await flFetch(`${FL_URL.replace(/\/feature-layers$/, '')}/layer-features/${fid}`, { method: 'DELETE' }) : null;
         l.features.features = l.features.features.filter(x => x.id !== fid); flRefreshLayer(l);
+        if (j && j.parts) flApplyParts(j.parts);   // a plot corner: its lines and plot changed too (2026-11-29)
         if (l.local) { l.unsaved = true; flLocalKeep(); }
         if (selected && selected.set === 'f' && selected.id === fid) selectShape(null);
-        d.close(); topMsg('Shape deleted.'); }
+        d.close(); topMsg(j && j.with ? `Plot deleted with its ${j.with.points} corner point(s) and ${j.with.lines} line(s).` : 'Shape deleted.'); }
       catch (e) { d.err(e.message); }
     };
   }
@@ -4401,42 +5557,52 @@ window.addEventListener('load', function () {
   }
   function flEditor(l, opts = {}) {
     const types = Object.entries(FL_TYPES).filter(([k]) => !(FL_PORTAL && k === 'image')).map(([k, [t]]) => `<option value="${k}">${t}</option>`).join('');
-    const isPlt = l && l.geometry_type === 'plotting', role = l && l.plotting_role, par = flParent(l);
-    const geo = l ? l.geometry_type : opts.type || 'polygon', hasShapes = l && l.features.features.length;
+    const isPlt = l && pltType(l.geometry_type), role = l && l.plotting_role, par = flParent(l);
+    // Charting layer (Physical Planning) (2026-11-29): a polygon layer whose fields come from Configurable Entries.
+    // Building layer (KADCA) (2026-11-29) likewise.
+    const tplKind = l ? tplOf(l) : TPL_KINDS.includes(opts.type) ? opts.type : null, isPln = !!tplKind;
+    const geo = tplKind || (l ? l.geometry_type : opts.type || 'polygon'), hasShapes = l && l.features.features.length;
+    // plotting | charting | planning | building: which default fields a grid locks (e-Charting, 2026-11-28).
+    const edKind = tplKind ? tplKind : isPlt ? l.geometry_type : par ? par.geometry_type : opts.type === 'charting' ? 'charting' : 'plotting';
     // A new layer from New plotting layer stays a plotting layer: Point / Line / Polygon greyed out (user, 2026-11-25).
-    const lockType = isPlt || role || hasShapes || (!l && opts.type === 'plotting');
+    const lockType = isPlt || role || hasShapes || (!l && pltType(opts.type)) || geo === 'table' || (l && isPln);   // a table stays a table (2026-11-27)
+    // Create Feature opens with no type ticked: the user picks one (Kunle, 2026-11-29).
+    const geoPick = l || opts.type ? geo : '';
     // The Fields, laid out as in ArcGIS's Feature Class Properties (Kunle, 2026-11-23): Field Name | Data Type, each
     // field's Domain in front of it (never a general domain tool), and the clicked field's Field Properties (Alias,
     // Length, Domain) under the grid. A new field is typed into the empty row at the bottom. In a plotting layer's
     // Points / Lines / Polygon the fields the plotting fills in are locked (name and type); their alias, length and
     // domain can change.
     const domBtn = dm => '<i class="fas fa-list-ul"></i> ' + (dm ? esc(flDomLabel(dm)) : '<span style="color:#9ca3af">None</span>');
-    const GEO_NAME = { point: 'Point', line: 'Polyline', polygon: 'Polygon', points: 'Point', lines: 'Polyline' };
+    const GEO_NAME = { point: 'Point', line: 'Polyline', polygon: 'Polygon', points: 'Point', lines: 'Polyline', planning: 'Polygon', building: 'Polygon' };
     // Default Value (Kunle, 2026-11-23: "a column for default value", between Data Type and Domain): filled in on every
     // new shape, e.g. beacon_type = Beacon. Its box suits the data type; a picture field has none.
     const defCtl = (type, v, keep) => {
       const val = v === undefined || v === null ? '' : String(v);
-      if (keep) return `<input type="text" data-fdef disabled value="" placeholder="— (from the plotting)" aria-label="Default value">`;
+      if (keep) return `<input type="text" data-fdef disabled value="${esc(val)}" placeholder="—" aria-label="Default value" title="Set in Configurable Entries › Plotting Layer Fields: it cannot be changed here">`;
       if (type === 'image') return `<input type="text" data-fdef disabled value="" placeholder="—" aria-label="Default value">`;
       if (type === 'boolean') return `<select data-fdef aria-label="Default value"><option value="">None</option><option value="1" ${val === '1' || val === 'true' ? 'selected' : ''}>Yes</option><option value="0" ${val === '0' || val === 'false' ? 'selected' : ''}>No</option></select>`;
       const t = type === 'date' ? 'date' : type === 'integer' || type === 'decimal' ? 'number' : 'text';
       return `<input type="${t}" data-fdef ${type === 'integer' ? 'step="1"' : type === 'decimal' ? 'step="any"' : 'maxlength="400"'} value="${esc(val)}" placeholder="None" aria-label="Default value">`;
     };
-    const fieldRow = (f, keepRole) => { const keep = keepRole && FL_PLT_FIELDS[keepRole].includes(f?.name);
+    const fieldRow = (f, keepRole) => { const keep = keepRole && pltLocked(edKind, keepRole).includes(f?.name);
       const domain = f?.domain ? esc(JSON.stringify(f.domain)) : '';
-      return `<tr data-frow${keep ? ' data-keep' : ''}><td><input type="text" data-fn maxlength="30" placeholder="Type a new field name" value="${esc(f?.name || '')}" aria-label="Field name" ${keep ? 'readonly title="Filled in from the plotting"' : ''}></td>
+      return `<tr data-frow${keep ? ' data-keep class="spc-fl-locked"' : ''}><td><input type="text" data-fn maxlength="30" placeholder="Type a new field name" value="${esc(f?.name || '')}" aria-label="Field name" ${keep ? 'readonly tabindex="-1" title="Set in Configurable Entries › Plotting Layer Fields: it cannot be changed here"' : ''}></td>
       <td><select data-ft ${keep ? 'disabled' : ''} aria-label="Data type">${types}</select></td>
       <td data-fdefcell>${defCtl(f?.type || 'text', f?.default, keep)}</td>
-      <td><button type="button" class="spc-fl-domain" data-domain title="This field's domain (drop-down)">${domBtn(f?.domain)}</button></td>
-      <td class="x"><input type="hidden" data-fa value="${esc(f?.alias || '')}"><input type="hidden" data-fl value="${f?.length ?? ''}"><input type="hidden" data-fdomain value="${domain}">${keep ? '<i class="fas fa-lock" title="Filled in from the plotting" style="color:#9ca3af"></i>' : '<button type="button" data-rm title="Delete this field" aria-label="Delete this field"><i class="fas fa-xmark"></i></button>'}</td></tr>`; };
+      <td><button type="button" class="spc-fl-domain" data-domain title="${keep ? 'Set in Configurable Entries › Plotting Layer Fields: it cannot be changed here' : "This field's domain (drop-down)"}" ${keep ? 'disabled' : ''}>${domBtn(f?.domain)}</button></td>
+      <td class="x"><input type="hidden" data-fa value="${esc(f?.alias || '')}"><input type="hidden" data-fl value="${f?.length ?? ''}"><input type="hidden" data-fdomain value="${domain}">${keep ? '<i class="fas fa-lock" title="Set in Configurable Entries › Plotting Layer Fields: it cannot be changed here" style="color:#9ca3af"></i>' : '<button type="button" data-rm title="Delete this field" aria-label="Delete this field"><i class="fas fa-xmark"></i></button>'}</td></tr>`; };
     const table = (key, title) => `<div class="${title ? 'spc-fl-sec' : ''}" data-ftab="${key}">${title || ''}
         <div class="spc-fl-grid"><table class="spc-fl-t"><thead><tr><th>Field Name</th><th>Data Type</th><th>Default Value</th><th>Domain</th><th></th></tr></thead>
-        <tbody><tr class="sys"><td>OBJECTID</td><td>Object ID</td><td></td><td></td><td class="x"></td></tr><tr class="sys"><td>Shape</td><td data-shape>Geometry (${GEO_NAME[key] || GEO_NAME[geo] || 'Polygon'})</td><td></td><td></td><td class="x"></td></tr></tbody>
+        <tbody>${SHOW_OID ? '<tr class="sys"><td>OBJECTID</td><td>Object ID</td><td></td><td></td><td class="x"></td></tr>' : ''}${geo === 'table' || key === 'plan' ? '' : `<tr class="sys"><td>Shape</td><td data-shape>Geometry (${GEO_NAME[key] || GEO_NAME[geo] || 'Polygon'})</td><td></td><td></td><td class="x"></td></tr>`}</tbody>
         <tbody data-rows></tbody></table></div>
         <div class="spc-fl-props" data-props></div></div>`;
-    const ROLE_HEAD = { points: ['fa-location-dot', 'Points', 'each beacon'], lines: ['fa-bezier-curve', 'Lines', 'each line between beacons'], polygon: ['fa-draw-polygon', 'Polygon', 'the plot'] };
+    // An e-Charting layer's Plan table (2026-11-29): its fields are added and changed here too (a table: no shapes, plots are not linked to it).
+    const ROLE_HEAD = { ...(edKind === 'charting' ? { plan: ['fa-book-open', 'Sheet', 'the sheet table (no shapes)'] } : {}),
+      points: ['fa-location-dot', 'Points', 'each beacon'], lines: ['fa-bezier-curve', 'Lines', 'each line between beacons'], polygon: ['fa-draw-polygon', 'Polygon', 'the plot'] };
+    const PART_ROLES = Object.keys(ROLE_HEAD);
     const pltTables = `<div data-pltdef style="display:grid;gap:10px">
-        <p class="spc-fl-note" style="margin:0;border:1px solid #dbeafe;background:#eff6ff;border-radius:8px;padding:8px 12px;color:#1e3a8a">A plotting layer is three layers in one: <b>Points</b>, <b>Lines</b> and <b>Polygon</b>, each with its own fields below. The <i class="fas fa-lock"></i> fields are filled in from the plotting (the beacon number is each point's name); add your own fields to any of the three. Many parcels can be plotted into one plotting layer.</p>
+        <p class="spc-fl-note" style="margin:0;border:1px solid #dbeafe;background:#eff6ff;border-radius:8px;padding:8px 12px;color:#1e3a8a">${edKind === 'charting' ? 'An e-Charting layer has its <b>Sheet</b> table, then <b>Points</b>, <b>Lines</b> and <b>Polygon</b> (the plots, each on its UTM sheet), each with its own fields below. Add fields to the Plan here to extend it.' : 'A plotting layer is three layers in one: <b>Points</b>, <b>Lines</b> and <b>Polygon</b>, each with its own fields below.'} The <i class="fas fa-lock"></i> fields are the plotting layer's default fields (filled in from the plotting, or set by an administrator in Configurable Entries › Plotting Layer Fields): they cannot be changed here. Add your own fields to any of the three. Many parcels can be plotted into one plotting layer.</p>
         ${Object.entries(ROLE_HEAD).map(([r, [ic, t, what]]) => table(r, `<h4><i class="fas ${ic}" style="color:#1d4ed8"></i> ${t} <small>· ${what}</small></h4>`)).join('')}</div>`;
     const fieldNote = '<div class="spc-fl-note">To add a field, type its name into the empty row (letters, numbers and _, no spaces, e.g. owner_name), choose its Data Type and, if it has one, its <b>Default Value</b> (filled in on every new shape, e.g. Beacon), then set its Alias, Length and Domain under Field Properties. Each field has its own <b>Domain</b> (drop-down): a domain saved on the maps, a KLAES lookup list, or a new one typed or imported from a TXT / CSV file. <b>×</b> deletes a field; values already entered for it stay in the records.</div>';
     // Opened from a layer (Properties…): General and Fields tabs, as in ArcGIS. Create Feature shows both at once.
@@ -4472,16 +5638,19 @@ window.addEventListener('load', function () {
         <div class="spc-fl-note" data-fdnote hidden></div>
         <div class="spc-fl-note" data-storenote style="margin-top:4px">${FL_PORTAL ? 'The layer is kept in KLAES: your company and KLAES staff see it.' : 'The layer is kept in KLAES and everyone sees it.'}</div></div>`;
     const general = `${role ? '' : `<div><div style="font-weight:600;font-size:13px;margin-bottom:6px">Feature type</div><div class="spc-fl-types">
-        ${[['point', 'Point', 'fa-location-dot'], ['line', 'Line (polyline)', 'fa-bezier-curve'], ['polygon', 'Polygon', 'fa-draw-polygon'], ['plotting', 'Plotting layer (points + lines + polygon)', 'fa-layer-group']].map(([v, t, i]) =>
-          `<label class="${lockType && v !== geo ? 'off' : ''}"><input type="radio" name="spc_fl_geo" value="${v}" ${v === geo ? 'checked' : ''} ${lockType && v !== geo ? 'disabled' : ''}><span><i class="fas ${i}"></i> ${t}</span></label>`).join('')}
-        <label class="off" title="Later"><input type="radio" disabled><span><i class="fas fa-object-group"></i> Multi-part feature <small>(later)</small></span></label></div>
+        ${/* The type names only (user, 2026-11-29: "no need for description"), as on the desktop. */ ''}${[['point', 'Point', 'fa-location-dot'], ['line', 'Line', 'fa-bezier-curve'], ['polygon', 'Polygon', 'fa-draw-polygon'], ['plotting', 'Plotting layer', 'fa-layer-group'], ...((FL_CHT_ON && FL_MAKE.charting) || geo === 'charting' ? [['charting', 'e-Charting', 'fa-map']] : []), ...((FL_PLN && FL_MAKE.planning) || geo === 'planning' ? [['planning', PLN_NAME, 'fa-ruler-combined']] : []), ...((FL_BLD && FL_MAKE.building) || geo === 'building' ? [['building', 'Building layer (KADCA)', 'fa-building']] : []), ...(geo === 'table' ? [['table', 'Table', 'fa-table']] : [])]
+          // A new layer whose type is set (New plotting layer, + New … layer): only that type, nothing greyed out.
+          .filter(([v]) => l || !lockType || v === geo).map(([v, t, i]) =>
+          `<label class="${lockType && v !== geo ? 'off' : ''}"><input type="radio" name="spc_fl_geo" value="${v}" ${v === geoPick ? 'checked' : ''} ${lockType && v !== geo ? 'disabled' : ''}><span><i class="fas ${i}"></i> ${t}</span></label>`).join('')}
+        ${!l && lockType ? '' : '<label class="off" title="Later"><input type="radio" disabled><span><i class="fas fa-object-group"></i> Multi-part feature <small>(later)</small></span></label>'}</div>
         ${hasShapes && !isPlt ? '<div class="spc-fl-note" style="margin-top:4px">The layer already has shapes, so its type stays.</div>' : ''}</div>`}
       ${role ? `<p class="spc-fl-note" style="margin:0">Part of the plotting layer <b>${esc(par ? par.alias || par.name : '')}</b>. The locked fields are filled in from the plotting; add your own under Fields.</p>` : ''}
       <div class="spc-fl-g"><label>Layer name <span style="color:#dc2626">*</span><input type="text" data-name maxlength="60" placeholder="e.g. Parcels" value="${esc(l?.name || opts.name || '')}" ${role ? 'readonly' : ''}></label>
         <label>Alias (shown in the Layers panel)<input type="text" data-alias maxlength="120" placeholder="e.g. Surveyed parcels" value="${esc(l?.alias || '')}"></label>
+        ${isPlt && l.can_set_general ? `<label style="display:flex;gap:8px;align-items:center;grid-column:1/-1"><input type="checkbox" data-general ${l.is_general ? 'checked' : ''}> General ${l.geometry_type === 'charting' ? 'e-Charting' : 'plotting'} layer: ${l.geometry_type === 'charting' ? 'the cadastral departments chart into it' : 'everybody in the state plots into it (the default of Plot into, KN-MLPP-SG too)'}; only one at a time</label>` : ''}
         <label>Colour<input type="color" data-color value="${esc(l?.color || '#7c3aed')}" style="height:38px;padding:2px" ${role ? 'disabled title="Set on the plotting layer"' : ''}></label></div>
       ${l ? storeBox : `<div data-storewrap hidden>${storeBox}</div>`}
-      ${l ? `<div class="spc-fl-note">${isPlt ? 'Plotting layer' : GEO_NAME[l.geometry_type] + ' layer'} · made by ${esc(l.created_by_name || '—')}${isPlt ? '' : ` · ${l.features.features.length} shape${l.features.features.length === 1 ? '' : 's'}`}</div>` : ''}`;
+      ${l ? `<div class="spc-fl-note">${isPlt ? 'Plotting layer' : geo === 'table' ? 'Table' : GEO_NAME[l.geometry_type] + ' layer'} · made by ${esc(l.created_by_name || '—')}${isPlt ? '' : ` · ${l.features.features.length} ${geo === 'table' ? 'row' : 'shape'}${l.features.features.length === 1 ? '' : 's'}`}</div>` : ''}`;
     const fieldsPane = `${isPlt ? '' : `<div data-fielddef>${table('single')}</div>`}
       ${role ? '' : `<div data-pltwrap ${isPlt ? '' : 'hidden'}>${pltTables}</div>`}
       ${fieldNote}`;
@@ -4499,18 +5668,25 @@ window.addEventListener('load', function () {
       ? `<div class="spc-fl-tabs" role="tablist"><button type="button" role="tab" data-tab="general">General</button><button type="button" role="tab" data-tab="fields">Fields</button>${hasSub ? '<button type="button" role="tab" data-tab="subtypes">Subtypes</button>' : ''}</div>
          <div data-pane="general" style="display:grid;gap:12px">${general}</div><div data-pane="fields" style="display:grid;gap:12px">${fieldsPane}</div>${hasSub ? `<div data-pane="subtypes" style="display:grid;gap:12px">${subPane}</div>` : ''}`
       : `${general}<div style="font-weight:700;font-size:13px">Fields</div>${fieldsPane}`;
-    const d = flDialog(`<i class="fas fa-${isPlt ? 'layer-group' : 'shapes'}" style="color:#1d4ed8"></i> ${l ? (isPlt ? 'Plotting Layer Properties · ' : 'Layer Properties · ') + esc(isPlt ? l.alias || l.name : flName(l)) : 'Create Feature'}`, body,
-      `<span>${l && l.can_manage && !role ? `<button type="button" class="del" data-dellayer><i class="fas fa-trash-can"></i> ${isPlt ? 'Delete plotting layer' : 'Delete layer'}</button>` : ''}</span><span style="display:flex;gap:8px"><button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save><i class="fas fa-check"></i> ${l ? 'Save changes' : 'Create layer'}</button></span>`);
+    const isTbl = geo === 'table';   // New > Table (2026-11-27)
+    const d = flDialog(`<i class="fas fa-${isPlt ? 'layer-group' : isTbl ? 'table' : 'shapes'}" style="color:#1d4ed8"></i> ${l ? (isPlt ? 'Plotting Layer Properties · ' : isTbl ? 'Table Properties · ' : 'Layer Properties · ') + esc(isPlt ? l.alias || l.name : flName(l)) : isTbl ? 'New Table' : 'Create Feature'}`, body,
+      `<span>${l && l.can_manage && !role ? `<button type="button" class="del" data-dellayer><i class="fas fa-trash-can"></i> ${isPlt ? 'Delete plotting layer' : isTbl ? 'Delete table' : 'Delete layer'}</button>` : ''}</span><span style="display:flex;gap:8px"><button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save><i class="fas fa-check"></i> ${l ? 'Save changes' : isTbl ? 'Create table' : 'Create layer'}</button></span>`);
     const showTab = t => { d.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === t))); d.querySelectorAll('[data-pane]').forEach(p => { p.hidden = p.dataset.pane !== t; }); };
     if (tabbed) { d.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { showTab(b.dataset.tab); if (b.dataset.tab === 'subtypes') stDraw(); else stKeep(); }); showTab(tab0); }
     // Point / Line / Polygon show one field grid; a plotting layer shows its three.
-    const typeSync = () => { const v = (d.querySelector('[name=spc_fl_geo]:checked') || {}).value || geo, plt = v === 'plotting';
+    const typeSync = () => { const v = (d.querySelector('[name=spc_fl_geo]:checked') || {}).value || geo, plt = pltType(v);
+      // Plotting <-> e-Charting on a new layer: their parts start with different fields, so the form opens again for it.
+      if (!l && plt && v !== edKind) { const nm = d.querySelector('[data-name]').value; d.close(); flEditor(null, { type: v, name: nm }); return; }
+      // To or from a Charting layer (Physical Planning): its own fields, so the form opens again too.
+      if (!l && (TPL_KINDS.includes(v) ? v : null) !== tplKind) { const nm = d.querySelector('[data-name]').value; d.close(); flEditor(null, { type: v, name: nm }); return; }
       const one = d.querySelector('[data-fielddef]'); if (one) one.hidden = plt;
-      const sh = d.querySelector('[data-ftab="single"] [data-shape]'); if (sh && !plt) sh.textContent = `Geometry (${GEO_NAME[v]})`;
+      const sh = d.querySelector('[data-ftab="single"] [data-shape]'); if (sh && !plt) sh.textContent = d.querySelector('[name=spc_fl_geo]:checked') || l ? `Geometry (${GEO_NAME[v]})` : 'Geometry (choose the feature type)';
       const n = d.querySelector('[data-pltwrap]'); if (n) n.hidden = !plt;
       storeSync();
       d.querySelector('[data-name]').placeholder = plt ? 'e.g. Kano East layout' : 'e.g. Parcels'; d.querySelector('[data-name]').maxLength = plt ? 52 : 60; };
     const storeEl = d.querySelector('[data-storebox]');
+    // A table (2026-11-27) is kept on the KLAES server (shared, or inside a server geodatabase), not on this computer.
+    if (geo === 'table' && storeEl) storeEl.querySelectorAll('[name=spc_fl_store][value=shp], [name=spc_fl_store][value=gdb]').forEach(r => r.closest('label').remove());
     const storeOf = () => (l && l.local) || (storeEl && (storeEl.querySelector('[name=spc_fl_store]:checked') || {}).value) || 'server';
     function storeSync() {
       const st = storeOf(), g = storeEl && storeEl.querySelector('[data-gdbname]'), nt = storeEl && storeEl.querySelector('[data-storenote]');
@@ -4545,7 +5721,7 @@ window.addEventListener('load', function () {
           : pickedLoc.kind === 'gdb' ? `<i class="fas fa-database"></i> <b style="font-family:Consolas,monospace">…\\${esc(pickedLoc.handle.name)}${fdName() ? '\\' + esc(fdName()) : ''}</b><br><span style="color:#64748b">Existing geodatabase: the layer is added to it${fdName() ? ', inside the feature dataset ' + esc(fdName()) : ''}.</span>`
           : `<i class="fas fa-folder"></i> <b style="font-family:Consolas,monospace">…\\${esc(pickedLoc.handle.name)}\\${st === 'gdb' ? esc(gname) + '.gdb' + (fdName() ? '\\' + esc(fdName()) : '') : esc(d.querySelector('[data-name]').value.trim() || 'Layer') + '.shp'}</b>`;
       }
-      const plt = ((d.querySelector('[name=spc_fl_geo]:checked') || {}).value || geo) === 'plotting';
+      const plt = pltType((d.querySelector('[name=spc_fl_geo]:checked') || {}).value || geo);
       const sgp = srvGdbChosen();
       if (nt) nt.textContent = st === 'server' || st === 'srvgdb' ? (FL_PORTAL ? 'The layer is kept in KLAES: your company and KLAES staff see it.' : 'The layer is kept in KLAES and everyone sees it.')
           + (st === 'srvgdb' ? (sgp.gdb ? ` It goes inside the geodatabase ${sgp.gdb}${sgp.fd ? ', feature dataset ' + sgp.fd : ''}; the Data Catalog lists it there and downloads the whole geodatabase as a .gdb.` : ' Choose the geodatabase, or make a new one.') : '')
@@ -4602,6 +5778,7 @@ window.addEventListener('load', function () {
       const sp = opts.storePreset, r = storeEl.querySelector(`[name=spc_fl_store][value="${sp.st}"]`);
       if (r) r.checked = true;
       if (sp.loc) pickedLoc = sp.loc;
+      if (sp.gdb) storeEl.querySelector('[data-gdb]').value = sp.gdb;   // New File Geodatabase (Data Catalog)
       storeSync();
       if (sp.sg) {
         const gsel = storeEl.querySelector('[data-sg]'), fsel = storeEl.querySelector('[data-sgfd]');
@@ -4651,12 +5828,13 @@ window.addEventListener('load', function () {
         const name = tr ? tr.querySelector('[data-fn]').value.trim() : '';
         if (!name) { p.innerHTML = '<div class="spc-fl-ph">Field Properties</div><div class="spc-fl-note" style="padding:8px">Click any field to see its properties.</div>'; return; }
         tr.classList.add('on');
-        const fa = tr.querySelector('[data-fa]'), fl = tr.querySelector('[data-fl]');
+        const fa = tr.querySelector('[data-fa]'), fl = tr.querySelector('[data-fl]'), lk = tr.hasAttribute('data-keep');
         let dm = null; try { dm = JSON.parse(tr.querySelector('[data-fdomain]').value || 'null'); } catch (_) { dm = null; }
-        p.innerHTML = `<div class="spc-fl-ph">Field Properties · ${esc(name)}</div>
-          <table class="spc-fl-pt"><tr><th>Alias</th><td><input type="text" data-p-alias maxlength="60" value="${esc(fa.value)}" placeholder="e.g. Owner's Name" aria-label="Alias"></td></tr>
-          <tr><th>Length</th><td><input type="number" data-p-len min="1" max="4000" value="${esc(fl.value)}" aria-label="Length" ${fl.disabled ? 'disabled placeholder="— (none for this data type)"' : ''}></td></tr>
-          <tr><th>Domain</th><td><button type="button" class="spc-fl-domain" data-p-dom>${domBtn(dm)}</button></td></tr></table>`;
+        p.innerHTML = `<div class="spc-fl-ph">Field Properties · ${esc(name)}${lk ? ' <i class="fas fa-lock" style="color:#9ca3af"></i>' : ''}</div>
+          <table class="spc-fl-pt"><tr><th>Alias</th><td><input type="text" data-p-alias maxlength="60" value="${esc(fa.value)}" placeholder="e.g. Owner's Name" aria-label="Alias" ${lk ? 'disabled' : ''}></td></tr>
+          <tr><th>Length</th><td><input type="number" data-p-len min="1" max="4000" value="${esc(fl.value)}" aria-label="Length" ${fl.disabled ? 'disabled placeholder="— (none for this data type)"' : lk ? 'disabled' : ''}></td></tr>
+          <tr><th>Domain</th><td><button type="button" class="spc-fl-domain" data-p-dom ${lk ? 'disabled' : ''}>${domBtn(dm)}</button></td></tr></table>
+          ${lk ? '<div class="spc-fl-note" style="padding:6px 8px"><i class="fas fa-lock"></i> A plotting layer default field: its name, type, alias, length and default value are set by an administrator in <b>Configurable Entries › Plotting Layer Fields</b>.</div>' : ''}`;
         p.querySelector('[data-p-alias]').oninput = ev => { fa.value = ev.target.value; };
         p.querySelector('[data-p-len]').oninput = ev => { fl.value = ev.target.value; };
         p.querySelector('[data-p-dom]').onclick = () => openDomain(tr);
@@ -4748,7 +5926,7 @@ window.addEventListener('load', function () {
         type: tr.querySelector('[data-ft]').value, length: tr.querySelector('[data-fl]').value ? +tr.querySelector('[data-fl]').value : null,
         domain, default: tr.querySelector('[data-fdef]') && !tr.querySelector('[data-fdef]').disabled && tr.querySelector('[data-fdef]').value.trim() !== '' ? tr.querySelector('[data-fdef]').value.trim() : null };
     }).filter(f => f.name);
-    wire('single', role || null, l ? l.fields : (opts.fields || []));
+    wire('single', isPln ? 'polygon' : role || null, l ? l.fields : isPln ? pltNew(tplKind, 'polygon') : (opts.fields || []));
     // --- Subtypes tab: ST = {field, default, items: [{code, description, defaults: {}, domains: {}}]}; sel = the one shown.
     const ST = hasSub ? JSON.parse(JSON.stringify(l.subtypes || { field: '', default: null, items: [] })) : null;
     if (ST) ST.items.forEach(it => { it.defaults = { ...(it.defaults || {}) }; it.domains = { ...(it.domains || {}) }; });
@@ -4850,9 +6028,9 @@ window.addEventListener('load', function () {
       return { field: ST.field, default: ST.default, items: ST.items.map(it => ({ code: it.code, description: it.description, defaults: it.defaults,
         domains: Object.fromEntries(Object.entries(it.domains).map(([n, dm]) => [n, stLink(dm)])) })) };
     };
-    if (!role) Object.keys(FL_PLT_DEF).forEach(r => {
+    if (!role && !isPln) PART_ROLES.forEach(r => {   // a Charting layer (Physical Planning) has one grid
       const part = isPlt ? FL.find(x => String(x.parent_id) === String(l.id) && x.plotting_role === r) : null;
-      wire(r, r, part ? part.fields : [...FL_PLT_DEF[r], ...(FL_PLT_EXTRA[r] || [])]);
+      wire(r, r, part ? part.fields : pltNew(edKind, r));
     });
     typeSync();
     d.querySelector('[data-cancel]').onclick = d.close;
@@ -4860,10 +6038,12 @@ window.addEventListener('load', function () {
     d.querySelector('[data-save]').onclick = async ev => {
       const btn = ev.currentTarget; d.err('');
       const gt = role ? l.geometry_type : (d.querySelector('[name=spc_fl_geo]:checked') || {}).value;
-      const fields = gt === 'plotting' ? [] : collect('single');
+      if (!gt) { d.err('Choose the feature type.'); return; }
+      const fields = pltType(gt) ? [] : collect('single');
       const payload = { name: d.querySelector('[data-name]').value.trim(), alias: d.querySelector('[data-alias]').value.trim(), color: d.querySelector('[data-color]').value,
         geometry_type: gt, fields };
-      if (gt === 'plotting') payload.parts_fields = Object.fromEntries(Object.keys(FL_PLT_DEF).map(r => [r, collect(r)]));
+      if (!l && opts.madeBy && gt === 'polygon') payload.made_by = opts.madeBy;   // a Buffer layer (My saved buffers)
+      if (pltType(gt)) payload.parts_fields = Object.fromEntries(PART_ROLES.filter(r => r !== 'plan' || gt === 'charting').map(r => [r, collect(r)]));
       const sub = stPayload(); if (sub !== undefined) payload.subtypes = sub;
       if (sub) {
         // The same checks KLAES makes, so a layer on this computer gets them too.
@@ -4877,7 +6057,7 @@ window.addEventListener('load', function () {
       }
       if (role) payload.color = l.color;
       if (!payload.name) { d.err('Give the layer a name.'); return; }
-      const all = gt === 'plotting' ? Object.values(payload.parts_fields).flat() : fields;
+      const all = pltType(gt) ? Object.values(payload.parts_fields).flat() : fields;
       if (all.some(f => !/^[A-Za-z][A-Za-z0-9_]*$/.test(f.name))) { d.err('Each field needs a name of letters, numbers and _ only, starting with a letter (no spaces).'); return; }
       // A new layer: where it goes is asked now, in the Save to pop-up (each time Create layer is clicked), a plotting
       // layer too (Kunle, 2026-11-23: "when I clicked on save ... it didn't give me any option where to save it to").
@@ -4885,6 +6065,8 @@ window.addEventListener('load', function () {
       storeAsked = false;
       const st = storeOf(), onPc = st === 'shp' || st === 'gdb';
       if (!l && st === 'srvgdb') { const sg = srvGdbChosen(); payload.geodatabase = sg.gdb; payload.feature_dataset = sg.fd || null; }
+      if (onPc && gt === 'charting') { d.err('An e-Charting layer is kept on the KLAES server: choose KLAES server in Save to.'); return; }
+      if (onPc && TPL_KINDS.includes(gt)) { d.err(`A ${gt === 'building' ? 'Building layer (KADCA)' : PLN_NAME} is kept on the KLAES server: choose KLAES server in Save to.`); return; }
       if (onPc && gt === 'plotting') {
         // A plotting layer on this computer: its Points, Lines and Polygon are three layers kept here and written
         // together, as three Shapefiles in one zip or three layers inside one File Geodatabase.
@@ -4903,6 +6085,8 @@ window.addEventListener('load', function () {
         if (!l && st === 'gdb') cur.fd = fdChosen();
         if (!l) FLP.push(cur);
         flPltGroup(cur);
+        // The Plot Fabric keys stay marked (filled on save, never typed) on a layer kept here too.
+        Object.keys(pf).forEach(r => { const ks = FL_PLT_DEF[r].filter(f => f.key).map(f => f.name); pf[r] = pf[r].map(f => ks.includes(f.name) ? { ...f, key: true, domain: null } : f); });
         flLocalParts(cur, pf);
         applyOrder(); renderToc(); flTargetUi(); flPlotUi(); d.close();
         if (!l && $('flPlotSel')) { $('flPlotSel').value = 'p' + cur.id; $('flPlotSel').onchange(); }
@@ -4924,6 +6108,7 @@ window.addEventListener('load', function () {
         if (!l && pickedLoc) await flLocSet(cur, pickedLoc);
         if (!l && st === 'gdb') cur.fd = fdChosen();
         Object.assign(cur, { name: payload.name, alias: payload.alias || null, color: payload.color, geometry_type: gt, fields });
+        if (!l && payload.made_by === 'buffer') cur.is_buffer = true;   // kept with the layer in this browser
         if (payload.subtypes !== undefined) cur.subtypes = payload.subtypes;
         if (!l) FL.push(cur);
         flAddMapLayer(cur); flEntry(cur); applyVis(ENTRY[flKey(cur)]); applyOrder();
@@ -4937,13 +6122,23 @@ window.addEventListener('load', function () {
       }
       btn.disabled = true;
       try {
+        const gk = l && d.querySelector('[data-general]');
+        if (gk) payload.is_general = gk.checked;
         const j = await flFetch(l ? `${FL_URL}/${l.id}` : FL_URL, { method: l ? 'PUT' : 'POST', json: payload });
         const nl = j.layer;
-        if (nl.geometry_type === 'plotting') {
+        // One general layer per kind: the one before becomes ordinary.
+        if (gk) FLP.forEach(x => { if (x.geometry_type === nl.geometry_type) x.is_general = String(x.id) === String(nl.id) ? !!nl.is_general : (nl.is_general ? false : x.is_general); });
+        if (pltType(nl.geometry_type)) {
           // A plotting layer: its group in the Layers panel, its three layers, and it becomes the one plotted into.
+          // An e-Charting layer: the same, and it becomes the layer the Polygon / Line tools chart into.
           const cur = l ? Object.assign(l, nl) : nl;
           if (!l) FLP.push(cur);
           flPltGroup(cur); flApplyParts(j.parts); d.close();
+          if (nl.geometry_type === 'charting') {
+            if (!l) { FL_TARGET.polygon = 'c' + cur.id; FL_TARGET.line = 'c' + cur.id; flTargetUi(); }
+            topMsg(l ? `${cur.alias || cur.name}: saved.` : `${cur.alias || cur.name} created. Draw a plot with the Polygon tool (or its lines with the Line tool): KLAES puts a point on each corner and makes the lines.`);
+            return;
+          }
           if (!l && $('flPlotSel')) { $('flPlotSel').value = 'p' + cur.id; $('flPlotSel').onchange(); }
           topMsg(l ? `${cur.alias || cur.name}: saved.` : `${cur.alias || cur.name} created: Points, Lines and Polygon. Plot the beacons, then Save the plotting to this layer (or Submit).`);
           return;
@@ -4951,9 +6146,12 @@ window.addEventListener('load', function () {
         if (l) { flRemoveMapLayer(l); Object.assign(l, nl); } else FL.push(nl);
         const cur = l || nl; flAddMapLayer(cur); flEntry(cur); applyVis(ENTRY[flKey(cur)]); applyOrder();
         // A new layer becomes the one its tool draws into.
-        if (!l) FL_TARGET[cur.geometry_type] = String(cur.id);
+        if (!l && !flIsTable(cur)) FL_TARGET[cur.geometry_type] = String(cur.id);
         renderToc(); flTargetUi(); flPlotUi(); d.close();
-        topMsg(l ? `${cur.alias || cur.name}: fields saved.` : `${cur.alias || cur.name} created. Pick the ${({ point: 'Point', line: 'Line', polygon: 'Polygon' })[cur.geometry_type]} tool to draw into it.`);
+        topMsg(l ? `${cur.alias || cur.name}: fields saved.` : flIsTable(cur) ? `${cur.alias || cur.name} created under Standalone Tables. Open it, Start Editing (Editor on the toolbar), then Add Row.`
+          : cur.layer_kind === 'planning' ? `${cur.alias || cur.name} created. Draw the plot with the Polygon tool: its sides and area show, and its details open when you finish it.`
+          : cur.layer_kind === 'building' ? `${cur.alias || cur.name} created. Place the building site plan (Add data › Scanned plan, 4 control points), then draw each building outline inside its plot with the Polygon tool.`
+          : `${cur.alias || cur.name} created. Pick the ${({ point: 'Point', line: 'Line', polygon: 'Polygon' })[cur.geometry_type]} tool to draw into it.`);
         if (!l && opts.after) opts.after(cur);
       } catch (e) { d.err(e.message); btn.disabled = false; }
     };
@@ -4964,7 +6162,7 @@ window.addEventListener('load', function () {
   // layer from this TOC"): from its menu in the Layers panel, or from its Properties. A plotting layer goes as a whole
   // group (its Points, Lines and Polygon together), never one of the three alone.
   function flDeleteLayer(l, after) {
-    const isPlt = l.geometry_type === 'plotting';
+    const isPlt = pltType(l.geometry_type);
     if (l.plotting_role) { topMsg('This layer is part of a plotting layer: delete the plotting layer (its group menu) instead.'); return; }
     if (!l.can_manage) { topMsg(`Only the person who made ${l.alias || l.name} (or a Super Admin) can delete it.`); return; }
     const parts = isPlt ? FL.filter(x => String(x.parent_id) === String(l.id)) : [l];
@@ -5013,6 +6211,11 @@ window.addEventListener('load', function () {
   function flPlotSave(p) {
     const pl = flPlotPayload(flPlanPlotNo());
     if (pl.error) { topMsg(pl.error); return; }
+    // An e-Charting layer: the plot goes on the active plan's sheet (no PlanID, recording 148); none yet, the Plan Directory first.
+    const cht = p.geometry_type === 'charting', plan = cht ? chtActivePlan(p) : null, sheet = planSheet(plan);
+    if (cht && chtPlanPart(p) && !plan) { topMsg('Set the sheet first: choose it in the Sheet Directory, then Set as Active Sheet.'); planDirectory(p, () => flPlotSave(p)); return; }
+    if (cht && !sheet) { topMsg(`${planName(plan) || 'The sheet'} has no UTM sheet ID: set it in the Sheet Directory › Properties….`); return; }
+    if (sheet && pl.polygon) pl.polygon.sheet_id = sheet.id;
     const body = `<p class="spc-fl-note" style="margin:0">The plotting goes into <b>${esc(p.alias || p.name)}</b>. A beacon or line already in it (same number, or the same place when it has none) is kept once.</p>
       <table class="spc-fl-t"><tbody>
         <tr><td><b>Points</b></td><td>${pl.points.length} beacon(s): ${esc(pl.points.slice(0, 8).map(o => o.beacon_no).join(', '))}${pl.points.length > 8 ? ' …' : ''}</td></tr>
@@ -5020,7 +6223,7 @@ window.addEventListener('load', function () {
         <tr><td><b>Polygon</b></td><td>${pl.polygon ? `the plot, ${fmt(pl.polygon.area_sqm, 2)} m² (${fmt(pl.polygon.area_ha, 4)} ha)` : 'none: the polygon is not closed (use Create polygon first to add the plot)'}</td></tr>
       </tbody></table>
       ${pl.polygon ? `<label>Plot No.<input type="text" data-plotno maxlength="100" value="${esc(pl.polygon.plot_no || '')}" placeholder="e.g. 12"></label>` : ''}`;
-    const d = flDialog(`<i class="fas fa-layer-group" style="color:${esc(p.color)}"></i> Save the plotting · ${esc(p.alias || p.name)}`, body,
+    const d = flDialog(`<i class="fas fa-layer-group" style="color:${esc(p.color)}"></i> ${cht ? 'Save the charting' : 'Save the plotting'} · ${esc(p.alias || p.name)}${plan ? ' · ' + esc(planName(plan)) : ''}`, body,
       '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save><i class="fas fa-floppy-disk"></i> Save</button>', true);
     d.querySelector('[data-cancel]').onclick = d.close;
     d.querySelector('[data-save]').onclick = async ev => {
@@ -5038,13 +6241,22 @@ window.addEventListener('load', function () {
         const j = await flFetch(`${FL_URL}/${p.id}/plot`, { method: 'POST', json: Object.assign({ plotting: pl }, FL_PLAN ? { plan: FL_PLAN } : {}) });
         flApplyParts(j.parts); d.close();
         const r = j.result;
+        // The new plot's attribute card opens by itself, to fill in its details (user, 2026-11-29).
+        if (r.polygon === 'added' && r.plot_id) {
+          const G = FL.find(x => String(x.parent_id) === String(p.id) && x.plotting_role === 'polygon');
+          const nf = G && G.features.features.find(x => String(x.properties._fid ?? x.id) === String(r.plot_id));
+          if (nf) setTimeout(() => flAttrForm(G, nf, null), 200);
+        }
         topMsg(`${p.alias || p.name}: ${r.points} new beacon(s)${r.points_kept ? ` (${r.points_kept} already there)` : ''}, ${r.lines} new line(s)${r.lines_kept ? ` (${r.lines_kept} already there)` : ''}${r.polygon === 'added' ? ', the plot' : r.polygon === 'kept' ? ', the plot was already there' : ''}.`);
       } catch (e) { d.err(e.message); btn.disabled = false; }
     };
   }
-  // The plotting into a plotting layer kept on this computer: the same rules as KLAES (PlottingLayers::save): a beacon
-  // already there (same number, or the same place when it has none) and a line already there (same two beacons, either
-  // way round) are kept once, the same plot shape once; a plot no. already used for a different shape is refused.
+  // The plotting into a plotting layer kept on this computer: the same rules and Plot Fabric keys as KLAES
+  // (PlottingLayers::save): the plot first (PlotID = its own id), then its points (PointID, PlotID) and lines (LineID,
+  // PlotID, Sequence, FromPointID, ToPointID), kept per plot: a corner or side shared with a neighbouring plot is kept
+  // again for this plot. Within the plot a beacon already there (same number, or the same place when it has none) and a
+  // line already there (same two beacons, either way round) are kept once, the same plot shape once; a plot no. already
+  // used for a different shape is refused.
   function flPlotLocal(p, pl) {
     const part = r => FL.find(x => String(x.parent_id) === String(p.id) && x.plotting_role === r);
     const P = part('points'), L = part('lines'), G = part('polygon');
@@ -5055,42 +6267,85 @@ window.addEventListener('load', function () {
       if (!byPlace && a !== null && b !== null) return [a, b].sort().join('|');
       const cs = g.coordinates; return '@' + [at(cs[0]), at(cs[cs.length - 1])].sort().join('|'); };
     const ringKey = g => { const r = g.coordinates[0].slice(); if (r.length > 1 && at(r[0]) === at(r[r.length - 1])) r.pop(); return r.map(at).sort().join(';'); };
-    // Each field gets the value from the plotting, or its Default Value.
-    const values = (l, inp) => Object.fromEntries((l.fields || []).map(f => [f.name, f.type === 'image' ? null : inp[f.name] ?? (f.default === '' ? null : f.default ?? null)]));
+    const has = (l, n) => (l.fields || []).some(f => f.name === n);
+    // Each field gets the value from the plotting, or its Default Value; a key is set below.
+    const values = (l, inp) => Object.fromEntries((l.fields || []).map(f => [f.name, f.type === 'image' || f.key ? null : inp[f.name] ?? (f.default === '' ? null : f.default ?? null)]));
+    const keyed = (l, vals, keys) => { Object.entries(keys).forEach(([k, v]) => { if (has(l, k)) vals[k] = v; }); return vals; };
     let seq = Date.now();
-    const add = (l, geometry, vals) => { const fid = ++seq; l.features.features.push({ type: 'Feature', id: fid, geometry,
-      properties: { ...vals, _fid: fid, _layer: l.id, _mine: true, _by: 'this computer', _at: new Date().toLocaleString('en-GB') } }); };
+    const add = (l, geometry, vals, own) => { const fid = ++seq; if (own && has(l, own)) vals[own] = fid;   // only layers made before 2026-11-29 have an own-ID field
+      l.features.features.push({ type: 'Feature', id: fid, geometry, properties: { ...vals, _fid: fid, _layer: l.id, _mine: true, _by: 'this computer', _at: new Date().toLocaleString('en-GB') } }); return fid; };
+    const ofPlot = (l, pid) => l.features.features.filter(f => (f.properties.PlotID ?? null) === null ? pid === null : +f.properties.PlotID === pid);
     const res = { points: 0, points_kept: 0, lines: 0, lines_kept: 0, polygon: 'none' };
     // The plot first: a refused plot no. leaves the layers as they were.
-    let poly = null;
+    let pid = null;
     if (pl.polygon) {
       const g = { type: 'Polygon', coordinates: [pl.polygon.ring] }, rk = ringKey(g), no = key(pl.polygon.plot_no);
       const same = G.features.features.find(f => ringKey(f.geometry) === rk);
       if (!same && no !== null && G.features.features.some(f => key(f.properties.plot_no) === no)) throw new Error(`Plot ${pl.polygon.plot_no} is already in ${p.alias || p.name} with a different shape.`);
-      poly = same ? null : g;
-      res.polygon = same ? 'kept' : 'added';
+      if (same) { pid = same.id; res.polygon = 'kept'; }
+      else { pid = add(G, g, values(G, { plot_no: pl.polygon.plot_no, area_sqm: pl.polygon.area_sqm, area_ha: pl.polygon.area_ha }), 'PlotID'); res.polygon = 'added'; }
     }
     const bt = (P.fields || []).find(f => f.name === 'beacon_type'), fillType = bt && !bt.domain && bt.type === 'text';
-    const seenP = new Set(); P.features.features.forEach(f => { const k = key(f.properties.beacon_no); if (k !== null) seenP.add(k); seenP.add('@' + at(f.geometry.coordinates)); });
+    const seenP = new Map(); ofPlot(P, pid).forEach(f => { const k = key(f.properties.beacon_no); if (k !== null && !seenP.has(k)) seenP.set(k, f.id); if (!seenP.has('@' + at(f.geometry.coordinates))) seenP.set('@' + at(f.geometry.coordinates), f.id); });
+    const ids = new Map();
     pl.points.forEach((o, i) => {
       const g = { type: 'Point', coordinates: [o.lon, o.lat] }, k = (!o.auto ? key(o.beacon_no) : null) ?? '@' + at(g.coordinates);
-      if (seenP.has(k)) { res.points_kept++; return; }
-      const inp = { beacon_no: o.beacon_no, x: o.x, y: o.y, z: o.z }; if (fillType && i === 0) inp.beacon_type = 'Reference (X1)';
-      add(P, g, values(P, inp)); res.points++; seenP.add(k); seenP.add('@' + at(g.coordinates));
+      let id = seenP.get(k);
+      if (id !== undefined) res.points_kept++;
+      else {
+        const inp = { beacon_no: o.beacon_no, x: o.x, y: o.y, z: o.z }; if (fillType && i === 0) inp.beacon_type = 'Reference (X1)';
+        id = add(P, g, keyed(P, values(P, inp), { PlotID: pid }), 'PointID'); res.points++; seenP.set(k, id); if (!seenP.has('@' + at(g.coordinates))) seenP.set('@' + at(g.coordinates), id);
+      }
+      ids.set('@' + at(g.coordinates), id); const bk = key(o.beacon_no); if (bk !== null && !ids.has('#' + bk)) ids.set('#' + bk, id);
     });
-    const seenL = new Set(); L.features.features.forEach(f => { seenL.add(lineKey(f.properties, f.geometry, false)); seenL.add(lineKey({}, f.geometry, true)); });
-    pl.lines.forEach(o => {
+    const end = (c, no) => ids.get('@' + at(c)) ?? (key(no) !== null ? ids.get('#' + key(no)) : undefined) ?? null;
+    const seenL = new Set(); ofPlot(L, pid).forEach(f => { seenL.add(lineKey(f.properties, f.geometry, false)); seenL.add(lineKey({}, f.geometry, true)); });
+    pl.lines.forEach((o, i) => {
       const g = { type: 'LineString', coordinates: o.coords }, v = { from_beacon: o.from, to_beacon: o.to, bearing: o.bearing, distance: o.distance,
         from_x: o.from_x, from_y: o.from_y, from_z: o.from_z, to_x: o.to_x, to_y: o.to_y, to_z: o.to_z }, k = lineKey(v, g, o.auto);
       if (seenL.has(k)) { res.lines_kept++; return; }
-      add(L, g, values(L, v)); res.lines++; seenL.add(k); seenL.add(lineKey({}, g, true));
+      add(L, g, keyed(L, values(L, v), { PlotID: pid, Sequence: i + 1, FromPointID: end(o.coords[0], o.from), ToPointID: end(o.coords[o.coords.length - 1], o.to) }), 'LineID');
+      res.lines++; seenL.add(k); seenL.add(lineKey({}, g, true));
     });
-    if (poly) add(G, poly, values(G, { plot_no: pl.polygon.plot_no, area_sqm: pl.polygon.area_sqm, area_ha: pl.polygon.area_ha }));
     [P, L, G].forEach(l => { l.unsaved = true; flRefreshLayer(l); });
     flLocalKeep();
     return res;
   }
+  /* Cadastral charts, it does not plot (Kunle, 2026-11-29): its row under the beacons is Chart into (the e-Charting layers: the general one and the person's own), + New
+   | e-Charting layer (Super Admin: "admin will add and extend") and Save the charting to this layer; the plan is chosen in
+   | the Plan Directory on the toolbar (the Sheet drop-down went, user 2026-11-29: "remove the sheet"). */
+  function flChartUi() {
+    let box = $('flPlot');
+    // Its own place on the Cadastral card (2026-11-29: the X / Y and traverse entry is hidden there).
+    const anchor = $('chartAnchor') || $('svBrg'); if (!anchor) return;
+    if (!box) {
+      box = document.createElement('div'); box.className = 'spc-fl-plot'; box.id = 'spc-flPlot';
+      box.innerHTML = '<span><i class="fas fa-map"></i> Chart into</span> <select id="spc-flPlotSel" aria-label="e-Charting layer to chart into"></select>'
+        + (GIS_ADMIN ? ' <button type="button" class="spc-btn" id="spc-flPlotNew" title="An e-Charting layer: Points, Lines and Plots"><i class="fas fa-plus"></i> New e-Charting layer</button>' : '')
+        + ($('chartAnchor') ? '' : ' <button type="button" class="spc-btn spc-plot" id="spc-flPlotSave"><i class="fas fa-floppy-disk"></i> Save the charting to this layer</button>')
+        + '<div class="spc-fl-note" id="spc-flPlotHint" style="flex-basis:100%;font-weight:500"></div>';
+      anchor.parentNode.insertBefore(box, anchor);
+      const cur = () => FLP.find(x => 'p' + x.id === $('flPlotSel').value) || null;
+      if ($('flPlotNew')) $('flPlotNew').onclick = () => flEditor(null, { type: 'charting' });
+      $('flPlotSel').onchange = () => {
+        const p = cur(), a = p ? chtActivePlan(p) : null, sh = planSheet(a);
+        if ($('flPlotSave')) $('flPlotSave').disabled = !p;
+        const sd = $('flSheetDir');
+        if (sd) { sd.disabled = !p || !chtPlanPart(p); sd.onclick = () => { const q = cur(); if (q) planDirectory(q, () => flChartUi()); }; sd.title = p ? `Sheet Directory: ${a ? 'active sheet ' + planName(a) : 'no active sheet yet'}. Set the sheet before charting.` : 'Sheet Directory: no e-Charting layer yet.'; }
+        $('flPlotHint').innerHTML = p ? `The plot drawn on the map goes into <b>Plots</b> of ${esc(p.alias || p.name)}${a ? ` under sheet <b>${esc(planName(a))}</b>${sh ? `, UTM sheet <b>${esc(sh.label)}</b>` : ''}` : ' (set the sheet first: Sheet Directory on the toolbar)'}, its corners into <b>Points</b> and its sides into <b>Lines</b>.` : 'No e-Charting layer yet.';
+      };
+      if ($('flPlotSave')) $('flPlotSave').onclick = () => { const p = cur(); if (p) flPlotSave(p); };
+    }
+    const was = $('flPlotSel').value;
+    const gen = FLP.filter(p => p.geometry_type === 'charting' && p.is_general), mine = FLP.filter(p => p.geometry_type === 'charting' && !p.is_general);
+    const pick = was && [...gen, ...mine].some(p => 'p' + p.id === was) ? was : gen.length ? 'p' + gen[0].id : mine.length ? 'p' + mine[0].id : '';
+    $('flPlotSel').innerHTML = (gen.length || mine.length ? '' : '<option value="">(no e-Charting layer yet)</option>')
+      + gen.map(p => `<option value="p${p.id}" ${'p' + p.id === pick ? 'selected' : ''}>${esc(p.alias || p.name)} (default)</option>`).join('')
+      + (mine.length ? `<optgroup label="My e-Charting layers">${mine.map(p => `<option value="p${p.id}" ${'p' + p.id === pick ? 'selected' : ''}>${esc(p.alias || p.name)}</option>`).join('')}</optgroup>` : '');
+    $('flPlotSel').onchange();
+  }
   function flPlotUi() {
+    if (FL_URL && FL_AREA === 'cadastral') { flChartUi(); return; }
     if (!FL_URL || MODE === 'check' && root.dataset.review === '1') return;
     let box = $('flPlot');
     const anchor = $('svBrg'); if (!anchor) return;
@@ -5129,14 +6384,19 @@ window.addEventListener('load', function () {
         if (FLP.find(x => 'p' + x.id === v)?.local) return;   // kept on this computer: not sent to KLAES
         const pl = flPlotPayload(flPlanPlotNo());
         if (pl.error) return;
-        [['plotting_layer', v.slice(1)], ['plotting_layer_data', JSON.stringify(pl)]].forEach(([n, val]) => {
+        // A plotting layer registered as versioned goes into the version chosen on the map (2026-11-27).
+        [['plotting_layer', v.slice(1)], ['plotting_layer_data', JSON.stringify(pl)], ...(GV_URL && VER.id !== 1 && !VER.hist ? [['gdb_version', VER.id]] : [])].forEach(([n, val]) => {
           const i = document.createElement('input'); i.type = 'hidden'; i.name = n; i.value = val; i.setAttribute('data-plt-in', ''); fm.appendChild(i); });
       });
     }
-    const cur = $('flPlotSel').value, ls = FL.filter(l => l.geometry_type !== 'point' && !l.parent_id);
-    $('flPlotSel').innerHTML = '<option value="">Plotting layer (default)</option>'
-      + (FLP.length ? `<optgroup label="Plotting layers (points + lines + polygon)">${FLP.map(p => `<option value="p${p.id}" ${'p' + p.id === cur ? 'selected' : ''}>${esc(p.alias || p.name)}</option>`).join('')}</optgroup>` : '')
-      + (ls.length ? `<optgroup label="Single layers">${ls.map(l => `<option value="${l.id}" ${String(l.id) === cur ? 'selected' : ''}>${esc(l.alias || l.name)} · ${l.geometry_type === 'line' ? 'line' : 'polygon'}</option>`).join('')}</optgroup>` : '');
+    // Two choices only (Kunle, 2026-11-29): the general plotting layer everybody in the state plots into (the default),
+    // or a plotting layer the person made. Layers brought in (imported) and single feature layers are not offered.
+    const cur = $('flPlotSel').value;
+    const gen = FLP.filter(p => p.geometry_type === 'plotting' && p.is_general), mine = FLP.filter(p => p.geometry_type === 'plotting' && !p.is_general && (p.local || p.can_manage));
+    const pick = cur && [...gen, ...mine].some(p => 'p' + p.id === cur) ? cur : gen.length ? 'p' + gen[0].id : '';
+    $('flPlotSel').innerHTML = (gen.length ? '' : '<option value="">This plan only (no general plotting layer yet)</option>')
+      + gen.map(p => `<option value="p${p.id}" ${'p' + p.id === pick ? 'selected' : ''}>${esc(p.alias || p.name)} (default)</option>`).join('')
+      + (mine.length ? `<optgroup label="My plotting layers">${mine.map(p => `<option value="p${p.id}" ${'p' + p.id === pick ? 'selected' : ''}>${esc(p.alias || p.name)}</option>`).join('')}</optgroup>` : '');
     $('flPlotSel').onchange();
   }
 
@@ -5148,22 +6408,45 @@ window.addEventListener('load', function () {
    | records) and Description. Add to map, New feature class here, Connect To Folder. The browser shows a folder's own
    | name only, never its whole path. ---------- */
   const CAT_CONN_KEY = 'catalog-connections';
-  const catState = { sel: null, open: new Set(['klaes', 'folders']), gdb: new Map(), conns: null };
+  const catState = { sel: null, open: new Set(['klaes', 'folders']), gdb: new Map(), conns: null, db: new Map(), dbDone: new Map(), dbList: null };
   const catIcon = { sgdb: 'fa-database', sfds: 'fa-folder-open', klaes: 'fa-server', grp: 'fa-folder', fl: 'fa-table-cells', plt: 'fa-layer-group', dom: 'fa-list-ul', gis: 'fa-globe-africa', gisl: 'fa-map', local: 'fa-laptop',
-    folders: 'fa-folder-tree', folder: 'fa-folder', gdb: 'fa-database', fds: 'fa-folder-open', gdbclass: 'fa-table-cells', shp: 'fa-file-lines', file: 'fa-file' };
+    folders: 'fa-folder-tree', folder: 'fa-folder', gdb: 'fa-database', fds: 'fa-folder-open', gdbclass: 'fa-table-cells', shp: 'fa-file-lines', file: 'fa-file',
+    dbconns: 'fa-network-wired', dbadd: 'fa-plus', dbc: 'fa-database', dbfds: 'fa-folder-open', dbclass: 'fa-table-cells', dbtable: 'fa-table', dbdoms: 'fa-list-ul', dbdom: 'fa-list' };
+  /* Database Connections (Kunle, 2026-11-27, "MS SQL Database SDE Connection.pdf"; plan
+   | docs/plans/SURVEY_SDE_VERSIONING_PLAN.md phase 1): ArcCatalog's Add Database Connection. Each user's saved SQL
+   | Server connections (an ArcGIS enterprise geodatabase such as SectionalTitlingDB, or plain spatial tables), read
+   | on the KLAES server and browsed read-only: feature datasets, feature classes, tables, domains, versions. KLAES
+   | staff only (not the surveyor portal). */
+  const GDBC_URL = (!FL_PORTAL && root.dataset.gdbConn) || '';
+  const DB_DATA = ['dbclass', 'dbtable', 'dbdom'];
+  async function dbConnList(force) {
+    if (!GDBC_URL) return [];
+    if (!catState.dbList || force) catState.dbList = await flFetch(GDBC_URL);
+    return catState.dbList.connections || [];
+  }
+  async function dbCatalog(c, force) {
+    // The loaded catalog is also kept as is (dbDone), for menus that need it straight away.
+    if (!catState.db.has(c.id) || force) catState.db.set(c.id, flFetch(`${GDBC_URL}/${c.id}/catalog`).then(j => { catState.dbDone.set(c.id, j); return j; }));
+    try { return await catState.db.get(c.id); } catch (e) { catState.db.delete(c.id); throw e; }
+  }
+  const dbShort = name => String(name || '').split('.').pop();
   const geomOfName = g => /point/i.test(g || '') ? 'Point' : /line/i.test(g || '') ? 'Polyline' : /polygon/i.test(g || '') ? 'Polygon' : (g || '');
   async function catConns() {
     if (catState.conns) return catState.conns;
     catState.conns = ((await flHandle(CAT_CONN_KEY)) || []).filter(Boolean);
+    catState.connNames = (await flHandle(CAT_CONN_KEY + '-names')) || [];
     return catState.conns;
   }
-  async function catPerm(h) { try { let p = await h.queryPermission({ mode: 'read' }); if (p !== 'granted') p = await h.requestPermission({ mode: 'read' }); return p === 'granted'; } catch (_) { return false; } }
+  // Rename (user, 2026-11-26, ArcCatalog's folder menu): the connection's own name in the tree; the folder keeps its name.
+  const catConnNamesSave = () => flHandle(CAT_CONN_KEY + '-names', catState.connNames || []);
+  async function catPerm(h, mode) { mode = mode || 'read'; try { let p = await h.queryPermission({ mode }); if (p !== 'granted') p = await h.requestPermission({ mode }); return p === 'granted'; } catch (_) { return false; } }
   // A node's children (loaded when it is opened).
   async function catKids(n) {
     if (n.kids) return n.kids;
     const K = [];
     if (n.kind === 'root') {
       K.push({ id: 'klaes', kind: 'klaes', name: 'KLAES (SQL Server)', type: 'Database Connection', desc: FL_PORTAL ? 'Your company\'s layers on the KLAES server (KN-MLPP-SG), seen by KLAES staff too.' : 'The KLAES server: feature layers shared with everyone, plotting layers and domains.' });
+      if (GDBC_URL) K.push({ id: 'dbconns', kind: 'dbconns', name: 'Database Connections', type: 'Database Connections', desc: 'SQL Server databases and enterprise geodatabases (SDE) you connected: Add Database Connection. Read only.' });
       if (GIS.length && !FL_PORTAL) K.push({ id: 'gis', kind: 'gis', name: 'Kano GIS (reference)', type: 'Reference data', desc: 'Kano GIS reference layers: never deleted from the map, only taken out of the Layers panel.' });
       else if (GIS.length) K.push({ id: 'gis', kind: 'gis', name: 'Kano GIS (reference)', type: 'Reference data', desc: 'Kano GIS reference layers.' });
       K.push({ id: 'local', kind: 'local', name: 'Layers on this computer', type: 'This browser', desc: 'Layers kept on this computer (Shapefile / File Geodatabase), not in KLAES.' });
@@ -5172,16 +6455,16 @@ window.addEventListener('load', function () {
       // Geodatabases on the KLAES server first (user, 2026-11-24), then the layers not in one.
       K.push(...flSrvGdbs().map(g => ({ id: 'sg-' + g, kind: 'sgdb', name: g + '.gdb', type: 'Geodatabase (KLAES server)', g, path: 'KLAES\\' + g + '.gdb' })));
       const own = FL.filter(l => !l.local && !l.parent_id && !l.geodatabase);
-      K.push(...FLP.filter(p => !p.local && !p.geodatabase).map(p => ({ id: 'plt-' + p.id, kind: 'plt', name: p.alias || p.name, type: 'Plotting layer (feature dataset)', p })));
-      K.push(...own.map(l => ({ id: 'fl-' + l.id, kind: 'fl', name: flName(l), type: `Feature class · ${geomOfName(l.geometry_type)}`, l })));
+      K.push(...FLP.filter(p => !p.local && !p.geodatabase).map(p => ({ id: 'plt-' + p.id, kind: 'plt', name: p.alias || p.name, type: p.geometry_type === 'charting' ? 'e-Charting layer (feature dataset)' : 'Plotting layer (feature dataset)', p })));
+      K.push(...own.map(l => ({ id: 'fl-' + l.id, kind: 'fl', name: flName(l), type: flIsTable(l) ? 'Table' : `Feature class · ${geomOfName(l.geometry_type)}`, l })));
       K.push({ id: 'dom', kind: 'dom', name: 'Domains', type: 'Domains' });
     } else if (n.kind === 'sgdb' || n.kind === 'sfds') {
       const fd = n.kind === 'sfds' ? n.fd : null, at = x => !x.local && x.geodatabase === n.g && (x.feature_dataset || null) === fd;
       if (!fd) K.push(...flSrvDatasets(n.g).map(x => ({ id: 'sg-' + n.g + '/' + x, kind: 'sfds', name: x, type: 'Feature dataset', g: n.g, fd: x, path: n.path + '\\' + x })));
-      K.push(...FLP.filter(at).map(p => ({ id: 'plt-' + p.id, kind: 'plt', name: p.alias || p.name, type: 'Plotting layer (Points, Lines, Polygon)', p, path: n.path + '\\' + p.name })));
-      K.push(...FL.filter(l => at(l) && !l.parent_id).map(l => ({ id: 'fl-' + l.id, kind: 'fl', name: flName(l), type: `Feature class · ${geomOfName(l.geometry_type)}`, l, path: n.path + '\\' + l.name })));
+      K.push(...FLP.filter(at).map(p => ({ id: 'plt-' + p.id, kind: 'plt', name: p.alias || p.name, type: p.geometry_type === 'charting' ? 'e-Charting layer (Points, Lines, Plots)' : 'Plotting layer (Points, Lines, Polygon)', p, path: n.path + '\\' + p.name })));
+      K.push(...FL.filter(l => at(l) && !l.parent_id).map(l => ({ id: 'fl-' + l.id, kind: 'fl', name: flName(l), type: flIsTable(l) ? 'Table' : `Feature class · ${geomOfName(l.geometry_type)}`, l, path: n.path + '\\' + l.name })));
     } else if (n.kind === 'plt') {
-      K.push(...FL.filter(l => String(l.parent_id) === String(n.p.id)).map(l => ({ id: 'fl-' + l.id, kind: 'fl', name: FL_ROLE[l.plotting_role] || l.name, type: `Feature class · ${geomOfName(l.geometry_type)}`, l })));
+      K.push(...FL.filter(l => String(l.parent_id) === String(n.p.id)).map(l => ({ id: 'fl-' + l.id, kind: 'fl', name: FL_ROLE[l.plotting_role] || l.name, type: flIsTable(l) ? 'Table' : `Feature class · ${geomOfName(l.geometry_type)}`, l })));
     } else if (n.kind === 'dom') {
       try { const c = await flDomCatalog(); K.push(...c.domains.map(x => ({ id: 'd-' + x.id, kind: 'domitem', name: x.name, type: 'Coded value domain', d: x })), ...c.lists.map(x => ({ id: 't-' + x.key, kind: 'domitem', name: x.label, type: `KLAES lookup list · ${x.group}`, d: x }))); }
       catch (e) { K.push({ id: 'dom-err', kind: 'file', name: 'The domains could not be read: ' + e.message, type: '' }); }
@@ -5191,9 +6474,9 @@ window.addEventListener('load', function () {
       K.push(...FLP.filter(p => p.local).map(p => ({ id: 'plt-' + p.id, kind: 'plt', name: p.alias || p.name, type: 'Plotting layer (on this computer)', p })));
       K.push(...FL.filter(l => l.local && !l.parent_id).map(l => ({ id: 'fl-' + l.id, kind: 'fl', name: flName(l), type: `${l.local === 'gdb' ? 'File Geodatabase' : 'Shapefile'} feature class · ${geomOfName(l.geometry_type)}`, l })));
     } else if (n.kind === 'folders') {
-      (await catConns()).forEach((h, i) => K.push({ id: 'conn-' + i, kind: 'folder', name: h.name, type: 'Folder connection', h, path: h.name, conn: i }));
+      (await catConns()).forEach((h, i) => K.push({ id: 'conn-' + i, kind: 'folder', name: (catState.connNames || [])[i] || h.name, type: 'Folder connection', h, path: h.name, conn: i }));
     } else if (n.kind === 'folder') {
-      if (!(await catPerm(n.h))) { K.push({ id: n.id + '-np', kind: 'file', name: 'Not allowed to read this folder: click it again to allow.', type: '' }); return K; }
+      if (!(await catPerm(n.h))) { K.push({ id: n.id + '-np', kind: 'file', name: 'Still connected. The browser asks again after the page is reopened: click the folder and choose Allow (or Allow on every visit).', type: '' }); return K; }
       const dirs = [], gdbs = [], shps = new Map(), files = [];
       for await (const [name, e] of n.h.entries()) {
         if (e.kind === 'directory') (/\.gdb$/i.test(name) ? gdbs : dirs).push([name, e]);
@@ -5212,6 +6495,20 @@ window.addEventListener('load', function () {
       (sets[''] || []).forEach(l => K.push({ id: n.id + '/' + l.name, kind: 'gdbclass', name: l.name, type: `File Geodatabase feature class · ${geomOfName(l.geometry)}`, gdb: n, l, path: n.path + '\\' + l.name }));
     } else if (n.kind === 'fds') {
       n.layers.forEach(l => K.push({ id: n.id + '/' + l.name, kind: 'gdbclass', name: l.name, type: `File Geodatabase feature class · ${geomOfName(l.geometry)}`, gdb: n.gdb, l, ds: n.name, path: n.path + '\\' + l.name }));
+    } else if (n.kind === 'dbconns') {
+      K.push({ id: 'dbc-add', kind: 'dbadd', name: 'Add Database Connection', type: 'Add Database Connection…' });
+      (await dbConnList()).forEach(c => K.push({ id: 'dbc-' + c.id, kind: 'dbc', name: c.name, type: `Database connection · SQL Server${c.kind === 'esri_sde' ? ' (enterprise geodatabase)' : ''}`, c, path: c.name }));
+    } else if (n.kind === 'dbc' || n.kind === 'dbfds') {
+      // As ArcCatalog lists a connection: feature datasets, then feature classes and tables outside them; domains last.
+      const cat = await dbCatalog(n.c), items = cat.items || [], here = n.kind === 'dbfds' ? n.item.name : null;
+      const kid = i => ({ id: `dbc-${n.c.id}:${i.path}`, kind: i.type === 'Feature Class' ? 'dbclass' : 'dbtable', name: i.name, c: n.c, item: i, ds: here,
+        type: i.type === 'Feature Class' ? `Feature class · ${i.geometry || '?'}${i.versioned ? ' · versioned' : ''}` : `Table${i.versioned ? ' · versioned' : ''}`, path: n.path + '\\' + i.name });
+      if (!here) items.filter(i => i.type === 'Feature Dataset').forEach(i => K.push({ id: `dbc-${n.c.id}:${i.path}`, kind: 'dbfds', name: i.name, type: 'Feature dataset', c: n.c, item: i, path: n.path + '\\' + i.name }));
+      items.filter(i => ['Feature Class', 'Table'].includes(i.type) && (i.dataset || null) === here).forEach(i => K.push(kid(i)));
+      const doms = items.filter(i => /Domain/.test(i.type));
+      if (!here && doms.length) K.push({ id: `dbc-${n.c.id}:domains`, kind: 'dbdoms', name: 'Domains', type: `Domains (${doms.length})`, c: n.c, doms, path: n.path + '\\Domains' });
+    } else if (n.kind === 'dbdoms') {
+      n.doms.forEach(i => K.push({ id: `dbc-${n.c.id}:${i.path}`, kind: 'dbdom', name: i.name, type: i.type, c: n.c, item: i }));
     }
     n.kids = K;
     return K;
@@ -5239,7 +6536,19 @@ window.addEventListener('load', function () {
     }
     if (n.kind === 'gdbclass') {
       const cat = await catGdb(n.gdb), res = await postJson(GDB_READ, JSON.stringify({ token: cat.token, layers: [n.l.name], bbox: null })), l = res.layers[0];
-      const fc = toLatLon(l.fc, systemOf(l.crs), l.crs_wkt); fc.fileName = n.l.name; fc._truncated = l.truncated ? l.count : 0; return fc;
+      const fc = toLatLon(l.fc, systemOf(l.crs), l.crs_wkt); fc.fileName = n.l.name; fc._truncated = l.truncated ? l.count : 0;
+      fc._source = '…\\' + (n.gdb.path || n.gdb.name) + (n.ds ? '\\' + n.ds : ''); return fc;
+    }
+    // A feature class / table from a Database Connection: read on the KLAES server, in the class's own coordinates
+    // (its ArcGIS spatial reference, e.g. Minna UTM 32N), turned to latitude / longitude here.
+    if (n.kind === 'dbclass' || n.kind === 'dbtable') {
+      const j = await flFetch(`${GDBC_URL}/${n.c.id}/features?path=${encodeURIComponent(n.item.path)}${n._limit ? '&limit=' + n._limit : ''}${n._bbox ? '&bbox=' + n._bbox.map(v => v.toFixed(2)).join(',') : ''}`);
+      const fc = j.fc.features.some(f => f.geometry) ? toLatLon(j.fc, systemOf(j.srtext), j.srtext && /PROJCS|GEOGCS/i.test(j.srtext) ? j.srtext : null) : j.fc;
+      fc.fileName = dbShort(n.item.name); fc._truncated = j.truncated ? j.total : 0; fc._srtext = j.srtext || null;
+      fc._db = { editable: !!j.editable, direct: !!j.direct, oid: j.oid_field || null, fields: j.fields || [], geometry: j.geometry || null };
+      // List By Source shows it as ArcMap does: the version and the server, then the feature dataset.
+      fc._source = `${n.c.version && n.c.version !== 'DEFAULT' ? n.c.version : (n.c.kind === 'esri_sde' ? 'sde.DEFAULT' : 'DEFAULT')} (${n.c.instance}) · ${n.c.database}${n.ds ? ' › ' + dbShort(n.ds) : ''}`;
+      return fc;
     }
     if (n.kind === 'shp') { const files = await Promise.all(Object.values(n.parts).map(e => e.getFile())); return (await readLayerFiles(files.filter(f => /\.(shp|dbf|prj|cpg)$/i.test(f.name))))[0]; }
     if (n.kind === 'file' && n.h) return (await readLayerFiles([await n.h.getFile()]))[0];
@@ -5248,20 +6557,26 @@ window.addEventListener('load', function () {
   /* Preview › Geography (user, 2026-11-24, ArcCatalog screenshots: "the preview should display the map"): the shapes
    | drawn on a plain white page, like ArcCatalog's Preview. A plotting layer, feature dataset or geodatabase draws
    | every feature class in it together; a feature class or shapefile draws its own shapes. */
-  const CAT_PV_ONE = ['fl', 'gisl', 'gdbclass', 'shp', 'file'], CAT_PV_SETS = ['plt', 'sgdb', 'sfds', 'gdb', 'fds'];
+  const CAT_PV_ONE = ['fl', 'gisl', 'gdbclass', 'shp', 'file', 'dbclass', 'dbtable'], CAT_PV_SETS = ['plt', 'sgdb', 'sfds', 'gdb', 'fds', 'dbfds'];
   async function catReadAll(n) {
     const fl = l => ({ name: flName(l), fc: { type: 'FeatureCollection', features: l.features?.features || [] } });
     const under = p => FL.filter(l => String(l.parent_id) === String(p.id));
     if (n.kind === 'plt') return under(n.p).map(fl);
     if (n.kind === 'sgdb' || n.kind === 'sfds') {
       const at = x => !x.local && x.geodatabase === n.g && (n.kind === 'sgdb' || (x.feature_dataset || null) === n.fd);
-      return [...FLP.filter(at).flatMap(under), ...FL.filter(l => at(l) && !l.parent_id && l.geometry_type !== 'plotting')].map(fl);
+      return [...FLP.filter(at).flatMap(under), ...FL.filter(l => at(l) && !l.parent_id && !pltType(l.geometry_type))].map(fl);
     }
     if (n.kind === 'gdb' || n.kind === 'fds') {
       const cat = await catGdb(n.kind === 'gdb' ? n : n.gdb), names = (n.kind === 'fds' ? n.layers : cat.layers).map(l => l.name).slice(0, 50);
       if (!names.length) return [];
       const res = await postJson(GDB_READ, JSON.stringify({ token: cat.token, layers: names, bbox: null }));
       return (res.layers || []).filter(l => l && l.fc).map((l, i) => { const fc = toLatLon(l.fc, systemOf(l.crs), l.crs_wkt); fc._truncated = l.truncated ? l.count : 0; return { name: l.name || names[i], fc }; });
+    }
+    // A feature dataset in a Database Connection: every feature class in it, the first 5,000 shapes of each.
+    if (n.kind === 'dbfds') {
+      const ks = (await catKids(n)).filter(k => k.kind === 'dbclass' && k.item.count !== 0).slice(0, 30);
+      const out = await Promise.all(ks.map(async k => ({ name: dbShort(k.name), fc: await catRead(Object.assign({}, k, { _limit: 5000 })) })));
+      return out.filter(s => s.fc);
     }
     const fc = await catRead(n);
     return fc ? [{ name: n.name, fc }] : [];
@@ -5300,6 +6615,8 @@ window.addEventListener('load', function () {
     return { svg, w: w * S, h: h * S, n, total };
   }
   async function catAddToMap(n) {
+    // A table has no shapes: Add opens it (2026-11-27).
+    if (n.kind === 'fl' && flIsTable(n.l)) { const e = ENTRY[flKey(n.l)]; if (e) openAttr(e); topMsg(`${n.name}: a table (no shapes), opened.`); return; }
     if (n.kind === 'fl' || n.kind === 'plt') {
       const ls = n.kind === 'plt' ? FL.filter(l => String(l.parent_id) === String(n.p.id)) : [n.l];
       ls.forEach(l => { const e = ENTRY[flKey(l)]; if (e) { e.on = true; applyVis(e, true); } });
@@ -5307,11 +6624,236 @@ window.addEventListener('load', function () {
     }
     if (n.kind === 'gisl') { if (REF_OUT.some(x => x.key === n.e.key)) refPutBack(n.e.key); else { n.e.on = true; applyVis(n.e, true); renderToc(); } topMsg(`${n.name}: on the map.`); return; }
     const fc = await catRead(n); if (!fc) { topMsg('This item cannot go on the map.'); return; }
+    if (n._restore) fc._noZoom = true;
     if (!fc.features.length) { topMsg(`${n.name}: no shapes.`); return; }
     fc.fileName = fc.fileName || n.name; addLayer(fc);
-    if (n.kind === 'gdbclass') { const id = LYR[LYR.length - 1].id, gname = n.gdb.name.replace(/\.gdb$/i, '') + (n.ds ? ' › ' + n.ds : ''); let g = GROUPS.find(x => x.user && x.name === gname);
+    if (n.kind === 'dbclass') {
+      const l = LYR[LYR.length - 1];
+      l.db = { n, fwd: dbFwd(fc._srtext), ...(fc._db || {}) };
+      if (fc._truncated) dbLiveLayer(l, n, fc._srtext);
+      dbKeepLayers();
+    }
+    if (n.kind === 'gdbclass' || n.kind === 'dbclass') { const id = LYR[LYR.length - 1].id, gname = n.kind === 'dbclass' ? `${n.c.name.replace(/\.sde$/i, '')} (${n.c.version || 'DEFAULT'})${n.ds ? ' › ' + dbShort(n.ds) : ''}` : n.gdb.name.replace(/\.gdb$/i, '') + (n.ds ? ' › ' + n.ds : ''); let g = GROUPS.find(x => x.user && x.name === gname);
       if (!g) { g = { id: 'grp' + (++groupSeq), name: gname, on: true, open: true, keys: [], user: true }; GROUPS.unshift(g); } const f = groupOf(id); if (f) f.keys.splice(f.keys.indexOf(id), 1); g.keys.push(id); renderToc(); applyOrder(); }
     topMsg(`${n.name}: added to the map${fc._truncated ? ` (the first ${fc.features.length.toLocaleString()} of ${fc._truncated.toLocaleString()})` : ''}.`);
+  }
+  // A database class too big to load whole (Building_Outlines: 648,147 buildings) is drawn as the map shows it:
+  // each time the map stops moving, the shapes inside the view are read again (in the class's own coordinates,
+  // through its spatial index), at most DB_LIVE_MAX of them.
+  const DB_LIVE_MAX = 8000;
+  let dbLiveBound = false, dbLiveTimer = null;
+  // Latitude / longitude to a class's own coordinates (its ArcGIS spatial reference).
+  function dbFwd(srtext) {
+    const sys = systemOf(srtext);
+    if (sys && sys !== 'll') return (lon, lat) => toXY(sys, lon, lat);
+    if (srtext && /PROJCS/i.test(srtext)) { try { const p = proj4('EPSG:4326', srtext); return (lon, lat) => p.forward([lon, lat]); } catch (e) { return null; } }
+    return (lon, lat) => [lon, lat];
+  }
+  function dbLiveLayer(l, n, srtext) {
+    const fwd = dbFwd(srtext);
+    if (!fwd) return;
+    l.live = { n: { ...n, _limit: DB_LIVE_MAX }, fwd, seq: 0 };
+    if (!dbLiveBound) { dbLiveBound = true; map.on('moveend', () => { clearTimeout(dbLiveTimer); dbLiveTimer = setTimeout(dbLiveRefresh, 350); }); }
+    dbLiveRefresh();
+  }
+  async function dbLiveRefresh() {
+    const b = map.getBounds(), corners = [[b.getWest(), b.getSouth()], [b.getEast(), b.getSouth()], [b.getEast(), b.getNorth()], [b.getWest(), b.getNorth()]];
+    for (const l of LYR.filter(x => x.live && x.on !== false)) {
+      const xy = corners.map(c => l.live.fwd(c[0], c[1])), xs = xy.map(c => c[0]), ys = xy.map(c => c[1]);
+      const seq = ++l.live.seq;
+      try {
+        const fc = await catRead({ ...l.live.n, _bbox: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] });
+        if (seq !== l.live.seq || !map.getSource(l.id)) continue;
+        fc.features = fc.features.filter(f => f && f.geometry).map(f => ({ ...f, properties: { ...(f.properties || {}), _label: lyrLabel(f.properties) } }));
+        // More than one read in view: draw none rather than a patch of the first ones, which reads as missing data.
+        l.fc = { ...l.fc, features: fc._truncated ? [] : fc.features };
+        map.getSource(l.id).setData(l.fc);
+        if (fc._truncated) topMsg(`${l.name}: ${fc._truncated.toLocaleString()} shapes in this view; zoom in to see them (up to ${DB_LIVE_MAX.toLocaleString()} at a time).`);
+      } catch (e) { topMsg(`${l.name}: ${e.message}`); }
+    }
+  }
+  /* ---------- Editing an ArcGIS class in a version (user, 2026-11-27: "let read and write") ----------
+   | A class added from a Database Connection can be edited when ArcGIS made it an editing view (registered as
+   | versioned; never the KANGISFabric parcel fabric) and the connection reads a version other than DEFAULT. Edits go
+   | to the server in the class's own coordinates, all or nothing, and the layer is read again afterwards. */
+  const dbVersionOf = l => String((l.db && l.db.n.c.version) || 'DEFAULT');
+  const dbOnDefault = l => /^(sde\.)?DEFAULT$/i.test(dbVersionOf(l));
+  const dbEditWhy = l => !l.db.editable ? 'view only: not registered as versioned, or a parcel fabric class' : !l.db.direct && dbOnDefault(l) ? 'choose a version first (Geodatabase Connection Properties)' : '';
+  // Where an edit lands: a KLAES-made class is edited directly; an ArcGIS class in the chosen version.
+  const dbWhere = l => l.db.direct ? 'directly (not versioned)' : 'in version ' + dbVersionOf(l);
+  function dbFeatAt(pt) {
+    const box = [[pt.x - 4, pt.y - 4], [pt.x + 4, pt.y + 4]];
+    const ls = LYR.filter(l => l.db && l.on !== false);
+    const ids = ls.flatMap(l => ['-point', '-line', '-fill'].map(x => l.id + x)).filter(id => map.getLayer(id));
+    const h = ids.length ? map.queryRenderedFeatures(box, { layers: ids })[0] : null; if (!h) return null;
+    const l = ls.find(x => h.layer.id.startsWith(x.id + '-')); if (!l) return null;
+    const oid = l.db.oid ? h.properties[l.db.oid] : h.id;
+    const f = l.fc.features.find(x => String(l.db.oid ? x.properties[l.db.oid] : x.id) === String(oid));
+    return f ? { l, f, oid } : null;
+  }
+  // Lat / lon GeoJSON to the class's coordinates.
+  function dbGeomOut(l, g) {
+    const conv = c => l.db.fwd(c[0], c[1]).map(v => +v.toFixed(4));
+    const walk = c => typeof c[0] === 'number' ? conv(c) : c.map(walk);
+    return { type: g.type, coordinates: walk(g.coordinates) };
+  }
+  async function dbSaveEdits(l, ops) {
+    const j = await flFetch(`${GDBC_URL}/${l.db.n.c.id}/edits`, { method: 'POST', json: { path: l.db.n.item.path, ops } });
+    if (l.live) await dbLiveRefresh();
+    else { const fc = await catRead(l.db.n); l.fc = { ...l.fc, features: fc.features.filter(f => f && f.geometry).map(f => ({ ...f, properties: { ...(f.properties || {}), _label: lyrLabel(f.properties) } })) }; map.getSource(l.id).setData(l.fc); }
+    return j;
+  }
+  function dbIdentify(l, f) {
+    const rows = Object.entries(f.properties).filter(([k]) => !k.startsWith('_'));
+    const p = flDialog(`<i class="fas fa-circle-info" style="color:#1d4ed8"></i> Identify · ${esc(l.name)}`,
+      `<p class="spc-fl-note" style="margin:0">${esc(l.db.n.c.name)} · version ${esc(dbVersionOf(l))}</p><div class="cw-pvtable" style="max-height:360px"><table class="spc-fl-t"><tbody>${rows.map(([k, v]) => `<tr><td style="width:160px"><b>${esc(k)}</b></td><td>${esc(v ?? '')}</td></tr>`).join('')}</tbody></table></div>`,
+      '<button type="button" class="ok" data-cancel>Close</button>', true);
+    p.querySelector('[data-cancel]').onclick = p.close;
+  }
+  // The attribute form: one box per field the class has (not its row id, shape or ArcGIS's own columns).
+  function dbAttrForm(l, f, title, done) {
+    const skip = new Set([String(l.db.oid || '').toUpperCase(), 'SHAPE', 'SDE_STATE_ID', 'GDB_GEOMATTR_DATA', 'GLOBALID']);
+    const fields = l.db.fields.filter(x => !skip.has(String(x.name).toUpperCase()));
+    const num = t => /int|numeric|decimal|float|real|money/.test(t);
+    const p = flDialog(`<i class="fas fa-pen-to-square" style="color:#1d4ed8"></i> ${esc(title)}`,
+      `<p class="spc-fl-note" style="margin:0">${esc(l.name)} · ${l.db.direct ? 'edited directly (not versioned)' : `version <b>${esc(dbVersionOf(l))}</b>`} of ${esc(l.db.n.c.name)}</p>
+       <div style="max-height:380px;overflow:auto;display:grid;grid-template-columns:1fr 1fr;gap:6px 10px">${fields.map(x => `<label style="margin:0">${esc(x.name)}<input type="${num(x.type) ? 'number' : 'text'}" step="any" data-f="${esc(x.name)}" value="${esc(f ? (f.properties[x.name] ?? '') : '')}"></label>`).join('')}</div>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>Save</button>', true);
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = async ev => {
+      const props = {};
+      p.querySelectorAll('[data-f]').forEach(i => { const was = f ? (f.properties[i.dataset.f] ?? '') : ''; if (!f || String(i.value) !== String(was)) props[i.dataset.f] = i.value.trim(); });
+      ev.currentTarget.disabled = true;
+      try { await done(props); p.close(); } catch (e) { p.err(e.message); ev.currentTarget.disabled = false; }
+    };
+  }
+  function dbFeatMenu(l, f, oid, ev) {
+    const why = dbEditWhy(l);
+    showMenu([
+      { head: `${l.name} · ${l.db.oid || 'ID'} ${oid}` },
+      { label: 'Identify…', icon: 'fa-circle-info', run: () => dbIdentify(l, f) },
+      { label: 'Zoom To', icon: 'fa-magnifying-glass-plus', run: () => attrGoTo(f.geometry) },
+      '-',
+      { label: 'Edit Attributes…', icon: 'fa-pen-to-square', disabled: !!why, hint: why || dbWhere(l),
+        run: () => dbAttrForm(l, f, 'Edit Attributes', async props => { if (!Object.keys(props).length) return; await dbSaveEdits(l, [{ op: 'update', id: +oid, properties: props }]); topMsg(`${l.name} ${oid}: saved ${dbWhere(l)}.`); }) },
+      { label: 'Edit Shape (move corners)', icon: 'fa-bezier-curve', disabled: !!why || !/Polygon|LineString/.test(f.geometry.type), hint: why || 'drag a corner; drag a midpoint to add one', run: () => dbVertexEdit(l, f, oid) },
+      { label: 'New Feature (draw)…', icon: 'fa-pen-nib', disabled: !!why || !/Polygon|Polyline/.test(l.db.geometry || ''), hint: why || 'draw it on the map', run: () => dbStartSketch(l) },
+      { label: 'Replace Shape With Selected Graphic', icon: 'fa-draw-polygon', disabled: !!why || !selected || selected.set !== 'g', hint: why || (!selected || selected.set !== 'g' ? 'draw and select a graphic first' : ''),
+        run: async () => { const gf = gfxFeatures().find(x => x.properties.fid === selected.id); if (!gf) return;
+          try { await dbSaveEdits(l, [{ op: 'update', id: +oid, geometry: dbGeomOut(l, gf.geometry) }]); topMsg(`${l.name} ${oid}: new shape saved ${dbWhere(l)}.`); } catch (e) { topMsg(e.message); } } },
+      { label: 'Delete', icon: 'fa-trash-can', danger: true, disabled: !!why, hint: why,
+        run: () => { const q = flDialog('<i class="fas fa-trash" style="color:#b91c1c"></i> Delete feature', `<p style="margin:0">Delete ${esc(l.name)} ${esc(l.db.oid || 'ID')} ${esc(oid)} ${l.db.direct ? '<b>for good</b> (this class is not versioned)' : `in version <b>${esc(dbVersionOf(l))}</b>? DEFAULT keeps it until the version is posted`}.</p>`,
+          '<button type="button" data-cancel>Cancel</button><button type="button" class="ok danger" data-save>Delete</button>', true);
+          q.querySelector('[data-cancel]').onclick = q.close;
+          q.querySelector('[data-save]').onclick = async () => { try { await dbSaveEdits(l, [{ op: 'delete', id: +oid }]); q.close(); topMsg(`${l.name} ${oid}: deleted ${dbWhere(l)}.`); } catch (e) { q.err(e.message); } }; } },
+    ], null, ev);
+  }
+  // New Feature (draw): the polygon / line tool starts; double-click finishes; the attributes are asked; saved into
+  // the class (in the version, or directly for a KLAES-made class). Esc or another tool cancels.
+  function dbStartSketch(l) {
+    const t = l.db.geometry === 'Polyline' ? 'g-line' : 'g-poly';
+    setTool(null); setTool(t); dbSketch = { l, tool: t };
+    topMsg(`Draw the new ${l.db.geometry === 'Polyline' ? 'line' : 'polygon'} for ${l.name}: click each corner, double-click to finish (Esc cancels).`);
+  }
+  function dbSketchDone(sk, coords) {
+    const l = sk.l, geom = l.db.geometry === 'Polyline' ? { type: 'LineString', coordinates: coords } : { type: 'Polygon', coordinates: [[...coords, coords[0]]] };
+    dbAttrForm(l, null, 'New Feature', async props => { const j = await dbSaveEdits(l, [{ op: 'insert', properties: props, geometry: dbGeomOut(l, geom) }]);
+      topMsg(`${l.name}: new feature ${j.done[0].id} saved ${dbWhere(l)}.`); });
+  }
+  // Edit Shape: the feature's corners as handles; drag one to move it, drag a midpoint to add a corner, right-click a
+  // corner to remove it. Save sends the new shape (in the version / directly); Cancel leaves it as it was.
+  function dbVertexEdit(l, f, oid) {
+    if (dbVx) dbVxEnd();
+    const poly = /Polygon/.test(f.geometry.type);
+    let ring = f.geometry.type === 'Polygon' ? f.geometry.coordinates[0] : f.geometry.type === 'MultiPolygon' ? f.geometry.coordinates[0][0] : f.geometry.type === 'LineString' ? f.geometry.coordinates : f.geometry.coordinates[0];
+    ring = ring.map(c => [c[0], c[1]]);
+    if (poly && ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();
+    if (f.geometry.type.startsWith('Multi')) topMsg('This feature has several parts: only its first part is edited.');
+    const bar = document.createElement('div');
+    bar.className = 'spc-dbvx-bar';
+    bar.style.cssText = 'position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:30;background:#fff;border:1px solid #cbd5e1;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.18);padding:5px 8px;display:flex;gap:8px;align-items:center;font-size:12px;white-space:nowrap;max-width:calc(100% - 20px)';
+    bar.title = 'Drag a corner to move it, drag a midpoint to add a corner, right-click a corner to remove it';
+    bar.innerHTML = `<i class="fas fa-bezier-curve" style="color:#1d4ed8"></i> <span style="overflow:hidden;text-overflow:ellipsis">Editing <b>${esc(l.name)} ${esc(oid)}</b>: drag corners</span>
+      <button type="button" data-vx-cancel style="padding:3px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff">Cancel</button>
+      <button type="button" data-vx-save style="padding:3px 10px;border:0;border-radius:6px;background:#1d4ed8;color:#fff">Save shape</button>`;
+    map.getContainer().appendChild(bar);
+    dbVx = { l, f, oid, poly, ring, bar, drag: -1 };
+    map.addSource('dbvx', { type: 'geojson', data: dbVxData() });
+    map.addLayer({ id: 'dbvx-line', type: 'line', source: 'dbvx', filter: ['==', ['get', 'k'], 'shape'], paint: { 'line-color': '#f59e0b', 'line-width': 2.5, 'line-dasharray': [2, 1] } });
+    map.addLayer({ id: 'dbvx-mid', type: 'circle', source: 'dbvx', filter: ['==', ['get', 'k'], 'mid'], paint: { 'circle-radius': 4, 'circle-color': '#fff', 'circle-stroke-color': '#f59e0b', 'circle-stroke-width': 1.5 } });
+    map.addLayer({ id: 'dbvx-pt', type: 'circle', source: 'dbvx', filter: ['==', ['get', 'k'], 'vx'], paint: { 'circle-radius': 6, 'circle-color': '#f59e0b', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+    map.on('mousedown', 'dbvx-pt', dbVxDown); map.on('mousedown', 'dbvx-mid', dbVxMidDown);
+    map.on('mousemove', dbVxMove); map.on('mouseup', dbVxUp); map.on('contextmenu', 'dbvx-pt', dbVxRemove);
+    bar.querySelector('[data-vx-cancel]').onclick = () => { dbVxEnd(); topMsg('Shape not changed.'); };
+    bar.querySelector('[data-vx-save]').onclick = async ev => {
+      const r = dbVx.ring, geom = dbVx.poly ? { type: 'Polygon', coordinates: [[...r, r[0]]] } : { type: 'LineString', coordinates: r };
+      ev.currentTarget.disabled = true;
+      try { await dbSaveEdits(l, [{ op: 'update', id: +oid, geometry: dbGeomOut(l, geom) }]); dbVxEnd(); topMsg(`${l.name} ${oid}: new shape saved ${dbWhere(l)}.`); }
+      catch (e) { ev.currentTarget.disabled = false; topMsg(e.message); }
+    };
+  }
+  function dbVxData() {
+    const r = dbVx.ring, line = dbVx.poly ? [...r, r[0]] : r, mids = [];
+    for (let i = 0; i < line.length - 1; i++) mids.push({ type: 'Feature', properties: { k: 'mid', i }, geometry: { type: 'Point', coordinates: [(line[i][0] + line[i + 1][0]) / 2, (line[i][1] + line[i + 1][1]) / 2] } });
+    return { type: 'FeatureCollection', features: [
+      { type: 'Feature', properties: { k: 'shape' }, geometry: { type: 'LineString', coordinates: line } }, ...mids,
+      ...r.map((c, i) => ({ type: 'Feature', properties: { k: 'vx', i }, geometry: { type: 'Point', coordinates: c } }))] };
+  }
+  const dbVxDraw = () => { const src = map.getSource('dbvx'); if (src) src.setData(dbVxData()); };
+  function dbVxDown(e) { if (!dbVx || e.originalEvent.button !== 0) return; e.preventDefault(); dbVx.drag = e.features[0].properties.i; map.dragPan.disable(); map.getCanvas().style.cursor = 'grabbing'; }
+  function dbVxMidDown(e) { if (!dbVx || e.originalEvent.button !== 0) return; e.preventDefault(); const i = e.features[0].properties.i; dbVx.ring.splice(i + 1, 0, [e.lngLat.lng, e.lngLat.lat]); dbVx.drag = i + 1; map.dragPan.disable(); dbVxDraw(); }
+  function dbVxMove(e) { if (!dbVx || dbVx.drag < 0) return; const s = typeof snapAt === 'function' ? snapAt(e.point) : null; dbVx.ring[dbVx.drag] = s && s.c ? [s.c[0], s.c[1]] : [e.lngLat.lng, e.lngLat.lat]; dbVxDraw(); }
+  function dbVxUp() { if (!dbVx || dbVx.drag < 0) return; dbVx.drag = -1; map.dragPan.enable(); map.getCanvas().style.cursor = ''; }
+  function dbVxRemove(e) {
+    if (!dbVx) return; e.preventDefault(); if (e.originalEvent) { e.originalEvent.preventDefault(); e.originalEvent.stopPropagation(); }
+    if (dbVx.ring.length <= (dbVx.poly ? 3 : 2)) { topMsg(`A ${dbVx.poly ? 'polygon needs at least three' : 'line needs at least two'} corners.`); return; }
+    dbVx.ring.splice(e.features[0].properties.i, 1); dbVxDraw();
+  }
+  function dbVxEnd() {
+    if (!dbVx) return;
+    map.off('mousedown', 'dbvx-pt', dbVxDown); map.off('mousedown', 'dbvx-mid', dbVxMidDown);
+    map.off('mousemove', dbVxMove); map.off('mouseup', dbVxUp); map.off('contextmenu', 'dbvx-pt', dbVxRemove);
+    ['dbvx-pt', 'dbvx-mid', 'dbvx-line'].forEach(id => { if (map.getLayer(id)) map.removeLayer(id); });
+    if (map.getSource('dbvx')) map.removeSource('dbvx');
+    dbVx.bar.remove(); map.dragPan.enable(); dbVx = null;
+  }
+  // A drawn graphic saved as a new feature of an ArcGIS class (its attributes asked for first).
+  function dbSaveGraphic(g) {
+    const gf = gfxFeatures().find(x => x.properties.fid === g.id);
+    if (!gf || !gf.geometry) { topMsg('This graphic has no shape to save.'); return; }
+    const kind = /Polygon/.test(gf.geometry.type) ? 'Polygon' : /LineString/.test(gf.geometry.type) ? 'Polyline' : 'Point';
+    const ls = LYR.filter(l => l.db && l.db.geometry === kind);
+    if (!ls.length) { topMsg(`Add a ${kind.toLowerCase()} class from a Database Connection to the map first.`); return; }
+    showMenu([{ head: 'Save into' }, ...ls.map(l => ({ label: l.name, icon: 'fa-database', disabled: !!dbEditWhy(l), hint: dbEditWhy(l) || dbWhere(l),
+      run: () => dbAttrForm(l, null, 'New Feature', async props => { const j = await dbSaveEdits(l, [{ op: 'insert', properties: props, geometry: dbGeomOut(l, gf.geometry) }]);
+        topMsg(`${l.name}: new feature ${j.done[0].id} saved ${dbWhere(l)}.`); }) }))]);
+  }
+  /* Layers added from a Database Connection stay on the map (user, 2026-11-27: refreshing the page should not lose
+   | them): which connection and class each one is, kept with the person's map settings in KLAES, and added again
+   | when the map opens, in the version that connection reads now. Removing the layer forgets it. */
+  const DB_KEEP_KEY = '_dblayers';
+  function dbKeepLayers() {
+    if (!MS_URL) return;
+    const list = LYR.filter(l => l.db && l.db.n && l.db.n.c).map(l => ({ c: l.db.n.c.id, path: l.db.n.item.path, ds: l.db.n.ds || null }));
+    msSet(DB_KEEP_KEY, 'db', list.length ? list : null);
+  }
+  async function dbRestoreLayers() {
+    const saved = ((MS[DB_KEEP_KEY] || {}).db || []).filter(x => x && x.c && x.path);
+    if (!saved.length || !GDBC_URL) return;
+    let conns;
+    try { conns = await dbConnList(); } catch (e) { return; }
+    const missed = [];
+    for (const x of saved) {
+      if (LYR.some(l => l.db && l.db.n.c.id === x.c && l.db.n.item.path === x.path)) continue;
+      const c = conns.find(k => k.id === x.c);
+      try {
+        if (!c) throw new Error('connection gone');
+        const item = ((await dbCatalog(c)).items || []).find(i => i.path === x.path);
+        if (!item) throw new Error('class gone');
+        await catAddToMap({ id: 'dbc-' + c.id + ':' + item.path, kind: 'dbclass', c, item, ds: x.ds, name: item.name, type: item.type, _restore: true });
+      } catch (e) { missed.push(String(x.path).split(/[\\.]/).pop()); console.warn('Database layer not put back', x.path, e && e.message); }
+    }
+    if (missed.length) topMsg(`Not put back on the map (connection or class not reachable now): ${missed.join(', ')}.`);
   }
   // New feature class here: Create Feature with Save to already set to this place.
   function catNewClass(n) {
@@ -5328,14 +6870,80 @@ window.addEventListener('load', function () {
     if (n.kind === 'fl') { const l = n.l; rows.push(['Geometry', geomOfName(l.geometry_type)], ['Records', l.features.features.length], ['Fields', (l.fields || []).map(f => `${f.name} (${(FL_TYPES[f.type] || [f.type])[0]})`).join(', ') || 'none'], ['Kept', l.local ? (l.local === 'gdb' ? `${l.gdb || l.name}.gdb${l.fd ? '\\' + l.fd : ''}` : 'Shapefile') + ' on this computer' : 'KLAES server'], ['Made by', l.created_by_name || '—']); }
     if (n.kind === 'plt') rows.push(['Holds', 'Points, Lines and Polygon']);
     if (n.kind === 'sgdb') rows.push(['Kept', 'On the KLAES server (SQL Server)'], ['Feature datasets', flSrvDatasets(n.g).join(', ') || '(none)'],
-      ['Feature classes', FL.filter(l => !l.local && l.geodatabase === n.g && l.geometry_type !== 'plotting').length], ['Download', 'Download geodatabase (.gdb): the whole geodatabase as a File Geodatabase']);
+      ['Feature classes', FL.filter(l => !l.local && l.geodatabase === n.g && !pltType(l.geometry_type)).length], ['Download', 'Download geodatabase (.gdb): the whole geodatabase as a File Geodatabase']);
     if (n.kind === 'sfds') rows.push(['Geodatabase', n.g + '.gdb (KLAES server)']);
     if (n.kind === 'gdbclass') rows.push(['Geometry', geomOfName(n.l.geometry)], ['Records', (n.l.count ?? '').toLocaleString()], ['Coordinate system', n.l.crs || '—'], ['Feature dataset', n.ds || '(none)']);
     if (n.kind === 'gisl') rows.push(['Source', 'Kano GIS (KLAES)'], ['Note', 'Reference: never deleted from the map']);
     if (n.kind === 'shp') rows.push(['Files', Object.keys(n.parts).map(x => '.' + x).join(' ')]);
     if (n.kind === 'domitem') rows.push(['Kind', n.d.group ? 'KLAES lookup list (read live)' : 'Saved on the maps']);
+    if (n.kind === 'dbc') rows.push(['Platform', 'SQL Server'], ['Instance', n.c.instance], ['Database', n.c.database],
+      ['Authentication', n.c.auth === 'klaes' ? 'KLAES server login' : `Database authentication (${n.c.username || ''})`], ['Kind', n.c.kind === 'esri_sde' ? 'Enterprise geodatabase (SDE)' : n.c.kind === 'sql_spatial' ? 'SQL Server spatial tables' : 'Not read yet'],
+      ['Version', n.c.version || 'DEFAULT'], ['Access', 'Read only']);
+    if (DB_DATA.includes(n.kind) || n.kind === 'dbfds') {
+      const i = n.item; rows.push(['Connection', n.c.name]);
+      if (i.dataset) rows.push(['Feature dataset', i.dataset]);
+      if (i.geometry) rows.push(['Geometry', i.geometry]);
+      if (i.count != null) rows.push(['Records', Number(i.count).toLocaleString()]);
+      if (i.srid) rows.push(['Coordinate system', `EPSG:${i.srid}${GRID_NAME[i.srid] ? ' · ' + GRID_NAME[i.srid] : ''}`]);
+      if (i.versioned != null) rows.push(['Registered as versioned', i.versioned ? 'Yes (KLAES reads DEFAULT)' : 'No']);
+      if (i.read_from) rows.push(['Read from', i.read_from + (/_evw$/i.test(i.read_from) ? ' (versioned view)' : '')]);
+    }
     if (n.desc) rows.push(['About', n.desc]);
     return `<table class="spc-fl-t"><tbody>${rows.map(([k, v]) => `<tr><td style="width:150px"><b>${esc(k)}</b></td><td>${esc(v)}</td></tr>`).join('')}</tbody></table>`;
+  }
+  /* The Data Catalog docks on the right of the map (user, 2026-11-27: "the catalog card should have docker, instead of
+   | blocking the whole page"), as ArcMap's Catalog window: no backdrop, the map and its tools stay usable and a layer added
+   | shows at once. The header button floats it (the centred window) or docks it again; the left edge resizes it. Both are
+   | kept per browser. */
+  const CAT_DOCK_KEY = 'spc-cat-dock';
+  function catDockable(o) {
+    let pref = { dock: true, w: 520 };
+    try { pref = Object.assign(pref, JSON.parse(localStorage.getItem(CAT_DOCK_KEY)) || {}); } catch (_) { /* private window */ }
+    const keep = () => { try { localStorage.setItem(CAT_DOCK_KEY, JSON.stringify(pref)); } catch (_) { /* private window */ } };
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.dataset.dock = '1';
+    o.querySelector('.spc-fl-h [data-x]').before(btn);
+    const grip = document.createElement('div'); grip.className = 'cw-grip'; grip.title = 'Drag to make the Catalog wider or narrower';
+    o.querySelector('.spc-fl-dlg').prepend(grip);
+    const dlg = o.querySelector('.spc-fl-dlg'), head = o.querySelector('.spc-fl-h');
+    const apply = () => {
+      o.classList.toggle('dock', pref.dock); o.setAttribute('aria-modal', String(!pref.dock));
+      dlg.style.transform = pref.dock ? '' : `translate(${pref.x || 0}px, ${pref.y || 0}px)`;
+      o.style.setProperty('--dockw', Math.max(360, Math.min(pref.w, window.innerWidth - 120)) + 'px');
+      btn.innerHTML = `<i class="fas ${pref.dock ? 'fa-window-restore' : 'fa-table-columns'}"></i>`;
+      btn.title = pref.dock ? 'Float: a window in the middle of the page' : 'Dock: on the right of the map, the map stays usable';
+      btn.setAttribute('aria-label', btn.title);
+    };
+    btn.onclick = () => { pref.dock = !pref.dock; keep(); apply(); };
+    // Movable by its title bar (Kunle, 2026-11-29): dragging a docked Catalog floats it under the pointer.
+    head.style.cursor = 'move'; head.title = 'Drag to move the Data Catalog';
+    head.onpointerdown = ev => {
+      if (ev.button !== 0 || ev.target.closest('button')) return;
+      ev.preventDefault(); head.setPointerCapture(ev.pointerId);
+      if (pref.dock) {
+        pref.dock = false; pref.x = pref.y = 0; apply();
+        const r = dlg.getBoundingClientRect();
+        pref.x = Math.round(ev.clientX - (r.left + r.width / 2)); pref.y = Math.round(ev.clientY - r.top - 14); apply();
+      }
+      const sx = ev.clientX, sy = ev.clientY, x0 = pref.x || 0, y0 = pref.y || 0;
+      const move = e => {
+        pref.x = x0 + e.clientX - sx; pref.y = y0 + e.clientY - sy; apply();
+        // The title bar stays on the screen.
+        const b = dlg.getBoundingClientRect();
+        if (b.top < 0) pref.y -= b.top; else if (b.top > window.innerHeight - 40) pref.y -= b.top - (window.innerHeight - 40);
+        if (b.right < 80) pref.x += 80 - b.right; else if (b.left > window.innerWidth - 80) pref.x -= b.left - (window.innerWidth - 80);
+        apply();
+      };
+      const up = () => { head.removeEventListener('pointermove', move); head.removeEventListener('pointerup', up); keep(); };
+      head.addEventListener('pointermove', move); head.addEventListener('pointerup', up);
+    };
+    grip.onpointerdown = ev => {
+      ev.preventDefault(); grip.setPointerCapture(ev.pointerId);
+      const move = e => { pref.w = Math.round(window.innerWidth - e.clientX); apply(); };
+      const up = () => { grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); keep(); };
+      grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up);
+    };
+    apply();
   }
   async function openCatalogWindow() {
     // Named "Data Catalog" (user, 2026-11-24).
@@ -5349,11 +6957,13 @@ window.addEventListener('load', function () {
         <div class="spc-catw-main"><div class="spc-catw-tree" data-cw-tree role="tree" aria-label="Data Catalog Tree"></div>
           <div class="spc-catw-right"><div class="spc-fl-tabs" role="tablist"><button type="button" data-cw-tab="contents">Contents</button><button type="button" data-cw-tab="preview">Preview</button><button type="button" data-cw-tab="description">Description</button></div>
             <div class="spc-catw-pane" data-cw-pane></div>
-            <div class="spc-catw-acts"><button type="button" class="spc-lp-btn" data-cw-add disabled><i class="fas fa-plus"></i> Add to map</button><button type="button" class="spc-lp-btn" data-cw-new disabled><i class="fas fa-shapes"></i> New feature class here</button><button type="button" class="spc-lp-btn" data-cw-dl hidden><i class="fas fa-download"></i> Download geodatabase (.gdb)</button><button type="button" class="spc-lp-btn" data-cw-disc hidden><i class="fas fa-link-slash"></i> Disconnect folder</button></div></div></div>
+            <div class="spc-catw-acts"><button type="button" class="spc-lp-btn" data-cw-add disabled><i class="fas fa-plus"></i> Add to map</button><button type="button" class="spc-lp-btn" data-cw-new disabled><i class="fas fa-shapes"></i> New feature class here</button><button type="button" class="spc-lp-btn" data-cw-dl hidden><i class="fas fa-download"></i> Download geodatabase (.gdb)</button><button type="button" class="spc-lp-btn" data-cw-disc hidden><i class="fas fa-link-slash"></i> Disconnect folder</button></div>
+            <div class="cw-status" data-cw-status aria-live="polite"></div></div></div>
         ${flCanPick() ? '' : '<div class="spc-fl-note">Folder Connections need Microsoft Edge or Google Chrome on the https:// address of KLAES.</div>'}</div>`,
       '<button type="button" class="ok" data-cancel>Close</button>');
     d.querySelector('.spc-fl-dlg').classList.add('wide');
     d.querySelector('[data-cancel]').onclick = d.close;
+    catDockable(d);
     const tree = d.querySelector('[data-cw-tree]'), pane = d.querySelector('[data-cw-pane]');
     let tab = 'contents', pv = 'geography', pvPage = 0;
     const byId = new Map([['root', ROOT]]), parent = new Map(), pvCache = new Map();
@@ -5362,16 +6972,16 @@ window.addEventListener('load', function () {
       const walk = async (n, depth) => {
         for (const c of await catKids(n)) {
           byId.set(c.id, c); parent.set(c.id, n);
-          const canOpen = !['fl', 'gisl', 'gdbclass', 'shp', 'file', 'domitem'].includes(c.kind), open = catState.open.has(c.id);
-          rows.push(`<div class="cw-row${catState.sel === c.id ? ' on' : ''}" data-cw="${esc(c.id)}" role="treeitem" style="padding-left:${6 + depth * 16}px">${canOpen ? `<i class="fas fa-caret-${open ? 'down' : 'right'} cw-tw" data-cw-tw="${esc(c.id)}"></i>` : '<i class="cw-tw"></i>'}<i class="fas ${catIcon[c.kind] || 'fa-file'}"></i> <span>${esc(c.name)}</span></div>`);
+          const canOpen = !['fl', 'gisl', 'gdbclass', 'shp', 'file', 'domitem', 'dbadd', ...DB_DATA].includes(c.kind), open = catState.open.has(c.id);
+          rows.push(`<div class="cw-row${catState.sel === c.id ? ' on' : ''}" data-cw="${esc(c.id)}" role="treeitem" style="padding-left:${6 + depth * 16}px">${canOpen ? `<i class="fas fa-caret-${open ? 'down' : 'right'} cw-tw" data-cw-tw="${esc(c.id)}"></i>` : '<i class="cw-tw"></i>'}<i class="fas ${c.kind === 'fl' && flIsTable(c.l) ? 'fa-table' : catIcon[c.kind] || 'fa-file'}"></i> <span>${esc(c.name)}</span></div>`);
           if (canOpen && open) { try { await walk(c, depth + 1); } catch (e) { rows.push(`<div class="cw-row" style="padding-left:${22 + depth * 16}px;color:#b91c1c">${esc(e.message)}</div>`); } }
         }
       };
       await walk(ROOT, 0);
       tree.innerHTML = rows.join('');
       tree.querySelectorAll('[data-cw]').forEach(r => {
-        r.onclick = ev => { if (ev.target.closest('[data-cw-tw]')) return; pick(r.dataset.cw); };
-        r.ondblclick = () => toggle(r.dataset.cw);
+        r.onclick = ev => { if (ev.target.closest('[data-cw-tw]')) return; if (r.dataset.cw === 'dbc-add') { dbConnDialog(null); return; } pick(r.dataset.cw); };
+        r.ondblclick = () => { if (r.dataset.cw !== 'dbc-add') toggle(r.dataset.cw); };
       });
       tree.querySelectorAll('[data-cw-tw]').forEach(t => t.onclick = ev => { ev.stopPropagation(); toggle(t.dataset.cwTw); });
     };
@@ -5380,7 +6990,7 @@ window.addEventListener('load', function () {
       const n = byId.get(catState.sel) || ROOT;
       d.querySelectorAll('[data-cw-tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.cwTab === tab)));
       d.querySelector('[data-cw-loc]').value = n === ROOT ? 'Data Catalog' : (n.path ? '…\\' + n.path : [n.name]).toString();
-      d.querySelector('[data-cw-add]').disabled = !['fl', 'plt', 'gisl', 'gdbclass', 'shp', 'file'].includes(n.kind) || (n.kind === 'file' && !/\.(geojson|json|kml|zip)$/i.test(n.name));
+      d.querySelector('[data-cw-add]').disabled = !['fl', 'plt', 'gisl', 'gdbclass', 'shp', 'file', 'dbclass'].includes(n.kind) || (n.kind === 'file' && !/\.(geojson|json|kml|zip)$/i.test(n.name));
       d.querySelector('[data-cw-new]').disabled = !['klaes', 'sgdb', 'sfds', 'folder', 'gdb', 'fds'].includes(n.kind) || (!['klaes', 'sgdb', 'sfds'].includes(n.kind) && !flCanPick());
       d.querySelector('[data-cw-dl]').hidden = n.kind !== 'sgdb';
       d.querySelector('[data-cw-disc]').hidden = n.conn === undefined;
@@ -5389,10 +6999,10 @@ window.addEventListener('load', function () {
         pane.innerHTML = '<p class="spc-fl-note"><i class="fas fa-spinner fa-spin"></i> Reading…</p>';
         try {
           // A data item lists itself, as ArcCatalog's Contents does (user, 2026-11-25: "the contents is not displaying anything").
-          const kids = ['fl', 'gisl', 'gdbclass', 'shp', 'file', 'domitem'].includes(n.kind) ? [n] : await catKids(n);
+          const kids = ['fl', 'gisl', 'gdbclass', 'shp', 'file', 'domitem', ...DB_DATA].includes(n.kind) ? [n] : await catKids(n);
           kids.forEach(c => { if (c !== n) { byId.set(c.id, c); parent.set(c.id, n); } });
-          pane.innerHTML = kids.length ? `<table class="spc-fl-t"><thead><tr><th>Name</th><th>Type</th></tr></thead><tbody>${kids.map(c => `<tr data-cwc="${esc(c.id)}" style="cursor:pointer"><td><i class="fas ${catIcon[c.kind] || 'fa-file'}" style="color:#64748b;width:18px"></i> ${esc(c.name)}</td><td>${esc(c.type || '')}</td></tr>`).join('')}</tbody></table>`
-            : `<p class="spc-fl-note">${n.kind === 'folders' ? 'No folders connected yet: use Connect To Folder.' : ['fl', 'gisl', 'gdbclass', 'shp', 'file'].includes(n.kind) ? 'A data item: see Preview and Description.' : 'Empty.'}</p>`;
+          pane.innerHTML = kids.length ? `<table class="spc-fl-t"><thead><tr><th>Name</th><th>Type</th></tr></thead><tbody>${kids.map(c => `<tr data-cwc="${esc(c.id)}" style="cursor:pointer"><td><i class="fas ${c.kind === 'fl' && flIsTable(c.l) ? 'fa-table' : catIcon[c.kind] || 'fa-file'}" style="color:#64748b;width:18px"></i> ${esc(c.name)}</td><td>${esc(c.type || '')}</td></tr>`).join('')}</tbody></table>`
+            : `<p class="spc-fl-note">${n.kind === 'folders' ? 'No folders connected yet: use Connect To Folder.' : ['fl', 'gisl', 'gdbclass', 'shp', 'file', ...DB_DATA].includes(n.kind) ? 'A data item: see Preview and Description.' : 'Empty.'}</p>`;
           pane.querySelectorAll('[data-cwc]').forEach(tr => { if (tr.dataset.cwc === n.id) { tr.ondblclick = () => { tab = 'preview'; drawPane(); }; return; } tr.onclick = () => pick(tr.dataset.cwc); tr.ondblclick = async () => { catState.open.add(n.id); catState.open.add(tr.dataset.cwc); catState.sel = tr.dataset.cwc; await drawTree(); drawPane(); }; });
         } catch (e) { pane.innerHTML = `<p class="spc-fl-note" style="color:#b91c1c">${esc(e.message)}</p>`; }
         return;
@@ -5488,26 +7098,1571 @@ window.addEventListener('load', function () {
     const pick = id => { if (catState.sel !== id) pvPage = 0; catState.sel = id; tree.querySelectorAll('.cw-row').forEach(r => r.classList.toggle('on', r.dataset.cw === id)); drawPane(); };
     d.querySelectorAll('[data-cw-tab]').forEach(b => b.onclick = () => { tab = b.dataset.cwTab; drawPane(); });
     d.querySelector('[data-cw-up]').onclick = () => { const p = parent.get(catState.sel); if (p && p !== ROOT) pick(p.id); else { catState.sel = null; drawPane(); } };
-    d.querySelector('[data-cw-refresh]').onclick = async () => { const n = byId.get(catState.sel); const clear = x => { if (!x) return; delete x.kids; if (x.kind === 'gdb') catState.gdb.delete(x.id); }; clear(n); ['klaes', 'local', 'folders'].forEach(k => clear(byId.get(k))); delete ROOT.kids; pvCache.clear(); await drawTree(); drawPane(); };
-    d.querySelector('[data-cw-conn]').onclick = async () => {
+    d.querySelector('[data-cw-refresh]').onclick = async () => { const n = byId.get(catState.sel); const clear = x => { if (!x) return; delete x.kids; if (x.kind === 'gdb') catState.gdb.delete(x.id); if (x.kind === 'dbc') catState.db.delete(x.c.id); if (x.kind === 'dbconns') catState.dbList = null; }; clear(n); ['klaes', 'local', 'folders'].forEach(k => clear(byId.get(k))); delete ROOT.kids; pvCache.clear(); await drawTree(); drawPane(); };
+    const cwConnect = async () => {
       try {
         const h = await window.showDirectoryPicker({ id: 'spc-catalog', mode: 'readwrite', startIn: 'documents' });
         const list = await catConns(); list.push(h); await flHandle(CAT_CONN_KEY, list);
+        catState.connNames = (catState.connNames || []).slice(0, list.length - 1); catState.connNames[list.length - 1] = ''; await catConnNamesSave();
+        // Kept until Disconnect (user, 2026-11-26): asks the browser never to clear this site's stored folders.
+        try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (_) { /* best effort */ }
         const f = byId.get('folders'); if (f) delete f.kids; catState.open.add('folders'); catState.sel = 'conn-' + (list.length - 1);
         await drawTree(); drawPane(); topMsg(`${h.name}: connected (Folder Connections).`);
       } catch (e) { if (e && e.name !== 'AbortError') topMsg('The folder could not be connected: ' + e.message); }
     };
-    d.querySelector('[data-cw-disc]').onclick = async () => {
-      const n = byId.get(catState.sel); if (!n || n.conn === undefined) return;
+    d.querySelector('[data-cw-conn]').onclick = cwConnect;
+    const cwDisconnect = async n => {
+      if (!n || n.conn === undefined) return;
       const list = await catConns(); list.splice(n.conn, 1); await flHandle(CAT_CONN_KEY, list);
+      (catState.connNames || []).splice(n.conn, 1); await catConnNamesSave();
+      [...catState.open].filter(id => id.startsWith('conn-')).forEach(id => catState.open.delete(id));   // the numbers move up
       const f = byId.get('folders'); if (f) delete f.kids; catState.sel = 'folders'; await drawTree(); drawPane(); topMsg(`${n.name}: disconnected (nothing on the computer was changed).`);
     };
-    d.querySelector('[data-cw-add]').onclick = async ev => { const b = ev.currentTarget, n = byId.get(catState.sel); if (!n) return; b.disabled = true; try { await catAddToMap(n); } catch (e) { topMsg(e.message); } b.disabled = false; };
+    d.querySelector('[data-cw-disc]').onclick = () => cwDisconnect(byId.get(catState.sel));
+    // Refresh one node: its children are read again (a geodatabase is read again by the server too).
+    const cwRefresh = async n => { const clear = x => { if (!x) return; delete x.kids; if (x.kind === 'gdb') catState.gdb.delete(x.id); if (x.kind === 'dbc') catState.db.delete(x.c.id); if (x.kind === 'dbconns') catState.dbList = null; }; clear(n); pvCache.clear(); await drawTree(); drawPane(); };
+    const cwAsk = (title, label, value, done) => {
+      const p = flDialog(title, `<label>${esc(label)}<input type="text" data-v maxlength="120" value="${esc(value)}"></label>`,
+        '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>OK</button>', true);
+      const i = p.querySelector('[data-v]'); i.focus(); i.select();
+      p.querySelector('[data-cancel]').onclick = p.close;
+      const ok = async () => { const m = await done(i.value.trim()); if (m) { p.err(m); return; } p.close(); };
+      p.querySelector('[data-save]').onclick = ok; i.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); ok(); } };
+    };
+    const cwRename = n => cwAsk('<i class="fas fa-i-cursor" style="color:#1d4ed8"></i> Rename connection', `Name shown in Folder Connections (the folder on the computer stays "${n.h.name}"):`, n.name, async v => {
+      if (!v) return 'Type a name.';
+      const names = catState.connNames || (catState.connNames = []); names[n.conn] = v === n.h.name ? '' : v; await catConnNamesSave();
+      const f = byId.get('folders'); if (f) delete f.kids; await drawTree(); drawPane(); topMsg(`Connection renamed to ${v}.`);
+    });
+    const cwBadName = v => !v ? 'Type a name.' : /[\\/:*?"<>|]/.test(v) ? 'A name cannot have \\ / : * ? " < > |' : /^\.+$/.test(v) ? 'Not a valid name.' : '';
+    const cwNewFolder = n => cwAsk('<i class="fas fa-folder-plus" style="color:#1d4ed8"></i> New Folder', `New folder in ${n.name}:`, 'New Folder', async v => {
+      const bad = cwBadName(v); if (bad) return bad;
+      if (!(await catPerm(n.h, 'readwrite'))) return 'Writing to this folder was not allowed.';
+      try { await n.h.getDirectoryHandle(v); return `${v} is already in ${n.name}.`; } catch (_) { /* not there: make it */ }
+      try { await n.h.getDirectoryHandle(v, { create: true }); } catch (e) { return 'The folder could not be made: ' + e.message; }
+      catState.open.add(n.id); await cwRefresh(n); topMsg(`${v}: folder made in ${n.name}.`);
+    });
+    // New File Geodatabase: the .gdb is made in the folder with its first feature class (Create layer writes both).
+    const cwNewGdb = n => cwAsk('<i class="fas fa-database" style="color:#1d4ed8"></i> New File Geodatabase', `Geodatabase name (made in ${n.name} with its first feature class):`, 'New File Geodatabase', async v => {
+      v = v.replace(/\.gdb$/i, ''); const bad = cwBadName(v); if (bad) return bad;
+      if (!(await catPerm(n.h, 'readwrite'))) return 'Writing to this folder was not allowed.';
+      try { await n.h.getDirectoryHandle(v + '.gdb'); return `${v}.gdb is already in ${n.name}: open it and use New feature class here.`; } catch (_) { /* free */ }
+      d.close(); flEditor(null, { storePreset: { st: 'gdb', loc: { kind: 'dir', handle: n.h }, gdb: v } });
+    });
+    function cwProps(n) {
+      const rows = [['Name', n.name], ['Type', n.type || '']];
+      if (n.conn !== undefined) rows.push(['Folder on the computer', n.h.name], ['Kept', 'In this browser on this computer, until Disconnect Folder']);
+      if (n.path) rows.push(['Location', '…\\' + n.path]);
+      const kids = n.kids, cnt = k => kids.filter(c => c.kind === k).length;
+      if (kids) rows.push(['Contents', `${cnt('folder')} folder(s), ${cnt('gdb')} geodatabase(s), ${cnt('shp')} shapefile(s), ${cnt('file')} other file(s)`]);
+      const p = flDialog(`<i class="fas fa-circle-info" style="color:#1d4ed8"></i> ${esc(n.name)} Properties`,
+        `<table class="spc-fl-t"><tbody>${rows.map(([k, v]) => `<tr><td style="width:170px"><b>${esc(k)}</b></td><td>${esc(v)}</td></tr>`).join('')}</tbody></table>
+         <p class="spc-fl-note" style="margin:0">The browser shows a folder's own name only, never its whole path.</p>`, '<button type="button" class="ok" data-cancel>Close</button>', true);
+      p.querySelector('[data-cancel]').onclick = p.close;
+    }
+    /* ---- Database Connections (2026-11-27): ArcCatalog's Add Database Connection, Connection Properties,
+     | Geodatabase Connection Properties and the connection's right-click menu. ---- */
+    const DB_PLATFORMS = ['ALTIBASE', 'DB2', 'DB2 for z/OS', 'Dameng', 'Informix', 'Netezza', 'Oracle', 'PostgreSQL', 'SAP HANA', 'SQL Server', 'Teradata'];
+    const dbReload = async (selId, openIds = []) => {
+      const f = byId.get('dbconns'); if (f) delete f.kids; catState.dbList = null;
+      catState.open.add('dbconns'); openIds.forEach(id => catState.open.add(id));
+      if (selId) catState.sel = selId;
+      await drawTree(); drawPane();
+    };
+    function dbConnDialog(c) {
+      const edit = !!c, auth0 = c ? c.auth : 'database';
+      const p = flDialog(`<i class="fas fa-database" style="color:#1d4ed8"></i> ${edit ? esc(c.name) + ': Connection Properties' : 'Database Connection'}`,
+        `<label>Database Platform:<select data-db="platform">${DB_PLATFORMS.map(x => `<option value="${x === 'SQL Server' ? 'sqlserver' : ''}" ${x === 'SQL Server' ? 'selected' : 'disabled'}>${esc(x)}</option>`).join('')}</select></label>
+         <label>Instance:<input type="text" data-db="instance" maxlength="255" placeholder="DC-01\\SQLEXPRESS" value="${esc(c ? c.instance : 'DC-01\\SQLEXPRESS')}" autocomplete="off"></label>
+         <label>Authentication Type:<select data-db="auth">
+           <option value="database" ${auth0 === 'database' ? 'selected' : ''}>Database authentication</option>
+           <option value="klaes" ${auth0 === 'klaes' ? 'selected' : ''}>KLAES server login (no password)</option>
+           <option value="" disabled>Operating system authentication (desktop app only)</option></select></label>
+         <div data-db-cred style="display:grid;gap:10px;padding-left:14px;border-left:3px solid #e5e7eb">
+           <label>User name:<input type="text" data-db="username" maxlength="128" autocomplete="off" value="${esc(c && c.username || '')}"></label>
+           <label>Password:<input type="password" data-db="password" maxlength="128" autocomplete="new-password" placeholder="${edit ? '(unchanged)' : ''}" style="border:1.5px solid #d1d5db;border-radius:7px;padding:7px 9px;font:inherit;font-size:14px;width:100%"></label>
+           <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="checkbox" data-db="save" ${!c || c.save_credentials ? 'checked' : ''}> Save user name and password</label></div>
+         <label>Database:<span style="display:flex;gap:6px"><select data-db="database" style="flex:1">${c ? `<option selected>${esc(c.database)}</option>` : '<option value="">(click to list the databases)</option>'}</select>
+           <button type="button" class="spc-lp-btn" data-db-list title="List the databases on this instance"><i class="fas fa-rotate"></i></button></span></label>
+         <p class="spc-fl-note" style="margin:0">Read only: KLAES never changes the database. The KLAES server login opens only the geodatabases the administrator allows (SectionalTitlingDB). Use a read-only login, never <b>sa</b>.</p>`,
+        `<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>OK</button>`, true);
+      const v = k => p.querySelector(`[data-db="${k}"]`);
+      const showCred = () => { p.querySelector('[data-db-cred]').hidden = v('auth').value === 'klaes'; };
+      v('auth').onchange = () => { showCred(); listed = false; };
+      showCred();
+      const body = () => ({ platform: 'sqlserver', instance: v('instance').value.trim(), auth: v('auth').value, username: v('username').value.trim(), password: v('password').value, save_credentials: v('save').checked, database: v('database').value, ...(edit ? { id: c.id } : {}) });
+      let listed = false;
+      const list = async () => {
+        const sel = v('database'), was = sel.value;
+        sel.innerHTML = '<option value="">Reading the databases…</option>';
+        try {
+          const j = await flFetch(`${GDBC_URL}/databases`, { method: 'POST', json: body() });
+          const ds = j.databases || [];
+          sel.innerHTML = ds.length ? ds.map(x => `<option ${x === was ? 'selected' : ''}>${esc(x)}</option>`).join('') : '<option value="">(no database this login may open)</option>';
+          listed = true; p.err('');
+        } catch (e) { sel.innerHTML = '<option value="">(not listed)</option>'; p.err(e.message); }
+      };
+      ['instance', 'username', 'password'].forEach(k => v(k).addEventListener('change', () => { listed = false; }));
+      v('database').addEventListener('mousedown', () => { if (!listed) list(); });
+      p.querySelector('[data-db-list]').onclick = list;
+      p.querySelector('[data-cancel]').onclick = p.close;
+      p.querySelector('[data-save]').onclick = async ev => {
+        const b = ev.currentTarget; b.disabled = true; p.err('');
+        try {
+          const j = await flFetch(edit ? `${GDBC_URL}/${c.id}` : GDBC_URL, { method: edit ? 'PUT' : 'POST', json: body() });
+          p.close(); if (edit) catState.db.delete(c.id);
+          await dbReload('dbc-' + j.connection.id);
+          topMsg(`${j.connection.name}: ${edit ? 'saved' : 'connected'} (${j.connection.kind === 'esri_sde' ? 'enterprise geodatabase' : 'SQL Server'}).`);
+        } catch (e) { p.err(e.message); b.disabled = false; }
+      };
+      setTimeout(() => (edit ? v('password') : v('instance')).focus(), 0);
+    }
+    async function dbGdbProps(n) {
+      const klaes = n.kind === 'klaes';
+      let j;
+      try { j = klaes ? { versions: await flFetch(GDBC_URL.replace(/connections$/, 'klaes/versions')).then(x => x.versions.map(r => ({ ...r, name: r.name, owner: r.owner }))), current: 'DEFAULT' }
+        : await flFetch(`${GDBC_URL}/${n.c.id}/versions`); }
+      catch (e) { topMsg('The versions could not be read: ' + e.message); return; }
+      const esri = !klaes && j.kind === 'esri_sde';
+      const vs = j.versions || [];
+      const key = r => r.full_name || r.name;
+      // The connection stores a full name ("KLAESDB.MyEdits"); DEFAULT is stored as plain "DEFAULT".
+      const isDefault = v => /^(sde\.)?DEFAULT$/i.test(String(v || 'DEFAULT'));
+      let cur = isDefault(j.current) ? (vs.find(r => r.name === 'DEFAULT') ? key(vs.find(r => r.name === 'DEFAULT')) : 'DEFAULT') : j.current;
+      const p = flDialog('<i class="fas fa-code-branch" style="color:#1d4ed8"></i> Geodatabase Connection Properties',
+        `<label style="display:flex;align-items:center;gap:6px"><input type="radio" name="dbv" checked> Transactional version</label>
+         <div class="cw-pvtable" style="max-height:220px"><table class="spc-fl-t"><thead><tr><th>Name</th><th>Owner</th><th>Access</th><th>Parent</th><th>Description</th></tr></thead>
+           <tbody>${vs.map(r => `<tr data-v="${esc(key(r))}" style="cursor:pointer"><td>${esc(r.name)}</td><td>${esc(r.owner)}</td><td>${esc(r.access || '')}</td><td>${esc(r.parent || (r.parent_id ? '#' + r.parent_id : ''))}</td><td>${esc(r.description || '')}</td></tr>`).join('')}</tbody></table></div>
+         <label style="display:flex;align-items:center;gap:6px;color:#9ca3af"><input type="radio" name="dbv" disabled> Historical version</label>
+         <p class="spc-fl-note" style="margin:0">${klaes ? 'KLAES geodatabase versions are managed in the Version Manager (Versioning toolbar).'
+           : esri ? 'KLAES reads and edits this geodatabase in the version chosen here. <b>New Version</b> and <b>Delete</b> are here; Reconcile and Post are on the connection\'s menu.'
+           : 'Not an enterprise geodatabase: it has no versions, only its tables as they are.'}</p>`,
+        `<button type="button" data-cancel>Cancel</button>${esri ? '<button type="button" data-newv><i class="fas fa-plus"></i> New Version…</button><button type="button" data-delv><i class="fas fa-trash"></i> Delete</button>' : ''}<button type="button" class="ok" data-save ${klaes ? 'disabled' : ''}>OK</button>`, true);
+      const mark = () => {
+        p.querySelectorAll('[data-v]').forEach(tr => { tr.style.background = tr.dataset.v === cur ? '#dbeafe' : ''; });
+        const del = p.querySelector('[data-delv]');
+        if (del) del.disabled = isDefault(cur);
+      };
+      p.querySelectorAll('[data-v]').forEach(tr => tr.onclick = () => { cur = tr.dataset.v; mark(); });
+      mark();
+      p.querySelector('[data-cancel]').onclick = p.close;
+      const reopen = () => { p.close(); dbGdbProps(n); };
+      const nv = p.querySelector('[data-newv]');
+      if (nv) nv.onclick = () => dbNewVersion(n, vs.map(key), isDefault(cur) ? 'sde.DEFAULT' : cur, reopen);
+      const dv = p.querySelector('[data-delv]');
+      if (dv) dv.onclick = () => {
+        const q = flDialog('<i class="fas fa-trash" style="color:#b91c1c"></i> Delete version', `<p style="margin:0">Delete the version <b>${esc(cur)}</b> from ${esc(n.name)}? Edits made in it that were not posted are lost. Its parent and DEFAULT are not touched.</p>`,
+          '<button type="button" data-cancel>Cancel</button><button type="button" class="ok danger" data-save>Delete</button>', true);
+        q.querySelector('[data-cancel]').onclick = q.close;
+        q.querySelector('[data-save]').onclick = async () => {
+          try { await flFetch(`${GDBC_URL}/${n.c.id}/versions`, { method: 'DELETE', json: { version: cur } }); } catch (e) { q.err(e.message); return; }
+          q.close(); if (String(n.c.version || '') === cur) { n.c.version = 'DEFAULT'; catState.db.delete(n.c.id); pvCache.clear(); }
+          topMsg(`${cur}: version deleted.`); reopen();
+        };
+      };
+      p.querySelector('[data-save]').onclick = async () => {
+        const pick = isDefault(cur) ? 'DEFAULT' : cur;
+        try { await flFetch(`${GDBC_URL}/${n.c.id}/version`, { method: 'PUT', json: { version: pick } }); } catch (e) { p.err(e.message); return; }
+        p.close(); n.c.version = pick; catState.db.delete(n.c.id); pvCache.clear();
+        topMsg(`${n.name}: now reads version ${pick}.`); drawPane();
+      };
+    }
+    // Reconcile / Post on an ArcGIS connection (KLAES's own, 2026-11-27): what would change, each conflict settled
+    // (Target is ArcGIS's default), then Reconcile (bring the target's changes in) or Reconcile and Post (Super Admin).
+    async function dbReconcile(n) {
+      let j;
+      try { j = await flFetch(`${GDBC_URL}/${n.c.id}/reconcile`); } catch (e) { topMsg(e.message); return; }
+      const cls = j.classes || [], nPost = cls.reduce((t, c) => t + c.post.length, 0), nPull = cls.reduce((t, c) => t + c.pull.length, 0), nCon = cls.reduce((t, c) => t + c.conflicts.length, 0);
+      const chg = x => ({ added: 'added', deleted: 'deleted', changed: 'changed' }[x] || x);
+      const p = flDialog('<i class="fas fa-code-merge" style="color:#1d4ed8"></i> Reconcile / Post',
+        `<p style="margin:0">Version <b>${esc(j.version)}</b> with target <b>${esc(j.target)}</b></p>
+         <table class="spc-fl-t"><thead><tr><th>Feature class</th><th>To post</th><th>To bring in</th><th>Conflicts</th></tr></thead>
+           <tbody>${cls.length ? cls.map(c => `<tr><td>${esc(c.name)}</td><td>${c.post.length}</td><td>${c.pull.length}</td><td>${c.conflicts.length}</td></tr>`).join('') : '<tr><td colspan="4">No differences: the version and the target hold the same.</td></tr>'}</tbody></table>
+         ${nCon ? `<p style="margin:6px 0 2px;font-weight:600">Conflicts: the same feature changed in both. Choose which to keep.</p>
+           <div class="cw-pvtable" style="max-height:220px"><table class="spc-fl-t"><thead><tr><th>Class</th><th>ID</th><th>In version</th><th>In target</th><th>Fields</th><th>Keep</th></tr></thead><tbody>
+           ${cls.flatMap(c => c.conflicts.map(x => `<tr><td>${esc(c.name)}</td><td>${x.id}</td><td>${chg(x.version)}</td><td>${chg(x.target)}</td><td>${esc((x.fields || []).join(', '))}</td>
+             <td><select data-p="${esc(c.path)}" data-id="${x.id}" aria-label="Keep for ${x.id}" style="width:auto;padding:2px 4px"><option value="target">Target</option><option value="version">Version</option></select></td></tr>`)).join('')}
+           </tbody></table></div>` : ''}
+         ${(j.skipped || []).length ? `<p class="spc-fl-note" style="margin:0">Not reconciled (view-only classes, e.g. the parcel fabric): ${esc(j.skipped.map(x => `${x.name} (${x.version_changes} in the version, ${x.target_changes} in the target)`).join('; '))}.</p>` : ''}
+         <p class="spc-fl-note" style="margin:0"><b>Reconcile</b> brings the target's changes into your version. <b>Reconcile and Post</b> then sends your version's changes to ${esc(j.target)}${/DEFAULT$/i.test(j.target) ? ', where everyone sees them' : ''}${j.can_post ? '' : ' (Super Admin only)'}.</p>`,
+        `<button type="button" data-cancel>Cancel</button><button type="button" data-rec ${nPull + nCon ? '' : 'disabled'}>Reconcile</button><button type="button" class="ok" data-post ${j.can_post && (nPost + nPull + nCon) ? '' : 'disabled'}>Reconcile and Post</button>`, true);
+      p.querySelector('[data-cancel]').onclick = p.close;
+      const go = async (post, b) => {
+        const resolve = {};
+        p.querySelectorAll('select[data-p]').forEach(i => { (resolve[i.dataset.p] = resolve[i.dataset.p] || {})[i.dataset.id] = i.value; });
+        b.disabled = true;
+        try {
+          const r = await flFetch(`${GDBC_URL}/${n.c.id}/reconcile`, { method: 'POST', json: { post, resolve } });
+          p.close(); pvCache.clear();
+          for (const l of LYR.filter(x => x.db && x.db.n.c.id === n.c.id)) { try { if (l.live) await dbLiveRefresh(); else { const fc = await catRead(l.db.n); l.fc = { ...l.fc, features: fc.features.filter(f => f && f.geometry) }; map.getSource(l.id).setData(l.fc); } } catch (e) { /* the message below still says what was done */ } }
+          topMsg(`${r.version}: ${r.reconciled} change(s) brought in from ${r.target}${post ? `, ${r.posted} posted to ${r.target}` : r.still_to_post ? `; ${r.still_to_post} still to post` : ''}.`);
+        } catch (e) { p.err(e.message); b.disabled = false; }
+      };
+      p.querySelector('[data-rec]').onclick = ev => go(false, ev.currentTarget);
+      p.querySelector('[data-post]').onclick = ev => go(true, ev.currentTarget);
+    }
+    // New Feature Dataset / Feature Class inside an ArcGIS geodatabase, made by KLAES (2026-11-27): a dataset is a
+    // KLAES grouping kept on the database; a class is a real spatial table there, edited directly (not versioned).
+    const dbNewKlaesDataset = n => cwAsk('<i class="fas fa-folder-plus" style="color:#1d4ed8"></i> New Feature Dataset', 'Name (letters, digits and _):', '', async x => {
+      if (!/^[A-Za-z][A-Za-z0-9_]{0,59}$/.test(x)) return 'Start with a letter; letters, digits and _ only.';
+      try { await flFetch(`${GDBC_URL}/${n.c.id}/klaes-datasets`, { method: 'POST', json: { name: x } }); } catch (e) { return e.message; }
+      catState.db.delete(n.c.id); await dbReload('dbc-' + n.c.id); topMsg(`Feature dataset ${x} made in ${n.c.name}.`);
+    });
+    async function dbNewKlaesClass(n, dataset) {
+      let cat; try { cat = await dbCatalog(n.c); } catch (e) { topMsg(e.message); return; }
+      const dss = (cat.items || []).filter(i => i.type === 'Feature Dataset' && i.klaes).map(i => i.name);
+      const row = (f = {}) => `<tr data-fr><td><input type="text" data-fn maxlength="60" value="${esc(f.name || '')}" placeholder="e.g. PlotNo"></td>
+        <td><select data-ft>${[['text', 'Text'], ['integer', 'Whole number'], ['double', 'Number (decimal)'], ['date', 'Date']].map(([v, t]) => `<option value="${v}" ${f.type === v ? 'selected' : ''}>${t}</option>`).join('')}</select></td>
+        <td><input type="number" data-fl min="1" max="4000" value="${f.length || 255}" style="width:80px"></td><td><button type="button" data-fx aria-label="Remove field">&times;</button></td></tr>`;
+      const p = flDialog('<i class="fas fa-table-cells" style="color:#1d4ed8"></i> New Feature Class',
+        `<p class="spc-fl-note" style="margin:0">In <b>${esc(n.c.name)}</b>, in the coordinate system its feature classes use. Made by KLAES: edited directly, not versioned.</p>
+         <label>Name<input type="text" data-n maxlength="60" placeholder="e.g. Survey_Plots"></label>
+         <label>Shape type<select data-g><option>Polygon</option><option>Polyline</option><option>Point</option></select></label>
+         <label>Feature dataset<select data-d><option value="">(none)</option>${dss.map(x => `<option ${x === dataset ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
+         <p style="margin:6px 0 2px;font-weight:600">Fields <span class="spc-fl-note">(${SHOW_OID ? 'OBJECTID and Shape are' : 'Shape is'} added)</span></p>
+         <div class="cw-pvtable" style="max-height:200px"><table class="spc-fl-t"><thead><tr><th>Name</th><th>Type</th><th>Length (text)</th><th></th></tr></thead><tbody data-fb>${row()}</tbody></table></div>
+         <button type="button" data-fa style="align-self:flex-start"><i class="fas fa-plus"></i> Add field</button>`,
+        '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>Create</button>', true);
+      const body = p.querySelector('[data-fb]');
+      const wire = () => body.querySelectorAll('[data-fx]').forEach(b => b.onclick = () => b.closest('tr').remove());
+      wire();
+      p.querySelector('[data-fa]').onclick = () => { body.insertAdjacentHTML('beforeend', row()); wire(); };
+      p.querySelector('[data-cancel]').onclick = p.close;
+      p.querySelector('[data-save]').onclick = async ev => {
+        const name = p.querySelector('[data-n]').value.trim();
+        const fields = [...body.querySelectorAll('[data-fr]')].map(tr => ({ name: tr.querySelector('[data-fn]').value.trim(), type: tr.querySelector('[data-ft]').value, length: +tr.querySelector('[data-fl]').value || null })).filter(f => f.name);
+        if (!/^[A-Za-z][A-Za-z0-9_]{0,59}$/.test(name)) { p.err('The name starts with a letter and has only letters, digits and _.'); return; }
+        const bad = fields.find(f => !/^[A-Za-z][A-Za-z0-9_]{0,59}$/.test(f.name));
+        if (bad) { p.err(`Field "${bad.name}": start with a letter; letters, digits and _ only.`); return; }
+        ev.currentTarget.disabled = true;
+        try {
+          await flFetch(`${GDBC_URL}/${n.c.id}/klaes-classes`, { method: 'POST', json: { name, geometry: p.querySelector('[data-g]').value, dataset: p.querySelector('[data-d]').value || null, fields } });
+          p.close(); catState.db.delete(n.c.id); await dbReload('dbc-' + n.c.id); topMsg(`Feature class ${name} made in ${n.c.name}: add it to the map to draw into it.`);
+        } catch (e) { p.err(e.message); ev.currentTarget.disabled = false; }
+      };
+    }
+    function dbDeleteKlaes(n) {
+      const ds = n.kind === 'dbfds';
+      const q = flDialog('<i class="fas fa-trash" style="color:#b91c1c"></i> Delete', `<p style="margin:0">Delete the ${ds ? 'feature dataset' : 'feature class'} <b>${esc(n.item.name)}</b> from ${esc(n.c.name)}?${ds ? '' : ' Its table and every feature in it go for good.'}</p>`,
+        '<button type="button" data-cancel>Cancel</button><button type="button" class="ok danger" data-save>Delete</button>', true);
+      q.querySelector('[data-cancel]').onclick = q.close;
+      q.querySelector('[data-save]').onclick = async () => {
+        try { await flFetch(`${GDBC_URL}/${n.c.id}/${ds ? 'klaes-datasets' : 'klaes-classes'}`, { method: 'DELETE', json: ds ? { name: n.item.name } : { path: n.item.path } }); } catch (e) { q.err(e.message); return; }
+        q.close(); catState.db.delete(n.c.id); await dbReload('dbc-' + n.c.id); topMsg(`${n.item.name}: deleted.`);
+      };
+    }
+    // New Version in an ArcGIS geodatabase connection (sde.create_version), as ArcGIS's New Version dialog.
+    function dbNewVersion(n, parents, parent, done) {
+      const p = flDialog('<i class="fas fa-code-branch" style="color:#1d4ed8"></i> New Version',
+        `<label>Name<input type="text" data-n maxlength="62" placeholder="e.g. MyEdits"></label>
+         <label>Parent version<select data-p>${parents.map(x => `<option value="${esc(x)}" ${x === parent ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>
+         <label>Description<input type="text" data-d maxlength="128"></label>
+         <fieldset style="border:0;padding:0;margin:0"><legend style="font-size:12px;font-weight:600">Permission</legend>
+           ${['private', 'public', 'protected'].map(x => `<label style="display:inline-flex;align-items:center;gap:4px;margin-right:12px"><input type="radio" name="dbacc" value="${x}" ${x === 'public' ? 'checked' : ''}> ${x[0].toUpperCase() + x.slice(1)}</label>`).join('')}
+         </fieldset>
+         <p class="spc-fl-note" style="margin:0">Letters, digits and _ only, starting with a letter. The version belongs to the login this connection uses.</p>`,
+        '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>OK</button>', true);
+      const i = p.querySelector('[data-n]'); i.focus();
+      p.querySelector('[data-cancel]').onclick = p.close;
+      p.querySelector('[data-save]').onclick = async () => {
+        const name = i.value.trim();
+        if (!/^[A-Za-z][A-Za-z0-9_]{0,61}$/.test(name)) { p.err('A version name starts with a letter and has only letters, digits and _.'); return; }
+        try {
+          const j = await flFetch(`${GDBC_URL}/${n.c.id}/versions`, { method: 'POST', json: { name, parent: p.querySelector('[data-p]').value, access: p.querySelector('input[name="dbacc"]:checked').value, description: p.querySelector('[data-d]').value.trim() } });
+          p.close(); topMsg(`${j.version}: version created.`); done();
+        } catch (e) { p.err(e.message); }
+      };
+    }
+    async function dbProps(n) {
+      const rows = [['Name', n.name], ['Type', n.type || '']];
+      if (n.kind === 'dbc') {
+        rows.push(['Instance', n.c.instance], ['Database', n.c.database], ['Authentication', n.c.auth === 'klaes' ? 'KLAES server login' : 'Database authentication: ' + (n.c.username || '')], ['Version', n.c.version || 'DEFAULT']);
+        try { const cat = await dbCatalog(n.c); const its = cat.items || [], c = t => its.filter(i => i.type === t).length;
+          rows.push(['Geodatabase', cat.info.kind === 'esri_sde' ? `Enterprise geodatabase (SDE) · ${cat.info.release || ''}` : 'SQL Server (not an enterprise geodatabase)'],
+            ['Contents', `${c('Feature Dataset')} feature dataset(s), ${c('Feature Class')} feature class(es), ${c('Table')} table(s), ${its.filter(i => /Domain/.test(i.type)).length} domain(s)`],
+            ['Registered as versioned', its.filter(i => i.versioned).length + ' item(s)']); }
+        catch (e) { rows.push(['Connection', 'Could not connect: ' + e.message]); }
+        rows.push(['Last connected', n.c.last_connected_at || '—'], ['Access', 'Read and write: versions, editing, Reconcile and Post']);
+      }
+      const p = flDialog(`<i class="fas fa-circle-info" style="color:#1d4ed8"></i> ${esc(n.name)} Properties`,
+        n.kind === 'dbc' ? `<table class="spc-fl-t"><tbody>${rows.map(([k, x]) => `<tr><td style="width:170px"><b>${esc(k)}</b></td><td>${esc(x)}</td></tr>`).join('')}</tbody></table>` : catDescribe(n),
+        '<button type="button" class="ok" data-cancel>Close</button>', true);
+      p.querySelector('[data-cancel]').onclick = p.close;
+    }
+    const dbRename = n => cwAsk('<i class="fas fa-i-cursor" style="color:#1d4ed8"></i> Rename', 'Name shown in Database Connections:', n.name, async x => {
+      if (!x) return 'Type a name.';
+      try { await flFetch(`${GDBC_URL}/${n.c.id}`, { method: 'PUT', json: { name: x } }); } catch (e) { return e.message; }
+      await dbReload('dbc-' + n.c.id); topMsg(`Connection renamed to ${x}.`);
+    });
+    const dbDelete = n => {
+      const p = flDialog('<i class="fas fa-trash" style="color:#b91c1c"></i> Delete connection', `<p style="margin:0">Delete the connection <b>${esc(n.name)}</b>? Only the saved connection goes: the database itself is not touched.</p>`,
+        '<button type="button" data-cancel>Cancel</button><button type="button" class="ok danger" data-save>Delete</button>', true);
+      p.querySelector('[data-cancel]').onclick = p.close;
+      p.querySelector('[data-save]').onclick = async () => {
+        try { await flFetch(`${GDBC_URL}/${n.c.id}`, { method: 'DELETE' }); } catch (e) { p.err(e.message); return; }
+        p.close(); catState.db.delete(n.c.id); [...catState.open].filter(id => id.startsWith('dbc-' + n.c.id)).forEach(id => catState.open.delete(id));
+        await dbReload('dbconns'); topMsg(`${n.name}: connection deleted.`);
+      };
+    };
+    const dbDisconnect = async n => { catState.db.delete(n.c.id); delete n.kids; [...catState.open].filter(id => id.startsWith('dbc-' + n.c.id)).forEach(id => catState.open.delete(id)); pvCache.clear(); await drawTree(); drawPane(); topMsg(`${n.name}: disconnected.`); };
+    const LATER = 'versioning';
+    function dbMenu(n, ev) {
+      if (n.kind === 'dbconns') return showMenu([{ head: 'Database Connections' },
+        { label: 'Add Database Connection…', icon: 'fa-plus', run: () => dbConnDialog(null) },
+        { label: 'Refresh', icon: 'fa-rotate', hint: 'F5', run: () => cwRefresh(n) }], null, ev);
+      if (n.kind === 'klaes') return showMenu([{ head: n.name },
+        { label: 'Refresh', icon: 'fa-rotate', hint: 'F5', run: () => cwRefresh(n) },
+        // The KLAES geodatabase is versioned (phase 2): its connection's version is the map's (Change Version).
+        { label: 'Geodatabase Connection Properties…', icon: 'fa-code-branch', hint: verCur().full_name, run: () => verChangeDialog().catch(e => topMsg(e.message)) },
+        { label: 'Administer Geodatabase…', icon: 'fa-screwdriver-wrench', run: () => verManager().catch(e => topMsg(e.message)) }, '-',
+        // New / Import / Export on the KLAES geodatabase (2026-11-27, gaps left in phase 1).
+        { head: 'New' },
+        { label: 'Feature Dataset…', icon: 'fa-folder-open', run: () => gdbNewDataset() },
+        { label: 'Feature Class…', icon: 'fa-table-cells', run: () => { d.close(); catNewClass(n); } },
+        { label: 'Table…', icon: 'fa-table', run: () => { d.close(); flEditor(null, { type: 'table', storePreset: { st: 'server' } }); } },
+        { head: 'Import' },
+        { label: 'Feature Class (single)…', icon: 'fa-file-import', run: () => gdbImportDialog(false) },
+        { label: 'Feature Class (multiple)…', icon: 'fa-file-import', run: () => gdbImportDialog(true) },
+        { head: 'Export' },
+        { label: 'To File Geodatabase…', icon: 'fa-database', run: () => gdbExportKlaes() },
+        { head: 'Distributed Geodatabase' },
+        { label: 'Create Replica…', icon: 'fa-clone', run: () => repCreateDialog() },
+        { label: 'Synchronize Changes…', icon: 'fa-cloud-arrow-up', run: () => repSyncDialog() },
+        { label: 'Manage Replicas…', icon: 'fa-boxes-stacked', run: () => repManager() }], null, ev);
+      if (n.kind === 'fl') {
+        const l = n.l, can = VER.sa && !l.local && !l.portal, own = !l.local && !l.portal && l.can_manage;
+        return showMenu([{ head: flName(l) }, { head: 'Manage' },
+          { label: 'Register As Versioned…', icon: 'fa-code-branch', disabled: !can || l.versioned || !!l.plotting_role, hint: !VER.sa ? 'Super Admin' : l.plotting_role ? 'register its plotting layer' : l.versioned ? 'registered' : '', run: () => verRegister(l, true) },
+          { label: 'Unregister As Versioned', icon: 'fa-link-slash', disabled: !can || !l.versioned || !!l.plotting_role, run: () => verRegister(l, false) },
+          { label: l.editor_tracking ? 'Disable Editor Tracking' : 'Enable Editor Tracking…', icon: 'fa-user-clock', disabled: !own || !!l.plotting_role, hint: l.plotting_role ? 'on its plotting layer' : own ? '' : 'its maker or a Super Admin', run: () => gdbTracking(l, !l.editor_tracking) },
+          { label: 'Privileges…', icon: 'fa-user-lock', disabled: !!(l.local || l.portal), hint: l.restricted ? 'restricted' : '', run: () => gdbPrivileges(l) }, '-',
+          { head: 'Export' },
+          { label: 'To File Geodatabase…', icon: 'fa-database', run: () => gdbExportLayer(l, 'gdb').catch(e => topMsg(e.message)) },
+          { label: 'To Shapefile…', icon: 'fa-file-lines', run: () => gdbExportLayer(l, 'shp').catch(e => topMsg(e.message)) }], null, ev);
+      }
+      if (n.kind === 'plt') {
+        const pl = n.p, can = VER.sa && !pl.portal;
+        return showMenu([{ head: pl.alias || pl.name }, { head: 'Manage' },
+          { label: 'Register As Versioned…', icon: 'fa-code-branch', disabled: !can || pl.versioned, hint: !VER.sa ? 'Super Admin' : pl.versioned ? 'registered' : 'with its Points, Lines and Polygon', run: () => verRegister(pl, true) },
+          { label: 'Unregister As Versioned', icon: 'fa-link-slash', disabled: !can || !pl.versioned, run: () => verRegister(pl, false) },
+          { label: pl.editor_tracking ? 'Disable Editor Tracking' : 'Enable Editor Tracking…', icon: 'fa-user-clock', disabled: !pl.can_manage, run: () => gdbTracking(pl, !pl.editor_tracking) },
+          { label: 'Privileges…', icon: 'fa-user-lock', hint: pl.restricted ? 'restricted' : '', run: () => gdbPrivileges(pl) }], null, ev);
+      }
+      // Kunle 2026-11-29 (recordings 143-144): the version items open from one "Version Manager ▸", the new items from
+      // one "New ▸", and Delete sits at the bottom.
+      if (n.kind === 'dbc') return showMenu([{ head: n.name },
+        { label: 'Rename…', icon: 'fa-i-cursor', hint: 'F2', run: () => dbRename(n) },
+        { label: 'Refresh', icon: 'fa-rotate', hint: 'F5', run: () => cwRefresh(n) }, '-',
+        // Read and write since 2026-11-27 (user: "let read and write, there should be version"): versions are made and
+        // deleted here with ArcGIS's own functions. New datasets / classes, Register, Reconcile and Post have no SQL
+        // route in ArcGIS, so they stay in ArcGIS.
+        { label: 'Version Manager', icon: 'fa-code-branch', hint: '▸ ' + (n.c.version && !/^(sde\.)?DEFAULT$/i.test(n.c.version) ? n.c.version : 'DEFAULT'), ...subMenu([{ head: 'Version Manager' },
+          { label: 'Version Manager…', icon: 'fa-code-branch', hint: n.c.version && !/^(sde\.)?DEFAULT$/i.test(n.c.version) ? 'reading ' + n.c.version : 'reading DEFAULT', run: () => dbGdbProps(n) },
+          { label: 'Create Version…', icon: 'fa-plus', run: async () => { try { const j = await flFetch(`${GDBC_URL}/${n.c.id}/versions`); if (j.kind !== 'esri_sde') { topMsg('Not an enterprise geodatabase: it has no versions.'); return; } dbNewVersion(n, j.versions.map(r => r.full_name || r.name), 'sde.DEFAULT', () => dbGdbProps(n)); } catch (e) { topMsg(e.message); } } },
+          { label: 'Reconcile / Post…', icon: 'fa-code-merge', disabled: !n.c.version || /^(sde\.)?DEFAULT$/i.test(n.c.version), hint: !n.c.version || /^(sde\.)?DEFAULT$/i.test(n.c.version) ? 'choose a version first' : n.c.version + ' with its parent', run: () => dbReconcile(n) }]) },
+        { label: 'New', icon: 'fa-plus', hint: '▸', ...subMenu([{ head: 'New' },
+          { label: 'Feature Dataset…', icon: 'fa-folder-open', run: () => dbNewKlaesDataset(n) },
+          { label: 'Feature Class…', icon: 'fa-table-cells', run: () => dbNewKlaesClass(n, null) }]) },
+        { label: 'Administer Geodatabase…', icon: 'fa-screwdriver-wrench', run: () => arcAdmin(n).catch(e => topMsg(e.message)) }, '-',
+        { label: 'Connect', icon: 'fa-plug', disabled: catState.db.has(n.c.id), run: async () => { catState.open.add(n.id); await drawTree(); drawPane(); } },
+        { label: 'Disconnect', icon: 'fa-link-slash', disabled: !catState.db.has(n.c.id), run: () => dbDisconnect(n) },
+        { label: 'Connection Properties…', icon: 'fa-sliders', run: () => dbConnDialog(n.c) },
+        { label: 'Geodatabase Connection Properties…', icon: 'fa-code-branch', run: () => dbGdbProps(n) }, '-',
+        { label: 'Properties…', icon: 'fa-circle-info', run: () => dbProps(n) }, '-',
+        { label: 'Delete', icon: 'fa-trash', danger: true, run: () => dbDelete(n) }], null, ev);
+      return showMenu([{ head: dbShort(n.name) },
+        ...(n.kind === 'dbclass' ? [{ label: 'Add to map', icon: 'fa-plus', run: async () => { try { await catAddToMap(n); } catch (e) { topMsg(e.message); } } }] : []),
+        { label: 'Refresh', icon: 'fa-rotate', hint: 'F5', run: () => cwRefresh(n) }, '-',
+        ...(n.kind === 'dbclass' ? srcExportItems(n) : []),
+        ...(n.kind === 'dbfds' && n.item.klaes ? [{ head: 'New' }, { label: 'Feature Class…', icon: 'fa-table-cells', run: () => dbNewKlaesClass(n, n.item.name) }] : []),
+        { head: 'Manage' }, dbRegisteredItem(n),
+        ...(n.item && n.item.klaes ? [{ label: 'Delete', icon: 'fa-trash-can', danger: true, hint: n.kind === 'dbfds' ? 'only when empty' : 'the table and its features', run: () => dbDeleteKlaes(n) }] : []), '-',
+        { label: 'Properties…', icon: 'fa-circle-info', run: () => dbProps(n) }], null, ev);
+    }
+    // Register As Versioned on an ArcGIS class, table or feature dataset: ArcGIS registers a feature dataset as a
+    // whole (every class in it together), so the item says whether it is registered and, inside a dataset, that it
+    // went with its dataset. Registering is done in ArcGIS.
+    function dbRegisteredItem(n) {
+      const cat = catState.dbDone.get(n.c && n.c.id), its = (cat && cat.items) || [];
+      if (n.kind === 'dbfds' && !(n.item && n.item.klaes)) {
+        const kids = its.filter(i => i.dataset === n.item.name && i.type === 'Feature Class'), reg = kids.filter(i => i.versioned).length;
+        if (kids.length && reg === kids.length) return { label: 'Registered As Versioned', icon: 'fa-circle-check', hint: `all ${kids.length} classes`, run: () => topMsg(`${dbShort(n.item.name)}: all ${kids.length} feature classes registered as versioned, together.`) };
+        const txt = !kids.length ? 'no feature classes' : reg ? `${reg} of ${kids.length} classes registered` : 'none of its classes';
+        return { label: reg ? 'Partly Registered As Versioned' : 'Not Registered As Versioned', icon: 'fa-circle-minus', hint: txt, run: () => topMsg(`${dbShort(n.item.name)}: ${txt}.`) };
+      }
+      const it = n.item || {};
+      if (it.klaes) return { label: 'Not Registered As Versioned', icon: 'fa-circle-minus', hint: n.kind === 'dbfds' ? 'a KLAES feature dataset' : 'made in KLAES: edited directly', run: () => topMsg(`${it.name}: made in KLAES, edited directly (not versioned).`) };
+      if (it.versioned) return { label: 'Registered As Versioned', icon: 'fa-circle-check', hint: it.dataset ? 'with its feature dataset' : 'registered', run: () => topMsg(`${dbShort(it.name)}: registered as versioned${it.dataset ? ' with its feature dataset ' + dbShort(it.dataset) : ''}.`) };
+      const book = /_(Jobs|JobObjects|IDSequencer)$/i.test(dbShort(it.name || ''));
+      return { label: 'Not Registered As Versioned', icon: 'fa-circle-minus', hint: book ? 'parcel fabric bookkeeping table: never versioned' : 'not versioned',
+        run: () => topMsg(`${dbShort(it.name || n.name)}: not registered as versioned${book ? ' (a parcel fabric bookkeeping table, never versioned)' : ''}.`) };
+    }
+    // Right-click menu on the tree (user, 2026-11-26, ArcCatalog's): Folder Connections, a connected folder, a sub-folder.
+    function cwMenu(n, ev) {
+      if (n.kind === 'folders') return showMenu([
+        { label: 'Connect To Folder…', icon: 'fa-folder-plus', disabled: !flCanPick(), run: cwConnect },
+        { label: 'Refresh', icon: 'fa-rotate', hint: 'F5', run: () => cwRefresh(n) }], null, ev);
+      const conn = n.conn !== undefined, canW = flCanPick();
+      showMenu([
+        { head: n.name },
+        ...(conn ? [{ label: 'Disconnect Folder', icon: 'fa-link-slash', run: () => cwDisconnect(n) }, { label: 'Rename…', icon: 'fa-i-cursor', hint: 'F2', run: () => cwRename(n) }] : []),
+        { label: 'Refresh', icon: 'fa-rotate', hint: 'F5', run: () => cwRefresh(n) }, '-',
+        { label: 'New Folder…', icon: 'fa-folder-plus', disabled: !canW, run: () => cwNewFolder(n) },
+        { label: 'New File Geodatabase…', icon: 'fa-database', disabled: !canW, run: () => cwNewGdb(n) },
+        { label: 'New Shapefile…', icon: 'fa-file-lines', disabled: !canW, run: () => { d.close(); catNewClass(n); } }, '-',
+        { label: 'Properties…', icon: 'fa-circle-info', run: () => cwProps(n) }], null, ev);
+    }
+    tree.addEventListener('contextmenu', ev => {
+      const r = ev.target.closest('[data-cw]'), n = r && byId.get(r.dataset.cw);
+      if (n && (n.kind === 'dbadd')) { ev.preventDefault(); return; }
+      if (n && (['dbconns', 'dbc', 'dbfds', 'dbdoms', ...DB_DATA].includes(n.kind) || ((n.kind === 'klaes' || (n.kind === 'fl' && !n.l.local) || (n.kind === 'plt' && n.p && !n.p.local)) && GDBC_URL))) { ev.preventDefault(); pick(n.id); dbMenu(n, ev); return; }
+      // A file geodatabase class, shapefile or file on the computer: Export it (into KLAES, or to a .gdb / .shp).
+      if (n && ['gdbclass', 'shp', 'file'].includes(n.kind) && GDBC_URL) { ev.preventDefault(); pick(n.id); showMenu([{ head: n.name },
+        { label: 'Add to map', icon: 'fa-plus', run: async () => { try { await catAddToMap(n); } catch (e) { topMsg(e.message); } } }, '-', ...srcExportItems(n)], null, ev); return; }
+      if (n && ['folders', 'folder'].includes(n.kind)) { ev.preventDefault(); pick(n.id); cwMenu(n, ev); return; }
+      // Every other item (Kano GIS, Layers on this computer, a KLAES or file geodatabase and its datasets, Domains,
+      // a layer kept on this computer) gets the menu ArcCatalog gives every node (user, 2026-11-27: right-click did
+      // nothing on them): Add to map where it can go on the map, New Feature Class where one can be made, Refresh,
+      // Properties.
+      if (!n || n.kind === 'dbadd') return;
+      ev.preventDefault(); pick(n.id);
+      const addable = ['fl', 'plt', 'gisl', 'gdbclass', 'shp', 'file'].includes(n.kind);
+      const canNew = ['sgdb', 'sfds', 'gdb', 'fds'].includes(n.kind) && (n.kind.startsWith('s') || flCanPick());
+      showMenu([{ head: n.name },
+        ...(n.kind === 'gdb' && GDBC_URL ? [{ label: 'Import to KLAES Server…', icon: 'fa-file-import', hint: 'every feature class in it, in one geodatabase', run: () => gdbImportAll(n) }, '-'] : []),
+        ...(addable ? [{ label: 'Add to map', icon: 'fa-plus', run: async () => { try { await catAddToMap(n); } catch (e) { topMsg(e.message); } } }] : []),
+        ...(canNew && !['sgdb', 'sfds'].includes(n.kind) ? [{ label: 'New Feature Class…', icon: 'fa-table-cells', run: () => { d.close(); catNewClass(n); } }] : []),
+        ...(n.kind === 'sgdb' ? [
+          { label: 'New', icon: 'fa-plus', hint: '▸', ...subMenu([{ head: 'New' },
+            { label: 'Feature Dataset…', icon: 'fa-folder-open', hint: 'a group of layers', run: () => gdbNewDataset(n.g) },
+            { label: 'Feature Class…', icon: 'fa-table-cells', hint: 'a layer', run: () => { d.close(); catNewClass(n); } },
+            { label: 'Table…', icon: 'fa-table', run: () => { d.close(); flEditor(null, { type: 'table', storePreset: { st: 'srvgdb', sg: n.g } }); } }]) },
+          ...(GV_URL ? [{ label: 'Version Manager', icon: 'fa-code-branch', hint: '▸ ' + verCur().full_name, ...subMenu([{ head: 'Version Manager' },
+            { label: 'Version Manager…', icon: 'fa-code-branch', run: () => verManager().catch(e => topMsg(e.message)) },
+            { label: 'Create Version…', icon: 'fa-plus', run: () => verNewDialog() },
+            { label: 'Change Version…', icon: 'fa-right-left', hint: verCur().full_name, run: () => verChangeDialog().catch(e => topMsg(e.message)) }]) }] : []), '-'] : []),
+        ...(n.kind === 'sfds' ? srvDatasetItems(n, () => d.close()) : []),
+        { label: 'Refresh', icon: 'fa-rotate', hint: 'F5', run: () => cwRefresh(n) }, '-',
+        { label: 'Properties…', icon: 'fa-circle-info', run: () => dbProps(n) }], null, ev);
+    });
+    // F5 / F2 on the selected node, as ArcCatalog.
+    d.addEventListener('keydown', ev => {
+      const n = byId.get(catState.sel); if (!n || ev.target.closest('input, textarea, select')) return;
+      if (ev.key === 'F5') { ev.preventDefault(); cwRefresh(n); }
+      else if (ev.key === 'F2' && n.conn !== undefined) { ev.preventDefault(); cwRename(n); }
+      else if (ev.key === 'F2' && n.kind === 'dbc') { ev.preventDefault(); dbRename(n); }
+    });
+    // Add to map (2026-11-27: "I click on it but I don't see any progress"): a spinner while the shapes are read (a big
+    // database class takes a while), then what was added; the map zooms to it.
+    d.querySelector('[data-cw-add]').onclick = async ev => {
+      const b = ev.currentTarget, n = byId.get(catState.sel), st = d.querySelector('[data-cw-status]'); if (!n) return;
+      const was = b.innerHTML, cnt = n.item && n.item.count != null ? Number(n.item.count) : null;
+      b.disabled = true; b.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Adding…';
+      st.className = 'cw-status'; st.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Reading ${esc(dbShort ? dbShort(n.name) : n.name)}${cnt ? ` (${cnt.toLocaleString()} record${cnt === 1 ? '' : 's'}${cnt > 20000 ? ': the first 20,000 are sent' : ''})` : ''}…`;
+      try {
+        await catAddToMap(n);
+        const msg = ($('topMsg') || {}).textContent || `${n.name}: added to the map.`;
+        st.className = 'cw-status ok'; st.innerHTML = `<i class="fas fa-circle-check"></i> ${esc(msg)}${d.classList.contains('dock') ? '' : ' Close or dock the Catalog to see it.'}`;
+      } catch (e) { st.className = 'cw-status err'; st.innerHTML = `<i class="fas fa-triangle-exclamation"></i> ${esc(e.message)}`; topMsg(e.message); }
+      b.innerHTML = was; b.disabled = false;
+    };
     d.querySelector('[data-cw-new]').onclick = () => { const n = byId.get(catState.sel); if (n) { d.close(); catNewClass(n); } };
     d.querySelector('[data-cw-dl]').onclick = async ev => { const b = ev.currentTarget, n = byId.get(catState.sel); if (!n || n.kind !== 'sgdb') return;
       b.disabled = true; try { await flSrvGdbDownload(n.g); } catch (e) { topMsg('The geodatabase was not downloaded: ' + e.message); } b.disabled = false; };
     await drawTree(); drawPane();
   }
+  /* ---------- Versioning (Kunle, 2026-11-27, Recordings 107 / 112 and the ArcMap Versioning toolbar; plan
+   | docs/plans/SURVEY_SDE_VERSIONING_PLAN.md phase 2). Layers registered as versioned show as the chosen version sees
+   | them and are edited only in a version: everyone works in their own version (DEFAULT is protected), Reconcile pulls
+   | the parent's changes in (a feature changed on both sides is a conflict), Post (Super Admin) pushes them up.
+   | The chosen version is kept per browser. ---------- */
+  // The portal (2026-11-27) has versioning without Database Connections: its own base URL.
+  const GV_URL = GDBC_URL ? GDBC_URL.replace(/\/connections$/, '') : (FL_PORTAL && root.dataset.gdbVer) || '';
+  const VER_KEY = 'spc-gdb-version';
+  const VER = { id: 1, list: [], registered: [], sa: false, hist: null };
+  const verCur = () => VER.hist ? { id: 1, full_name: VER.hist.label, is_default: true, parent_id: null, historical: true }
+    : VER.list.find(v => v.id === VER.id) || { id: 1, full_name: 'KLAES.DEFAULT', is_default: true, parent_id: null };
+  const verName = id => (VER.list.find(v => v.id === id) || {}).full_name || ('#' + id);
+  const flById = id => (typeof FL !== 'undefined' ? FL.find(l => String(l.id) === String(id) && !l.local) : null);
+  const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Edits of a versioned layer go to the chosen version (the same forms and buttons as always).
+  window.__spcVerRewrite = (url, opts) => {
+    if (!GV_URL || !FL_URL) return url;
+    const method = String(opts.method || 'GET').toUpperCase(), base = FL_URL.replace(/\/feature-layers$/, '');
+    // A historical version (2026-11-27): DEFAULT as at a moment, read only.
+    if (VER.hist) {
+      if (method === 'GET' && url === FL_URL) return FL_URL + (VER.hist.marker ? '?historical=' + VER.hist.marker : '?moment=' + encodeURIComponent(VER.hist.moment));
+      const hit = method !== 'GET' && (url.match(new RegExp('^' + reEsc(FL_URL) + '/(\\d+)/(features|plot|features/bulk)$')) || []);
+      const lid = hit[1], v = lid && (flById(lid) || (typeof FLP !== 'undefined' ? FLP.find(x => String(x.id) === lid) : null));
+      if ((v && v.versioned) || (method !== 'GET' && /\/layer-features\/-?\d+$/.test(url) && (typeof FL !== 'undefined' ? FL : []).some(x => x.versioned && (x.features?.features || []).some(f => url.endsWith('/layer-features/' + f.properties._fid)))))
+        throw new Error(`${VER.hist.label} is read only: Change Version to a transactional version to edit.`);
+      return url;
+    }
+    if (VER.id === 1) return url;
+    if (method === 'GET' && url === FL_URL) return FL_URL + '?version=' + VER.id;
+    let m = url.match(new RegExp('^' + reEsc(FL_URL) + '/(\\d+)/features$'));
+    if (m && method === 'POST' && flById(m[1])?.versioned) return `${GV_URL}/versions/${VER.id}/layers/${m[1]}/features`;
+    // Field Calculator / Calculate Geometry on a versioned layer: into the version (phase 3).
+    m = url.match(new RegExp('^' + reEsc(FL_URL) + '/(\\d+)/features/bulk$'));
+    if (m && flById(m[1])?.versioned) return `${GV_URL}/versions/${VER.id}/layers/${m[1]}/features/bulk`;
+    // Plot into a versioned plotting layer: the server puts it in this version.
+    if (/\/plot$/.test(url) && opts.json) { opts.json.version = VER.id; return url; }
+    m = url.match(new RegExp('^' + reEsc(base) + '/layer-features/(-?\\d+)$'));
+    if (m) {
+      const l = (typeof FL !== 'undefined' ? FL : []).find(x => !x.local && x.versioned && (x.features?.features || []).some(f => String(f.properties._fid) === m[1]));
+      if (l) {
+        if (opts.json) opts.json.layer = l.id; else if (opts.body instanceof FormData) opts.body.append('layer', l.id);
+        return `${GV_URL}/versions/${VER.id}/features/${m[1]}`;
+      }
+    }
+    return url;
+  };
+  async function verLoad() {
+    const j = await flFetch(GV_URL + '/versions');
+    VER.list = j.versions || []; VER.registered = j.registered || []; VER.sa = !!j.super_admin; VER.mode = j.create_mode || 'anyone';
+    if (!VER.list.some(v => v.id === VER.id)) VER.id = 1;
+    verUi();
+  }
+  function verUi() {
+    const c = verCur(), lab = $('verCur');
+    if (lab) { lab.textContent = c.full_name; lab.title = `The versioned layers show ${c.full_name}${c.historical ? ' (a historical version: read only)' : c.is_default ? ' (protected: Change Version to edit them)' : ''}`; }
+    if (!GIS_ADMIN) { if (lab) lab.title = c.is_default ? 'The versioned layers show DEFAULT (read only). A Super Admin makes a version for you to edit them.' : `You work in ${c.full_name}, made for you by a Super Admin, who reconciles and posts it.`; return; }
+    const dflt = !!c.is_default;
+    if ($('verReconcile')) $('verReconcile').disabled = dflt;
+    if ($('verPost')) { $('verPost').disabled = dflt || !VER.sa; $('verPost').title = VER.sa ? 'Post: push this version\'s changes into its parent (reconcile first)' : 'Post: only a Super Admin posts (decision 3)'; }
+    if ($('verConflicts')) $('verConflicts').disabled = dflt;
+    if ($('verChanges')) $('verChanges').disabled = dflt;
+  }
+  // Read the versioned layers again as the chosen version sees them (Refresh, Change Version, after Reconcile / Post).
+  async function verReload(quiet) {
+    if (!FL_URL) return;
+    try {
+      const j = await flFetch(FL_URL);
+      (j.layers || []).forEach(n => { const l = flById(n.id); if (!l) return; const was = !!l.versioned; l.versioned = !!n.versioned;
+        if (n.versioned || was) { l.features = n.features; flRefreshLayer(l); } });
+      if (!quiet) topMsg(`Versioned layers: ${verCur().full_name}.`);
+    } catch (e) { topMsg('The versioned layers could not be read: ' + e.message); }
+  }
+  async function verSet(id) {
+    VER.id = id; VER.hist = null; try { localStorage.setItem(VER_KEY, String(id)); } catch (_) { /* private window */ }
+    verUi(); srvGdbGroupsRename(); renderToc(); await verReload(true);
+    topMsg(`Change Version: ${verCur().full_name}${verCur().is_default ? ' (protected: versioned layers cannot be edited here)' : ''}.`);
+  }
+  const verRows = (list, cur) => list.map(v => `<tr data-v="${v.id}" style="cursor:pointer${v.id === cur ? ';background:#dbeafe' : ''}"><td>${esc(v.name)}</td><td>${esc(v.owner)}</td><td>${esc(v.access)}</td><td>${esc(v.parent_id ? verName(v.parent_id) : '')}</td><td>${esc(String(v.modified || '').slice(0, 16))}</td></tr>`).join('');
+  async function verChangeDialog() {
+    await verLoad();
+    let pick = VER.id, kind = VER.hist ? 'hist' : 'tx', hm = VER.hist && VER.hist.marker ? VER.hist.marker : null, markers = [];
+    try { markers = (await flFetch(GV_URL + '/historical')).markers || []; } catch (_) { /* before the tables exist */ }
+    const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const p = flDialog('<i class="fas fa-right-left" style="color:#1d4ed8"></i> Change Version',
+      `<div class="spc-fl-tabs" role="tablist"><button type="button" data-k="tx">Transactional</button><button type="button" data-k="hist">Historical</button></div>
+       <div data-tx><p class="spc-fl-note" style="margin:0 0 6px">Choose the version the versioned layers show. You edit them in your own version; DEFAULT is protected.</p>
+       <div class="cw-pvtable" style="max-height:300px"><table class="spc-fl-t"><thead><tr><th>Name</th><th>Owner</th><th>Access</th><th>Parent</th><th>Modified</th></tr></thead><tbody data-rows>${verRows(VER.list, pick)}</tbody></table></div></div>
+       <div data-hist hidden><p class="spc-fl-note" style="margin:0 0 6px">A historical version is DEFAULT as it stood at a moment: read only. Its history begins when a layer was registered as versioned (and Compress keeps only what the markers need).</p>
+         <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="radio" name="vhk" value="m" ${VER.hist && !VER.hist.marker ? '' : 'checked'}> Historical marker</label>
+         <div class="cw-pvtable" style="max-height:200px"><table class="spc-fl-t"><thead><tr><th>Name</th><th>Moment</th><th>Made by</th></tr></thead><tbody data-hrows></tbody></table></div>
+         <label style="display:flex;align-items:center;gap:6px;font-weight:500;margin-top:6px"><input type="radio" name="vhk" value="d" ${VER.hist && !VER.hist.marker ? 'checked' : ''}> Historical date and time</label>
+         <input type="datetime-local" data-moment max="${now}" value="${esc(VER.hist && VER.hist.moment ? String(VER.hist.moment).replace(' ', 'T').slice(0, 16) : now)}" style="border:1.5px solid #d1d5db;border-radius:7px;padding:6px 8px"></div>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>OK</button>');
+    const draw = () => {
+      p.querySelectorAll('[data-k]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.k === kind)));
+      p.querySelector('[data-tx]').hidden = kind !== 'tx'; p.querySelector('[data-hist]').hidden = kind !== 'hist';
+      p.querySelector('[data-rows]').innerHTML = verRows(VER.list, pick); p.querySelectorAll('[data-v]').forEach(tr => { tr.onclick = () => { pick = +tr.dataset.v; draw(); }; tr.ondblclick = () => { pick = +tr.dataset.v; ok(); }; });
+      p.querySelector('[data-hrows]').innerHTML = markers.map(m => `<tr data-m="${m.id}" style="cursor:pointer${m.id === hm ? ';background:#dbeafe' : ''}"><td>${esc(m.name)}</td><td>${esc(String(m.moment).slice(0, 16))}</td><td>${esc(m.by || '')}</td></tr>`).join('') || '<tr><td colspan="3">No historical markers yet (a Super Admin makes them in the Version Manager).</td></tr>';
+      p.querySelectorAll('[data-m]').forEach(tr => tr.onclick = () => { hm = +tr.dataset.m; p.querySelector('[name=vhk][value=m]').checked = true; draw(); });
+    };
+    const ok = async () => {
+      if (kind === 'tx') { p.close(); await verSet(pick); return; }
+      const byMarker = p.querySelector('[name=vhk]:checked').value === 'm';
+      if (byMarker && !hm) { p.err('Choose a historical marker, or a date and time.'); return; }
+      const m = markers.find(x => x.id === hm), mo = p.querySelector('[data-moment]').value;
+      if (!byMarker && !mo) { p.err('Type the date and time.'); return; }
+      VER.hist = byMarker ? { marker: hm, label: 'Historical: ' + m.name } : { moment: mo.replace('T', ' ') + ':00', label: 'Historical: ' + mo.replace('T', ' ') };
+      p.close(); verUi(); await verReload(true);
+      topMsg(`Change Version: ${VER.hist.label} (DEFAULT as it stood then, read only).`);
+    };
+    p.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { kind = b.dataset.k; draw(); });
+    draw();
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = ok;
+  }
+  async function verNewDialog(parentId) {
+    parentId = parentId || VER.id;
+    // Configurable Entries > Survey Versions (2026-11-27): who may create versions. A Super Admin is never limited.
+    if (VER.mode === 'super_admin' && !VER.sa) { topMsg('Only a Super Admin creates versions (Configurable Entries > Survey Versions).'); return; }
+    const perPlan = VER.mode === 'per_plan', planHere = /^\d+$/.test(root.dataset.flPlan || '') ? root.dataset.flPlan : '';   // the plan this map is open on
+    const p = flDialog('<i class="fas fa-code-branch" style="color:#1d4ed8"></i> Create New Version',
+      `<p class="spc-fl-note" style="margin:0">A child of <b>${esc(verName(parentId))}</b>: identical to it when made.</p>
+       ${VER.mode === 'per_person' && !VER.sa ? '<p class="spc-fl-note" style="margin:0">One version per person: you can hold one version at a time.</p>' : ''}
+       ${perPlan ? `<label>Survey plan${VER.sa ? ' (optional for a Super Admin)' : ''}<input type="text" data-plan maxlength="40" placeholder="e.g. SPU-2026-0005" value="${planHere ? '#' + planHere : ''}"></label>
+       <p class="spc-fl-note" style="margin:0">One version per survey plan: the version belongs to this plan. Leave the name empty to name it after the plan.</p>` : ''}
+       ${VER.sa && !FL_PORTAL ? `<label>Version for<input type="text" data-for list="spc-verFor" autocomplete="off" placeholder="Me (type a name, username or email for someone else)"><datalist id="spc-verFor"></datalist></label>
+       <p class="spc-fl-note" style="margin:0" data-for-note>The version is theirs: their map opens in it and their edits go into it. You reconcile and post it.</p>` : ''}
+       <label>Name<input type="text" data-n maxlength="64" placeholder="${perPlan ? 'e.g. SPU_2026_0005' : 'e.g. Kunle'}"></label>
+       <label>Description<input type="text" data-d maxlength="255"></label>
+       <fieldset style="border:1px solid #e5e7eb;border-radius:8px;padding:8px 12px;display:flex;gap:16px"><legend style="font-weight:700;font-size:13px;padding:0 4px">Permission</legend>
+         ${['private', 'protected', 'public'].map(a => `<label style="display:flex;align-items:center;gap:5px;font-weight:500"><input type="radio" name="vacc" value="${a}" ${a === 'private' ? 'checked' : ''}> ${a[0].toUpperCase() + a.slice(1)}</label>`).join('')}</fieldset>
+       <p class="spc-fl-note" style="margin:0">Private: only you see and edit it. Protected: everyone sees it, only you edit it. Public: everyone sees and edits it.</p>
+       <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="checkbox" data-ch checked> Change to the new version</label>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>OK</button>', true);
+    p.querySelector('[data-n]').focus();
+    p.querySelector('[data-cancel]').onclick = p.close;
+    // Version for: the people found as the Super Admin types (2 letters or more); "label (username)" picks one.
+    const forEl = p.querySelector('[data-for]'), people = new Map();
+    const forLabel = x => `${x.name}${x.username ? ' (' + x.username + ')' : ''}`;
+    const forId = () => { const v = forEl ? forEl.value.trim() : ''; return v ? (people.get(v) || null) : 0; };   // 0 = me, null = not one of the list
+    if (forEl) {
+      const note = p.querySelector('[data-for-note]'); note.hidden = true;
+      let seq = 0, tm = 0;
+      forEl.oninput = () => {
+        clearTimeout(tm);
+        const q = forEl.value.trim(), picked = forId();
+        note.hidden = !picked; if (picked) p.querySelector('[data-ch]').checked = false;
+        if (q.length < 2 || picked) return;
+        tm = setTimeout(async () => {
+          const n = ++seq;
+          try {
+            const j = await flFetch(`${GV_URL}/versions/people?q=${encodeURIComponent(q)}`);
+            if (n !== seq) return;
+            p.querySelector('#spc-verFor').innerHTML = (j.people || []).map(x => { people.set(forLabel(x), x.id); return `<option value="${esc(forLabel(x))}">${esc(x.email || '')}</option>`; }).join('');
+          } catch (_) { /* the list stays as it was */ }
+        }, 250);
+      };
+    }
+    p.querySelector('[data-save]').onclick = async ev => {
+      const b = ev.currentTarget; b.disabled = true;
+      try {
+        const pl = perPlan ? p.querySelector('[data-plan]').value.trim().replace(/^#/, '') : '';
+        if (perPlan && !pl && !VER.sa) { p.err('Type the survey plan (SPU-…).'); b.disabled = false; return; }
+        const who = forId();
+        if (who === null) { p.err('Version for: choose a person from the list, or leave it empty for yourself.'); b.disabled = false; return; }
+        const j = await flFetch(GV_URL + '/versions', { method: 'POST', json: { parent_id: parentId, name: p.querySelector('[data-n]').value.trim(), description: p.querySelector('[data-d]').value.trim(),
+          access: p.querySelector('[name=vacc]:checked').value, ...(pl ? { plan: pl } : {}), ...(who ? { for_user: who } : {}) } });
+        p.close(); await verLoad();
+        topMsg(`${j.version.full_name}: version made${who ? ' for ' + forEl.value.trim() : ''} (child of ${verName(parentId)}).`);
+        if (p.querySelector('[data-ch]').checked) await verSet(j.version.id);
+      } catch (e) { p.err(e.message); b.disabled = false; }
+    };
+  }
+  async function verReconcileDialog() {
+    const c = verCur(); if (c.is_default) return;
+    const p = flDialog('<i class="fas fa-code-merge" style="color:#1d4ed8"></i> Reconcile',
+      `<p style="margin:0">Pull the changes made in <b>${esc(verName(c.parent_id))}</b> (the target version) into <b>${esc(c.full_name)}</b>.</p>
+       <label>Target Version<input type="text" value="${esc(verName(c.parent_id))}" readonly></label>
+       <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="checkbox" data-abort> Abort if conflicts are detected</label>
+       <fieldset style="border:1px solid #e5e7eb;border-radius:8px;padding:8px 12px;display:grid;gap:4px"><legend style="font-weight:700;font-size:13px;padding:0 4px">Conflict Definition</legend>
+         <label style="display:flex;align-items:center;gap:5px;font-weight:500"><input type="radio" name="vdef" value="object" checked> By Object (by row)</label>
+         <label style="display:flex;align-items:center;gap:5px;font-weight:500" title="A feature changed on both sides is a conflict only when both changed the same field (or both the shape)"><input type="radio" name="vdef" value="attribute"> By Attribute (by column)</label></fieldset>
+       <fieldset style="border:1px solid #e5e7eb;border-radius:8px;padding:8px 12px;display:grid;gap:4px"><legend style="font-weight:700;font-size:13px;padding:0 4px">Conflict Resolution</legend>
+         <label style="display:flex;align-items:center;gap:5px;font-weight:500"><input type="radio" name="vpol" value="target" checked> In favor of the Target Version</label>
+         <label style="display:flex;align-items:center;gap:5px;font-weight:500"><input type="radio" name="vpol" value="edit"> In favor of the Edit Version</label></fieldset>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>OK</button>', true);
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = async ev => {
+      const b = ev.currentTarget; b.disabled = true;
+      try {
+        const j = await flFetch(`${GV_URL}/versions/${c.id}/reconcile`, { method: 'POST', json: { policy: p.querySelector('[name=vpol]:checked').value, abort: p.querySelector('[data-abort]').checked, definition: p.querySelector('[name=vdef]:checked').value } });
+        p.close(); await verLoad(); await verReload(true);
+        const n = (j.conflicts || []).length;
+        if (j.aborted) topMsg(`Reconcile stopped: ${n} conflict(s) found and nothing was changed. Reconcile again without "Abort if conflicts are detected" to see them.`);
+        else { topMsg(`Reconciled with ${verName(c.parent_id)}: ${j.pulled} change(s) from the target${j.merged ? `, ${j.merged} merged by attribute` : ''}${n ? `, ${n} conflict(s)` : ', no conflicts'}.`); if (n) verConflicts(); }
+      } catch (e) { p.err(e.message); b.disabled = false; }
+    };
+  }
+  function verPost() {
+    const c = verCur(); if (c.is_default || !VER.sa) return;
+    const p = flDialog('<i class="fas fa-upload" style="color:#1d4ed8"></i> Post', `<p style="margin:0">Post the changes in <b>${esc(c.full_name)}</b> into <b>${esc(verName(c.parent_id))}</b>?</p>
+      <p class="spc-fl-note" style="margin:0">The version must be reconciled first, with nothing new on ${esc(verName(c.parent_id))} since.</p>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>Post</button>', true);
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = async ev => {
+      const b = ev.currentTarget; b.disabled = true;
+      try { const j = await flFetch(`${GV_URL}/versions/${c.id}/post`, { method: 'POST' }); p.close(); await verLoad(); await verReload(true);
+        topMsg(`Posted to ${verName(c.parent_id)}: ${j.inserted} added, ${j.updated} changed, ${j.deleted} deleted.`); }
+      catch (e) { p.err(e.message); b.disabled = false; }
+    };
+  }
+  function verZoom(g) {
+    if (!g || !mapReady) return;
+    const bb = new maplibregl.LngLatBounds(); let any = false;
+    lyrParts(g, c => { bb.extend(c); any = true; }, () => {});
+    if (any) map.fitBounds(bb, { padding: 80, maxZoom: 19.5, duration: 500 });
+  }
+  const verVals = f => f ? Object.assign({}, f.v || {}) : null;
+  async function verConflicts() {
+    const c = verCur(); if (c.is_default) return;
+    let j; try { j = await flFetch(`${GV_URL}/versions/${c.id}/conflicts`); } catch (e) { topMsg(e.message); return; }
+    const list = j.conflicts || [];
+    let sel = list[0]?.id;
+    const p = flDialog('<i class="fas fa-triangle-exclamation" style="color:#d97706"></i> Conflicts',
+      `<div style="display:grid;grid-template-columns:240px 1fr;gap:12px;min-height:260px">
+         <div class="cw-pvtable" style="max-height:360px" data-list></div><div data-detail></div></div>`,
+      '<button type="button" class="ok" data-cancel>Close</button>');
+    p.querySelector('.spc-fl-dlg').classList.add('wide');
+    const RES = { edit: 'Pre-reconcile (edit version)', target: 'Conflict (target version)', ancestor: 'Common ancestor' };
+    const draw = () => {
+      p.querySelector('[data-list]').innerHTML = list.length ? `<table class="spc-fl-t"><thead><tr><th>Layer</th><th>Feature</th><th>Stands</th></tr></thead><tbody>${list.map(x => `<tr data-c="${x.id}" style="cursor:pointer${x.id === sel ? ';background:#dbeafe' : ''}"><td>${esc(x.layer)}</td><td>${x.fid} <small>${esc(x.kind)}</small></td><td>${esc(x.resolution || '')}</td></tr>`).join('')}</tbody></table>`
+        : `<p class="spc-fl-note">${j.reconcile ? 'The last reconcile found no conflicts.' : 'This version has not been reconciled yet.'}</p>`;
+      p.querySelectorAll('[data-c]').forEach(tr => tr.onclick = () => { sel = +tr.dataset.c; draw(); });
+      const x = list.find(y => y.id === sel), box = p.querySelector('[data-detail]');
+      if (!x) { box.innerHTML = ''; return; }
+      const cols = [['edit', x.edit], ['target', x.target], ['ancestor', x.ancestor]], keys = [...new Set(cols.flatMap(([, f]) => Object.keys(verVals(f) || {})))];
+      const cell = (f, k) => f ? esc(String((f.v || {})[k] ?? '')) : '<i style="color:#b91c1c">deleted</i>';
+      box.innerHTML = `<p style="margin:0 0 6px"><b>${esc(x.layer)}</b> · feature ${x.fid} · ${esc(x.kind)} · now: <b>${esc(RES[x.resolution] || x.resolution || '')}</b></p>
+        <div class="cw-pvtable" style="max-height:250px"><table class="spc-fl-t"><thead><tr><th>Field</th>${cols.map(([k]) => `<th>${esc(RES[k])}</th>`).join('')}</tr></thead>
+          <tbody>${keys.map(k => `<tr><td><b>${esc(k)}</b></td>${cols.map(([, f]) => `<td>${cell(f, k)}</td>`).join('')}</tr>`).join('')}
+          <tr><td><b>Shape</b></td>${cols.map(([, f]) => `<td>${f ? esc(f.g?.type || '') : '—'}</td>`).join('')}</tr></tbody></table></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${cols.map(([k, f]) => `<button type="button" class="spc-lp-btn" data-with="${k}">Replace With ${k === 'edit' ? 'Edit' : k === 'target' ? 'Target' : 'Ancestor'}</button><button type="button" class="spc-lp-btn" data-zoom="${k}" ${f ? '' : 'disabled'} title="Zoom to it"><i class="fas fa-magnifying-glass-location"></i></button>`).join('')}</div>`;
+      box.querySelectorAll('[data-zoom]').forEach(b => b.onclick = () => verZoom(({ edit: x.edit, target: x.target, ancestor: x.ancestor })[b.dataset.zoom]?.g));
+      box.querySelectorAll('[data-with]').forEach(b => b.onclick = async () => {
+        b.disabled = true;
+        try { await flFetch(`${GV_URL}/versions/${c.id}/conflicts/${x.id}`, { method: 'POST', json: { with: b.dataset.with } }); x.resolution = b.dataset.with; await verReload(true); draw(); topMsg(`Feature ${x.fid}: replaced with the ${b.dataset.with} version.`); }
+        catch (e) { p.err(e.message); b.disabled = false; }
+      });
+    };
+    draw();
+    p.querySelector('[data-cancel]').onclick = p.close;
+  }
+  async function verChanges() {
+    const c = verCur(); if (c.is_default) return;
+    let j; try { j = await flFetch(`${GV_URL}/versions/${c.id}/changes`); } catch (e) { topMsg(e.message); return; }
+    const ch = j.changes || [], icon = { inserted: 'fa-plus', updated: 'fa-pen', deleted: 'fa-trash' };
+    const p = flDialog('<i class="fas fa-list-check" style="color:#1d4ed8"></i> Version Changes',
+      `<p style="margin:0"><b>${esc(c.full_name)}</b> against <b>${esc(verName(c.parent_id))}</b>: ${ch.length} change(s).</p>
+       <div class="cw-pvtable" style="max-height:360px">${ch.length ? `<table class="spc-fl-t"><thead><tr><th>S/N</th><th>Layer</th><th>Feature</th><th>Change</th><th></th></tr></thead><tbody>${ch.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(x.layer)}</td><td>${x.fid}</td><td><i class="fas ${icon[x.change]}"></i> ${esc(x.change)}</td><td><button type="button" class="spc-lp-btn" data-z="${i}" title="Zoom to it"><i class="fas fa-magnifying-glass-location"></i></button></td></tr>`).join('')}</tbody></table>` : '<p class="spc-fl-note">No changes: this version is the same as its parent.</p>'}</div>`,
+      '<button type="button" class="ok" data-cancel>Close</button>');
+    p.querySelectorAll('[data-z]').forEach(b => b.onclick = () => { const x = ch[+b.dataset.z]; verZoom((x.feature || x.before)?.g); });
+    p.querySelector('[data-cancel]').onclick = p.close;
+  }
+  // Version Manager = ArcGIS's Geodatabase Administration window: Versions (Transactional / Tree View, Properties), Connections, Locks.
+  async function verManager() {
+    await verLoad();
+    let tab = 'versions', view = 'list', sel = VER.id;
+    const p = flDialog('<i class="fas fa-sitemap" style="color:#1d4ed8"></i> Geodatabase Administration (KLAES)',
+      `<div class="spc-fl-tabs" role="tablist" data-tabs>${['versions', 'historical', 'replicas', 'connections', 'locks'].map(t => `<button type="button" data-t="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div><div data-body></div>`,
+      '<button type="button" class="ok" data-cancel>Close</button>');
+    p.querySelector('.spc-fl-dlg').classList.add('wide');
+    const body = p.querySelector('[data-body]');
+    const tree = () => { const out = [], walk = (pid, d) => VER.list.filter(v => (v.parent_id || null) === pid).forEach(v => { out.push([v, d]); walk(v.id, d + 1); }); walk(null, 0); return out; };
+    const draw = async () => {
+      p.querySelectorAll('[data-t]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.t === tab)));
+      if (tab === 'historical') return verHistTab(body);
+      if (tab === 'replicas') return repTab(body, p);
+      if (tab !== 'versions') {
+        body.innerHTML = '<p class="spc-fl-note"><i class="fas fa-spinner fa-spin"></i> Reading…</p>';
+        try { const a = await flFetch(GV_URL + '/admin'), rows = tab === 'locks' ? a.locks : a.connections;
+          body.innerHTML = `<div class="cw-pvtable" style="max-height:380px"><table class="spc-fl-t"><thead><tr><th>S/N</th><th>User Name</th><th>Version</th><th>Connection Type</th><th>Client Machine</th><th>Date</th></tr></thead><tbody>${(rows || []).map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.user)}</td><td>${esc(s.version)}</td><td>${esc(s.client === 'desktop' ? 'Desktop app' : 'Web map')}${s.editing ? ' · editing' : ''}</td><td>${esc(s.machine || '')}</td><td>${esc(String(s.last_seen).slice(0, 16))}</td></tr>`).join('') || `<tr><td colspan="6">${tab === 'locks' ? 'No locks.' : 'Nobody connected in the last 30 minutes.'}</td></tr>`}</tbody></table></div>
+            <p class="spc-fl-note">${tab === 'locks' ? 'A version is locked while it is reconciled or posted.' : 'People who opened a version in the last 30 minutes.'}</p>`; }
+        catch (e) { body.innerHTML = `<p class="spc-fl-note" style="color:#b91c1c">${esc(e.message)}</p>`; }
+        return;
+      }
+      const v = VER.list.find(x => x.id === sel) || VER.list[0];
+      const rows = view === 'tree' ? tree().map(([x, d]) => `<tr data-v="${x.id}" style="cursor:pointer${x.id === sel ? ';background:#dbeafe' : ''}"><td style="padding-left:${8 + d * 18}px">${d ? '└ ' : ''}<i>${esc(x.full_name)}</i>${x.plan_ref ? ` <span class="spc-fl-note">(${esc(x.plan_ref)})</span>` : ''}</td></tr>`).join('')
+        : VER.list.map((x, i) => `<tr data-v="${x.id}" style="cursor:pointer${x.id === sel ? ';background:#dbeafe' : ''}"><td>${i + 1}</td><td>${esc(x.name)}</td><td>${esc(x.owner)}</td><td>${esc(x.plan_ref || '—')}</td><td>${esc(String(x.modified || '').slice(0, 16))}</td></tr>`).join('');
+      body.innerHTML = `<div style="display:grid;grid-template-columns:1.2fr 1fr;gap:12px">
+        <div><div class="cw-pvtable" style="max-height:330px"><table class="spc-fl-t"><thead><tr>${view === 'tree' ? '<th>Version tree</th>' : '<th>S/N</th><th>Name</th><th>Owner</th><th>Survey plan</th><th>Modified</th>'}</tr></thead><tbody>${rows}</tbody></table></div>
+          <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"><button type="button" class="spc-lp-btn" data-view="list" ${view === 'list' ? 'disabled' : ''}>Transactional</button><button type="button" class="spc-lp-btn" data-view="tree" ${view === 'tree' ? 'disabled' : ''}>Tree View</button>
+            <span style="flex:1"></span><span class="spc-fl-note">${VER.list.length} version(s)</span></div></div>
+        <div style="display:grid;gap:8px;align-content:start">
+          <b>Properties</b>
+          <label>Name:<input type="text" data-p="name" value="${esc(v.name)}" ${v.can_manage ? '' : 'readonly'}></label>
+          <label>Owner:<input type="text" value="${esc(v.owner)}" readonly></label>
+          <label>Parent:<input type="text" value="${esc(v.parent_id ? verName(v.parent_id) : '')}" readonly></label>
+          <label>Survey plan:<input type="text" value="${esc(v.plan_ref || '')}" placeholder="none" readonly></label>
+          <label>Description:<input type="text" data-p="description" value="${esc(v.description || '')}" ${v.can_manage ? '' : 'readonly'}></label>
+          <label>Access:<select data-p="access" ${v.can_manage ? '' : 'disabled'}>${['private', 'protected', 'public'].map(a => `<option ${a === v.access ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+          <p class="spc-fl-note" style="margin:0">Created: ${esc(String(v.created || '').slice(0, 16))} · Modified: ${esc(String(v.modified || '').slice(0, 16))} · Is Locked: ${v.is_locked ? 'True' : 'False'}</p>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="spc-lp-btn" data-act="save" ${v.can_manage ? '' : 'disabled'}><i class="fas fa-floppy-disk"></i> Save</button>
+            <button type="button" class="spc-lp-btn" data-act="change"><i class="fas fa-right-left"></i> Change to it</button>
+            <button type="button" class="spc-lp-btn" data-act="new"><i class="fas fa-code-branch"></i> New Version</button>
+            <button type="button" class="spc-lp-btn" data-act="reconcile" ${v.is_default || !(v.can_manage || v.can_edit) ? 'disabled' : ''}><i class="fas fa-code-merge"></i> Reconcile Version</button>
+            <button type="button" class="spc-lp-btn danger" data-act="delete" ${v.can_manage ? '' : 'disabled'}><i class="fas fa-trash"></i> Delete Version</button></div>
+          ${VER.sa ? '<div style="border-top:1px solid #e5e7eb;padding-top:8px"><button type="button" class="spc-lp-btn" data-act="compress" title="Remove the rows no version needs any more"><i class="fas fa-compress"></i> Compress…</button></div>' : ''}</div></div>`;
+      body.querySelectorAll('[data-v]').forEach(tr => tr.onclick = () => { sel = +tr.dataset.v; draw(); });
+      body.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { view = b.dataset.view; draw(); });
+      const act = async (a) => {
+        try {
+          if (a === 'save') { await flFetch(`${GV_URL}/versions/${v.id}`, { method: 'PUT', json: { name: body.querySelector('[data-p=name]').value.trim(), description: body.querySelector('[data-p=description]').value, access: body.querySelector('[data-p=access]').value } }); await verLoad(); topMsg(`${v.full_name}: properties saved.`); }
+          if (a === 'change') { await verSet(v.id); }
+          if (a === 'compress') { return verCompress(); }
+          if (a === 'new') { p.close(); return verNewDialog(v.id); }
+          if (a === 'reconcile') { if (VER.id !== v.id) await verSet(v.id); p.close(); return verReconcileDialog(); }
+          if (a === 'delete') { if (!window.confirm(`Delete version ${v.full_name}? Its changes not posted are lost.`)) return; await flFetch(`${GV_URL}/versions/${v.id}`, { method: 'DELETE' }); if (VER.id === v.id) await verSet(v.parent_id || 1); await verLoad(); sel = VER.id; topMsg(`${v.full_name}: deleted.`); }
+          draw();
+        } catch (e) { p.err(e.message); }
+      };
+      body.querySelectorAll('[data-act]').forEach(b => b.onclick = () => act(b.dataset.act));
+    };
+    p.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tab = b.dataset.t; draw(); });
+    p.querySelector('[data-cancel]').onclick = p.close;
+    draw();
+  }
+  // Register As Versioned / Unregister (Super Admin), from the Data Catalog's feature class menu.
+  async function verRegister(l, on) {
+    try {
+      await flFetch(`${GV_URL}/layers/${l.id}/register`, { method: on ? 'POST' : 'DELETE' });
+      l.versioned = on; await verLoad(); await verReload(true);
+      topMsg(`${flName(l)}: ${on ? 'registered as versioned. Edit it in your own version (Change Version)' : 'unregistered: edited directly again'}.`);
+    } catch (e) { topMsg(e.message); }
+  }
+  (async function verInit() {
+    if (!GV_URL || !$('verTb')) return;
+    // Greyed out unless Super Admin: the map reads DEFAULT and the buttons stay off (verUi leaves them off on DEFAULT).
+    if (!GIS_ADMIN) {
+      $('verTb').querySelectorAll('button').forEach(b => { b.disabled = true; b.title = `${b.getAttribute('aria-label') || b.title}: ${GIS_ADMIN_ONLY}`; });
+      $('verTb').classList.add('spc-off');
+      VER.id = 1;
+      try {
+        await verLoad();
+        const mine = VER.list.filter(v => v.is_mine && !v.is_default && v.can_edit).sort((a, b) => b.id - a.id)[0];
+        if (mine) { VER.id = mine.id; verUi(); srvGdbGroupsRename(); renderToc(); await verReload(true); }
+      } catch (_) { /* the label stays empty */ }
+      return;
+    }
+    try { const saved = +(localStorage.getItem(VER_KEY) || 1); VER.id = saved > 0 ? saved : 1; } catch (_) { VER.id = 1; }
+    $('verManager').onclick = () => verManager().catch(e => topMsg(e.message));
+    $('verNew').onclick = () => verNewDialog();
+    $('verRefresh').onclick = async () => { await verLoad().catch(() => {}); await verReload(); };
+    $('verChange').onclick = () => verChangeDialog().catch(e => topMsg(e.message));
+    $('verReconcile').onclick = () => verReconcileDialog();
+    $('verPost').onclick = () => verPost();
+    $('verConflicts').onclick = () => verConflicts();
+    $('verChanges').onclick = () => verChanges();
+    try { await verLoad(); srvGdbGroupsRename(); renderToc(); if (VER.id !== 1) await verReload(true); } catch (e) { topMsg('Versions could not be read: ' + e.message); }
+  })();
+
+  /* ---------- Attribute table column menu (phase 3, 2026-11-27; docs/plans/SURVEY_SDE_VERSIONING_PLAN.md item 7):
+   | Advanced Sorting, Summarize, Statistics, Field Calculator, Calculate Geometry, Freeze / Unfreeze, Delete Field.
+   | Calculations change a layer being edited (Editor > Start Editing), and only shapes you may change; a versioned
+   | layer is changed in the version chosen, and never in a historical version. ---------- */
+  const ATTR_TRACK = ['created_user', 'created_date', 'last_edited_user', 'last_edited_date'];
+  const attrNum = v => v !== null && v !== undefined && v !== '' && Number.isFinite(+v) ? +v : null;
+  function attrAdvSort(A, draw) {
+    const cs = A.cols, cur = A.sorts || (A.sort ? [A.sort] : []);
+    const row = i => `<div style="display:grid;grid-template-columns:90px 1fr 150px;gap:8px;align-items:center"><b>${i ? 'Then by' : 'Sort by'}</b>
+      <select data-k="${i}"><option value="">(none)</option>${cs.map(c => `<option value="${esc(c.k)}" ${cur[i] && cur[i].k === c.k ? 'selected' : ''}>${esc(c.a ? `${c.h} (${c.a})` : c.h)}</option>`).join('')}</select>
+      <select data-d="${i}"><option value="1">Ascending</option><option value="-1" ${cur[i] && cur[i].dir < 0 ? 'selected' : ''}>Descending</option></select></div>`;
+    const d = flDialog('<i class="fas fa-arrow-down-wide-short" style="color:#1d4ed8"></i> Advanced Table Sorting', [0, 1, 2, 3].map(row).join(''),
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>OK</button>', true);
+    d.querySelector('[data-cancel]').onclick = d.close;
+    d.querySelector('[data-save]').onclick = () => {
+      const s = [0, 1, 2, 3].map(i => ({ k: d.querySelector(`[data-k="${i}"]`).value, dir: +d.querySelector(`[data-d="${i}"]`).value })).filter(x => x.k);
+      A.sorts = s.length ? s : null; A.sort = null; d.close(); draw();
+    };
+  }
+  const attrRecs = (A, sel, onlySel) => onlySel && sel.length ? sel : A.fs.slice(0, 2000);
+  // Summarize: one row per value of the field, with the count and the chosen statistics of the number fields.
+  function attrSummarize(e, A, k, sel) {
+    const c = A.cols.find(x => x.k === k), nums = A.cols.filter(x => x.k !== k && (x.field ? ['integer', 'decimal'].includes(x.field.type) : ['_len', '_area'].includes(x.k) || A.fs.slice(0, 200).some(f => attrNum(x.v(f)) !== null)));
+    const ST = ['Minimum', 'Maximum', 'Average', 'Sum'];
+    const d = flDialog(`<i class="fas fa-layer-group" style="color:#1d4ed8"></i> Summarize · ${esc(c.a || c.h)}`,
+      `<p class="spc-fl-note" style="margin:0">One row for each value of <b>${esc(c.h)}</b>, with its count. Tick the statistics wanted for the number fields.</p>
+       <div class="cw-pvtable" style="max-height:220px"><table class="spc-fl-t"><thead><tr><th>Field</th>${ST.map(t => `<th>${t}</th>`).join('')}</tr></thead><tbody>
+         ${nums.map(x => `<tr><td>${esc(x.h)}</td>${ST.map(t => `<td><input type="checkbox" data-s="${esc(x.k)}|${t}" style="width:auto"></td>`).join('')}</tr>`).join('') || '<tr><td colspan="5">No number fields: the count only.</td></tr>'}</tbody></table></div>
+       <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="checkbox" data-only ${sel.length ? 'checked' : 'disabled'} style="width:auto"> Summarize on the selected records only (${sel.length})</label><div data-out></div>`,
+      '<button type="button" data-cancel>Close</button><button type="button" data-csv disabled><i class="fas fa-file-csv"></i> Export CSV</button><button type="button" class="ok" data-save>Summarize</button>');
+    d.querySelector('.spc-fl-dlg').classList.add('wide');
+    d.querySelector('[data-cancel]').onclick = d.close;
+    let rows = null;
+    d.querySelector('[data-save]').onclick = () => {
+      const pick = [...d.querySelectorAll('[data-s]:checked')].map(i => i.dataset.s.split('|')), recs = attrRecs(A, sel, d.querySelector('[data-only]').checked), groups = new Map();
+      recs.forEach(f => { const g = String(c.v(f) ?? ''); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(f); });
+      const head = [c.h, 'Count', ...pick.map(([x, t]) => `${t}_${A.cols.find(y => y.k === x).h}`)];
+      rows = [head, ...[...groups.entries()].sort((a, b) => cmpAttr(a[0], b[0])).map(([g, fs]) => [g === '' ? '(blank)' : g, fs.length, ...pick.map(([x, t]) => {
+        const col = A.cols.find(y => y.k === x), v = fs.map(f => attrNum(col.v(f))).filter(n => n !== null);
+        if (!v.length) return ''; const sum = v.reduce((a, b) => a + b, 0);
+        return +(t === 'Minimum' ? Math.min(...v) : t === 'Maximum' ? Math.max(...v) : t === 'Sum' ? sum : sum / v.length).toFixed(6); })])];
+      d.querySelector('[data-out]').innerHTML = `<div class="cw-pvtable" style="max-height:260px"><table class="spc-fl-t"><thead><tr><th>S/N</th>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.slice(1).map((r, i) => `<tr><td>${i + 1}</td>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+        <p class="spc-fl-note" style="margin:4px 0 0">${groups.size} value(s) from ${recs.length} record(s).</p>`;
+      d.querySelector('[data-csv]').disabled = false;
+    };
+    d.querySelector('[data-csv]').onclick = () => { if (!rows) return; const csv = rows.map(r => r.map(v => { const s = String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\r\n');
+      save(new Blob(['﻿' + csv], { type: 'text/csv' }), `Sum_Output_${String(e.name).replace(/[^\w.-]+/g, '_')}_${c.h}.csv`); };
+  }
+  const cmpAttr = (x, y) => { const a = attrNum(x), b = attrNum(y); return a !== null && b !== null ? a - b : String(x).localeCompare(String(y), 'en', { numeric: true }); };
+  // Statistics: count, minimum, maximum, sum, mean, standard deviation, blanks, and a frequency distribution.
+  function attrStats(e, A, k, sel) {
+    const nums = A.cols.filter(x => (x.field ? ['integer', 'decimal'].includes(x.field.type) : true) && A.fs.slice(0, 300).some(f => attrNum(x.v(f)) !== null));
+    let fk = nums.some(x => x.k === k) ? k : nums[0]?.k;
+    const d = flDialog(`<i class="fas fa-chart-column" style="color:#1d4ed8"></i> Statistics · ${esc(e.name)}`,
+      `<div class="spc-fl-g"><label>Field<select data-f>${nums.map(x => `<option value="${esc(x.k)}" ${x.k === fk ? 'selected' : ''}>${esc(x.a ? `${x.h} (${x.a})` : x.h)}</option>`).join('')}</select></label></div>
+       <p class="spc-fl-note" style="margin:0">${sel.length ? `The ${sel.length} selected record(s).` : 'All records'}${A.fs.length > 2000 && !sel.length ? ' (the first 2,000)' : ''}.</p>
+       <div style="display:grid;grid-template-columns:200px 1fr;gap:12px"><table class="spc-fl-t" data-t></table><div data-h></div></div>`,
+      '<button type="button" class="ok" data-cancel>Close</button>');
+    d.querySelector('.spc-fl-dlg').classList.add('wide');
+    d.querySelector('[data-cancel]').onclick = d.close;
+    const draw = () => {
+      const c = A.cols.find(x => x.k === fk); if (!c) { d.querySelector('[data-t]').innerHTML = '<tr><td>No number fields.</td></tr>'; return; }
+      const recs = sel.length ? sel : A.fs.slice(0, 2000), v = recs.map(f => attrNum(c.v(f))).filter(n => n !== null), n = v.length;
+      const sum = v.reduce((a, b) => a + b, 0), mean = n ? sum / n : 0, sd = n ? Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / n) : 0, mn = n ? Math.min(...v) : 0, mx = n ? Math.max(...v) : 0;
+      const f6 = x => n ? (+x.toFixed(6)).toLocaleString('en-GB', { maximumFractionDigits: 6 }) : '';
+      d.querySelector('[data-t]').innerHTML = `<tbody>${[['Count', n.toLocaleString()], ['Minimum', f6(mn)], ['Maximum', f6(mx)], ['Sum', f6(sum)], ['Mean', f6(mean)], ['Standard Deviation', f6(sd)], ['Nulls', (recs.length - n).toLocaleString()]]
+        .map(([a, b]) => `<tr><td><b>${a}:</b></td><td>${b}</td></tr>`).join('')}</tbody>`;
+      // Frequency distribution: ten classes from the minimum to the maximum.
+      const bins = Array(10).fill(0), w = (mx - mn) / 10 || 1; v.forEach(x => bins[Math.min(9, Math.floor((x - mn) / w))]++);
+      const top = Math.max(1, ...bins), W = 360, H = 170;
+      d.querySelector('[data-h]').innerHTML = `<b style="font-size:13px">Frequency Distribution</b><svg viewBox="0 0 ${W} ${H + 22}" style="width:100%;max-width:${W}px;display:block">
+        ${bins.map((b, i) => `<rect x="${i * W / 10 + 2}" y="${H - b / top * H}" width="${W / 10 - 4}" height="${b / top * H}" fill="#3b82f6"><title>${f6(mn + i * w)} – ${f6(mn + (i + 1) * w)}: ${b}</title></rect>`).join('')}
+        <line x1="0" y1="${H}" x2="${W}" y2="${H}" stroke="#64748b"/><text x="0" y="${H + 16}" font-size="11" fill="#334155">${esc(f6(mn))}</text><text x="${W}" y="${H + 16}" font-size="11" fill="#334155" text-anchor="end">${esc(f6(mx))}</text></svg>`;
+    };
+    d.querySelector('[data-f]').onchange = ev => { fk = ev.target.value; draw(); };
+    draw();
+  }
+  /* Field Calculator expressions: numbers, 'text' or "text", fields as [name] or !name!, + - * / % &, comparisons
+   | (= <> < > <= >=), AND OR NOT, brackets, and the functions below. Parsed here (nothing is run as code). */
+  const CALC_FN = {
+    UPPER: s => String(s ?? '').toUpperCase(), LOWER: s => String(s ?? '').toLowerCase(), TRIM: s => String(s ?? '').trim(), LEN: s => String(s ?? '').length,
+    LEFT: (s, n) => String(s ?? '').slice(0, n), RIGHT: (s, n) => { s = String(s ?? ''); return n > 0 ? s.slice(-n) : ''; }, MID: (s, a, n) => String(s ?? '').substr(Math.max(0, a - 1), n ?? undefined),
+    REPLACE: (s, a, b) => String(s ?? '').split(String(a)).join(String(b ?? '')), ROUND: (x, n) => +(+x).toFixed(n || 0), ABS: x => Math.abs(x), INT: x => Math.trunc(x),
+    SQRT: x => Math.sqrt(x), IIF: (c, a, b) => c ? a : b, STR: x => x === null || x === undefined ? '' : String(x), NUM: x => +x, NZ: (x, y) => x === null || x === undefined || x === '' ? y : x,
+    PROPER: s => String(s ?? '').toLowerCase().replace(/(^|\s)\S/g, m => m.toUpperCase()), CONCAT: (...a) => a.map(x => x ?? '').join(''),
+  };
+  function calcCompile(src) {
+    const toks = [], re = /\s*(?:(\d+\.?\d*|\.\d+)|"((?:[^"]|"")*)"|'((?:[^']|'')*)'|\[([^\]]+)\]|!([A-Za-z_][\w]*)!|([A-Za-z_]\w*)|(<>|<=|>=|[-+*/%&(),=<>]))/y;
+    let m; re.lastIndex = 0;
+    while (re.lastIndex < src.length && (m = re.exec(src))) {
+      if (m[1] !== undefined) toks.push({ t: 'n', v: +m[1] }); else if (m[2] !== undefined) toks.push({ t: 's', v: m[2].replace(/""/g, '"') }); else if (m[3] !== undefined) toks.push({ t: 's', v: m[3].replace(/''/g, "'") });
+      else if (m[4] !== undefined || m[5] !== undefined) toks.push({ t: 'f', v: (m[4] ?? m[5]).trim() }); else if (m[6] !== undefined) toks.push({ t: 'id', v: m[6] }); else toks.push({ t: 'op', v: m[7] });
+      if (/^\s*$/.test(src.slice(re.lastIndex))) break;
+    }
+    if (re.lastIndex < src.length && !/^\s*$/.test(src.slice(re.lastIndex))) throw new Error('The expression cannot be read near: ' + src.slice(re.lastIndex, re.lastIndex + 12));
+    let i = 0; const peek = () => toks[i], eat = v => { if (toks[i] && toks[i].v === v) { i++; return true; } return false; };
+    const P = { OR: 1, AND: 2, '=': 4, '<>': 4, '<': 4, '>': 4, '<=': 4, '>=': 4, '&': 5, '+': 5, '-': 5, '*': 6, '/': 6, '%': 6 };
+    const opOf = t => t && (t.t === 'op' && P[t.v] ? t.v : t.t === 'id' && ['AND', 'OR'].includes(t.v.toUpperCase()) ? t.v.toUpperCase() : null);
+    const prim = () => {
+      const t = toks[i++]; if (!t) throw new Error('The expression ends too soon.');
+      if (t.t === 'n' || t.t === 's') return () => t.v;
+      if (t.t === 'f') return r => r(t.v);
+      if (t.t === 'op' && t.v === '(') { const e = expr(0); if (!eat(')')) throw new Error('A ) is missing.'); return e; }
+      if (t.t === 'op' && t.v === '-') { const e = prim(); return r => -e(r); }
+      if (t.t === 'id') {
+        const u = t.v.toUpperCase();
+        if (u === 'TRUE') return () => true; if (u === 'FALSE') return () => false; if (u === 'NULL') return () => null;
+        if (u === 'NOT') { const e = prim(); return r => !e(r); }
+        const fn = CALC_FN[u]; if (!fn || !eat('(')) throw new Error(`${t.v}: not a function here (fields go in [brackets]).`);
+        const args = []; if (!eat(')')) { do args.push(expr(0)); while (eat(',')); if (!eat(')')) throw new Error(`${u}( needs a closing ).`); }
+        return r => fn(...args.map(a => a(r)));
+      }
+      throw new Error('Unexpected ' + t.v);
+    };
+    const expr = min => {
+      let l = prim();
+      for (let op = opOf(peek()); op && P[op] > min; op = opOf(peek())) {
+        i++; const r = expr(P[op]), a = l;
+        l = ({ '+': x => (y => typeof x === 'string' || typeof y === 'string' ? String(x ?? '') + String(y ?? '') : x + y),
+          '-': x => y => x - y, '*': x => y => x * y, '/': x => y => x / y, '%': x => y => x % y, '&': x => y => String(x ?? '') + String(y ?? ''),
+          '=': x => y => String(x ?? '') === String(y ?? ''), '<>': x => y => String(x ?? '') !== String(y ?? ''), '<': x => y => cmpAttr(x, y) < 0, '>': x => y => cmpAttr(x, y) > 0,
+          '<=': x => y => cmpAttr(x, y) <= 0, '>=': x => y => cmpAttr(x, y) >= 0, AND: x => y => x && y, OR: x => y => x || y })[op];
+        const f = l; l = row => f(a(row))(r(row));
+      }
+      return l;
+    };
+    const out = expr(0); if (i < toks.length) throw new Error('Something is left over: ' + toks[i].v);
+    return out;
+  }
+  // The new values: a calculation can change your own shapes only (as Find and Replace), in a layer being edited.
+  async function attrBulkSave(l, changes) {
+    if (!changes.length) return 0;
+    if (l.local) { changes.forEach(([f, vals]) => Object.assign(f.properties, vals)); l.unsaved = true; flLocalKeep(); flRefreshLayer(l); return changes.length; }
+    let n = 0;
+    for (let i = 0; i < changes.length; i += 500) {
+      const part = changes.slice(i, i + 500);
+      const j = await flFetch(`${FL_URL}/${l.id}/features/bulk`, { method: 'POST', json: { updates: part.map(([f, vals]) => ({ fid: f.properties._fid ?? f.id, values: vals })) } });
+      (j.features || []).forEach(nf => { const arr = l.features.features, x = arr.findIndex(f => String(f.properties._fid ?? f.id) === String(nf.properties._fid ?? nf.id)); if (x >= 0) arr[x] = nf; });
+      n += part.length;
+    }
+    flRefreshLayer(l);
+    return n;
+  }
+  const attrMine = (l, f) => l.local || f.properties._mine;
+  function attrCalc(e, A, k, sel) {
+    const l = e.fl, c = A.cols.find(x => x.k === k), fld = c.field;
+    const fields = (l.fields || []).filter(x => x.type !== 'image');
+    const d = flDialog(`<i class="fas fa-calculator" style="color:#1d4ed8"></i> Field Calculator · ${esc(fld.name)}`,
+      `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div><b style="font-size:13px">Fields</b><div class="cw-pvtable" style="max-height:170px">${fields.map(x => `<div data-ins="[${esc(x.name)}]" style="padding:3px 6px;cursor:pointer" title="Double-click to add">${esc(x.name)} <small style="color:#64748b">${esc((FL_TYPES[x.type] || [x.type])[0])}</small></div>`).join('')}</div></div>
+        <div><b style="font-size:13px">Functions</b><div class="cw-pvtable" style="max-height:170px">${Object.keys(CALC_FN).map(n => `<div data-ins="${n}( )" style="padding:3px 6px;cursor:pointer">${n}( )</div>`).join('')}</div></div></div>
+       <label>${esc(fld.name)} =<textarea data-expr rows="3" style="border:1.5px solid #d1d5db;border-radius:7px;padding:7px;font:13px Consolas,monospace" placeholder="e.g. [area_sqm] / 10000   or   UPPER([owner])   or   'Plot ' & [plot_no]"></textarea></label>
+       <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="checkbox" data-only ${sel.length ? 'checked' : 'disabled'} style="width:auto"> Selected records only (${sel.length})</label>
+       <p class="spc-fl-note" style="margin:0">Fields in [brackets] (or !name!); text in quotes; &amp; joins text; IIF([x] &gt; 1, 'big', 'small'). Only shapes you may change are calculated; each value is checked against the field (${esc((FL_TYPES[fld.type] || [fld.type])[0])}${fld.length ? ', ' + fld.length : ''}${fld.domain ? ', drop-down ' + esc(fld.domain.name || '') : ''}).</p>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" data-test>Verify</button><button type="button" class="ok" data-save><i class="fas fa-check"></i> OK</button>');
+    const x = d.querySelector('[data-expr]');
+    d.querySelectorAll('[data-ins]').forEach(el => el.ondblclick = () => { const p0 = x.selectionStart, v = el.dataset.ins; x.value = x.value.slice(0, p0) + v + x.value.slice(x.selectionEnd); x.focus(); });
+    d.querySelector('[data-cancel]').onclick = d.close;
+    const run = () => {
+      const fn = calcCompile(x.value.trim() || '""'), known = new Set((l.fields || []).map(y => y.name.toLowerCase()));
+      const recs = (d.querySelector('[data-only]').checked ? sel : A.fs).filter(f => attrMine(l, f));
+      return recs.map(f => { const get = n => { if (!known.has(n.toLowerCase())) throw new Error(`[${n}] is not a field of ${flName(l)}.`); const key = (l.fields || []).find(y => y.name.toLowerCase() === n.toLowerCase()).name; return f.properties[key] ?? null; };
+        let v = fn(get); if (typeof v === 'number' && !Number.isFinite(v)) v = null;
+        if (fld.type === 'integer' && v !== null && v !== '') v = Math.round(+v); if (typeof v === 'boolean' && fld.type !== 'boolean') v = v ? 1 : 0;
+        return [f, { [fld.name]: v }]; });
+    };
+    d.querySelector('[data-test]').onclick = () => { try { const r = run(); d.err(''); topMsg(`The expression works: ${r.length} record(s); the first gives ${r.length ? JSON.stringify(r[0][1][fld.name]) : '—'}.`); } catch (err) { d.err(err.message); } };
+    d.querySelector('[data-save]').onclick = async ev => {
+      const b = ev.currentTarget; let ch; try { ch = run(); } catch (err) { d.err(err.message); return; }
+      const skip = (d.querySelector('[data-only]').checked ? sel : A.fs).length - ch.length;
+      if (!ch.length) { d.err('Nothing to calculate: only your own shapes can change.'); return; }
+      b.disabled = true;
+      try { const n = await attrBulkSave(l, ch); d.close(); topMsg(`Field Calculator: ${fld.name} calculated for ${n} record(s)${skip ? ` (${skip} made by others left)` : ''}.`); }
+      catch (err) { d.err(err.message); b.disabled = false; }
+    };
+  }
+  // Calculate Geometry: area, perimeter / length, X / Y (the card's system) or latitude / longitude of each shape.
+  function attrCalcGeom(e, A, k, sel) {
+    const l = e.fl, fld = A.cols.find(x => x.k === k).field, gt = l.geometry_type, code = gridCode();
+    const props = gt === 'polygon' ? [['area', 'Area'], ['perim', 'Perimeter'], ['cx', 'X Coordinate of Centroid'], ['cy', 'Y Coordinate of Centroid'], ['lat', 'Latitude of Centroid'], ['lon', 'Longitude of Centroid']]
+      : gt === 'line' ? [['len', 'Length'], ['sx', 'X Coordinate of Line Start'], ['sy', 'Y Coordinate of Line Start'], ['ex', 'X Coordinate of Line End'], ['ey', 'Y Coordinate of Line End']]
+        : [['px', 'X Coordinate of Point'], ['py', 'Y Coordinate of Point'], ['lat', 'Latitude'], ['lon', 'Longitude']];
+    const units = { area: [['m2', 'Square Metres'], ['ha', 'Hectares'], ['ac', 'Acres'], ['km2', 'Square Kilometres']], len: [['m', 'Metres'], ['km', 'Kilometres'], ['ft', 'Feet']] };
+    const d = flDialog(`<i class="fas fa-ruler-combined" style="color:#1d4ed8"></i> Calculate Geometry · ${esc(fld.name)}`,
+      `<div class="spc-fl-g"><label>Property<select data-p>${props.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select></label>
+        <label>Units<select data-u></select></label><label>Decimal places<input type="number" data-dp min="0" max="9" value="3"></label></div>
+       <p class="spc-fl-note" style="margin:0">Coordinate system: ${esc(GRID_NAME[code] || code)} (the one chosen on the card).</p>
+       <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="checkbox" data-only ${sel.length ? 'checked' : 'disabled'} style="width:auto"> Selected records only (${sel.length})</label>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save><i class="fas fa-check"></i> OK</button>', true);
+    const pSel = d.querySelector('[data-p]'), uSel = d.querySelector('[data-u]');
+    const fillU = () => { const p = pSel.value, u = p === 'area' ? units.area : ['perim', 'len'].includes(p) ? units.len : ['lat', 'lon'].includes(p) ? [['dd', 'Decimal Degrees']] : [['m', 'Metres (' + (GRID_NAME[code] || code) + ')']];
+      uSel.innerHTML = u.map(([v, t]) => `<option value="${v}">${t}</option>`).join(''); d.querySelector('[data-dp]').value = ['lat', 'lon'].includes(p) ? 7 : 3; };
+    pSel.onchange = fillU; fillU();
+    d.querySelector('[data-cancel]').onclick = d.close;
+    const centroid = g => { const r = g.coordinates[0].map(q => toXY(code, q[0], q[1])); let a = 0, x = 0, y = 0;
+      for (let i = 0; i < r.length - 1; i++) { const c0 = r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1]; a += c0; x += (r[i][0] + r[i + 1][0]) * c0; y += (r[i][1] + r[i + 1][1]) * c0; }
+      return a ? [x / (3 * a), y / (3 * a)] : r[0]; };
+    d.querySelector('[data-save]').onclick = async ev => {
+      const p = pSel.value, u = uSel.value, dp = Math.max(0, Math.min(9, +d.querySelector('[data-dp]').value || 0)), b = ev.currentTarget;
+      const conv = { m2: 1, ha: 1e-4, ac: 1 / 4046.8564224, km2: 1e-6, m: 1, km: 1e-3, ft: 1 / 0.3048 }[u] ?? 1;
+      const ch = (d.querySelector('[data-only]').checked ? sel : A.fs).filter(f => attrMine(l, f) && f.geometry).map(f => {
+        const g = f.geometry, ms = flMeasure(g); let v;
+        if (p === 'area') v = ms.area * conv; else if (p === 'perim' || p === 'len') v = ms.len * conv;
+        else if (['cx', 'cy'].includes(p)) v = centroid(g)[p === 'cx' ? 0 : 1];
+        else if (['lat', 'lon'].includes(p)) { const c0 = gt === 'point' ? toXY(code, ...g.coordinates) : centroid(g), ll = gt === 'point' ? g.coordinates : proj4('EPSG:' + code, 'EPSG:4326', c0); v = ll[p === 'lon' ? 0 : 1]; }
+        else { const q = p === 'px' || p === 'py' ? g.coordinates : p[0] === 's' ? g.coordinates[0] : g.coordinates[g.coordinates.length - 1]; v = toXY(code, q[0], q[1])[p.endsWith('x') ? 0 : 1]; }
+        v = +(+v).toFixed(dp); if (fld.type === 'integer') v = Math.round(v); if (fld.type === 'text') v = v.toFixed(dp);
+        return [f, { [fld.name]: v }]; });
+      if (!ch.length) { d.err('Nothing to calculate: only your own shapes can change.'); return; }
+      b.disabled = true;
+      try { const n = await attrBulkSave(l, ch); d.close(); topMsg(`Calculate Geometry: ${fld.name} = ${pSel.selectedOptions[0].text} for ${n} record(s).`); }
+      catch (err) { d.err(err.message); b.disabled = false; }
+    };
+  }
+  function attrDeleteField(e, l, fld) {
+    const d = flDialog('<i class="fas fa-trash-can" style="color:#b91c1c"></i> Delete Field', `<p style="margin:0">Delete the field <b>${esc(fld.name)}</b> from <b>${esc(flName(l))}</b>?</p>
+      <p class="spc-fl-note" style="margin:0">It leaves the layer's table${l.local ? '' : '; the values already typed stay in the records (as when a field is removed in Properties › Fields)'}.</p>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok danger" data-save>Delete Field</button>', true);
+    d.querySelector('[data-cancel]').onclick = d.close;
+    d.querySelector('[data-save]').onclick = async () => {
+      try {
+        if (l.local) { l.fields = l.fields.filter(x => x.name !== fld.name); l.unsaved = true; flLocalKeep(); }
+        else { const j = await flFetch(`${FL_URL}/${l.id}/fields/${encodeURIComponent(fld.name)}`, { method: 'DELETE' }); l.fields = j.layer.fields; }
+        d.close(); openAttr(e); renderToc(); topMsg(`${fld.name}: deleted from ${flName(l)}.`);
+      } catch (err) { d.err(err.message); }
+    };
+  }
+
+  /* ---------- Gaps left in phases 1-2, closed (2026-11-27): historical markers, Compress, Manage (Editor Tracking,
+   | Privileges), New Feature Dataset, Import / Export, ArcGIS Administer (read only). Then phase 4: replicas. ---------- */
+  async function verHistTab(body) {
+    body.innerHTML = '<p class="spc-fl-note"><i class="fas fa-spinner fa-spin"></i> Reading…</p>';
+    let j; try { j = await flFetch(GV_URL + '/historical'); } catch (e) { body.innerHTML = `<p class="spc-fl-note" style="color:#b91c1c">${esc(e.message)}</p>`; return; }
+    const ms = j.markers || [];
+    body.innerHTML = `<p class="spc-fl-note" style="margin:0 0 6px">Historical markers: named moments of DEFAULT, read with Change Version › Historical. Compress keeps what they need.</p>
+      <div class="cw-pvtable" style="max-height:260px"><table class="spc-fl-t"><thead><tr><th>S/N</th><th>Name</th><th>Moment</th><th>Description</th><th>Made by</th><th></th></tr></thead><tbody>
+      ${ms.map((m, i) => `<tr><td>${i + 1}</td><td>${esc(m.name)}</td><td>${esc(String(m.moment).slice(0, 16))}</td><td>${esc(m.description || '')}</td><td>${esc(m.by || '')}</td><td>${j.super_admin ? `<button type="button" class="spc-lp-btn danger" data-del="${m.id}" title="Delete the marker (DEFAULT is not changed)"><i class="fas fa-trash"></i></button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6">None yet.</td></tr>'}</tbody></table></div>
+      ${j.super_admin ? `<div style="display:grid;grid-template-columns:1fr 1fr 190px auto;gap:6px;align-items:end;margin-top:8px"><label>Name<input type="text" data-n maxlength="64"></label><label>Description<input type="text" data-d maxlength="255"></label>
+        <label>Moment<input type="datetime-local" data-m style="border:1.5px solid #d1d5db;border-radius:7px;padding:6px"></label><button type="button" class="spc-lp-btn" data-add><i class="fas fa-plus"></i> New Marker</button></div>` : '<p class="spc-fl-note">Only a Super Admin makes markers.</p>'}`;
+    body.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { try { await flFetch(`${GV_URL}/historical/${b.dataset.del}`, { method: 'DELETE' }); verHistTab(body); } catch (e) { topMsg(e.message); } });
+    const add = body.querySelector('[data-add]');
+    if (add) add.onclick = async () => { try { const mo = body.querySelector('[data-m]').value; await flFetch(GV_URL + '/historical', { method: 'POST', json: { name: body.querySelector('[data-n]').value.trim(), description: body.querySelector('[data-d]').value.trim() || null, moment: mo ? mo.replace('T', ' ') + ':00' : null } }); verHistTab(body); topMsg('Historical marker made.'); } catch (e) { topMsg(e.message); } };
+  }
+  function verCompress() {
+    const p = flDialog('<i class="fas fa-compress" style="color:#1d4ed8"></i> Compress', `<p style="margin:0">Compress the KLAES geodatabase?</p>
+      <p class="spc-fl-note" style="margin:0">Removes the rows no version needs any more: changes superseded inside a version, and DEFAULT's history older than every child version and historical marker (a historical date before that can no longer be read). Nobody's current view changes.</p>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>Compress</button>', true);
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = async ev => { ev.currentTarget.disabled = true;
+      try { const j = await flFetch(GV_URL + '/compress', { method: 'POST' }); p.close(); topMsg(`Compressed: ${j.edits} superseded change(s), ${j.default_history} DEFAULT history row(s), ${j.states} state(s) removed.`); }
+      catch (e) { p.err(e.message); ev.currentTarget.disabled = false; } };
+  }
+  // Read the layer definitions again (fields, tracking, privileges) after a Manage change.
+  async function flReloadDefs() {
+    const j = await flFetch(FL_URL);
+    (j.layers || []).forEach(n => { const l = [...FL, ...FLP].find(x => !x.local && String(x.id) === String(n.id)); if (!l) return;
+      ['fields', 'editor_tracking', 'restricted', 'can_insert', 'can_update', 'can_delete', 'versioned'].forEach(k => { l[k] = n[k]; }); });
+    renderToc();
+  }
+  async function gdbTracking(l, on) {
+    try { await flFetch(`${GV_URL}/layers/${l.id}/tracking`, { method: 'PUT', json: { on } }); await flReloadDefs();
+      topMsg(`${l.alias || l.name}: editor tracking ${on ? 'on. created_user, created_date, last_edited_user and last_edited_date are filled by KLAES on every save' : 'off (the fields and their values stay)'}.`); }
+    catch (e) { topMsg(e.message); }
+  }
+  async function gdbPrivileges(l) {
+    let j; try { j = await flFetch(`${GV_URL}/layers/${l.id}/privileges`); } catch (e) { topMsg(e.message); return; }
+    let rows = j.privileges || []; const can = j.can_manage, OPS = ['select', 'insert', 'update', 'delete'];
+    const p = flDialog(`<i class="fas fa-user-lock" style="color:#1d4ed8"></i> Privileges · ${esc(l.alias || l.name)}`,
+      `<p class="spc-fl-note" style="margin:0">With nobody listed, everyone signed in uses this feature class as before. Once someone is listed, only those listed may read (Select) it or Insert / Update / Delete its features; its maker and a Super Admin always may.${pltType(l.geometry_type) ? ' Its Points, Lines and Polygon follow.' : ''}</p>
+       <div class="cw-pvtable" style="max-height:260px"><table class="spc-fl-t"><thead><tr><th>S/N</th><th>User</th>${OPS.map(o => `<th>${o[0].toUpperCase() + o.slice(1)}</th>`).join('')}<th></th></tr></thead><tbody data-rows></tbody></table></div>
+       ${can ? `<label>Add a user<input type="search" data-q placeholder="Type a name or email (2+ letters)"></label><div data-hits style="display:grid;gap:2px"></div>` : '<p class="spc-fl-note">Only its maker or a Super Admin changes them.</p>'}`,
+      `<button type="button" data-cancel>${can ? 'Cancel' : 'Close'}</button>${can ? '<button type="button" class="ok" data-save>Save</button>' : ''}`);
+    const draw = () => { p.querySelector('[data-rows]').innerHTML = rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.user_name || '#' + r.user_id)}</td>${OPS.map(o => `<td><input type="checkbox" data-i="${i}" data-o="${o}" ${r[o] ? 'checked' : ''} ${can ? '' : 'disabled'} style="width:auto"></td>`).join('')}<td>${can ? `<button type="button" data-rm="${i}" aria-label="Remove">&times;</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7">Nobody listed: open to everyone signed in.</td></tr>';
+      p.querySelectorAll('[data-o]').forEach(c => c.onchange = () => { const r = rows[+c.dataset.i]; r[c.dataset.o] = c.checked; if (c.dataset.o !== 'select' && c.checked) r.select = true; if (c.dataset.o === 'select' && !c.checked) OPS.forEach(o => { r[o] = false; }); draw(); });
+      p.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { rows.splice(+b.dataset.rm, 1); draw(); }); };
+    draw();
+    p.querySelector('[data-cancel]').onclick = p.close;
+    if (!can) return;
+    let t = null;
+    p.querySelector('[data-q]').oninput = ev => { clearTimeout(t); const q = ev.target.value.trim(); if (q.length < 2) { p.querySelector('[data-hits]').innerHTML = ''; return; }
+      t = setTimeout(async () => { try { const h = (await flFetch(`${GV_URL}/users?q=${encodeURIComponent(q)}`)).users || [];
+        p.querySelector('[data-hits]').innerHTML = h.map(u => `<button type="button" class="spc-lp-btn" data-u="${u.id}" data-n="${esc(u.name)}" style="text-align:left">${esc(u.name)} <small>${esc(u.email || '')}</small></button>`).join('') || '<span class="spc-fl-note">Nobody found.</span>';
+        p.querySelectorAll('[data-u]').forEach(b => b.onclick = () => { if (!rows.some(r => r.user_id === +b.dataset.u)) rows.push({ user_id: +b.dataset.u, user_name: b.dataset.n, select: true, insert: false, update: false, delete: false }); draw(); }); } catch (e) { p.err(e.message); } }, 300); };
+    p.querySelector('[data-save]').onclick = async () => { try { await flFetch(`${GV_URL}/layers/${l.id}/privileges`, { method: 'PUT', json: { privileges: rows } }); p.close(); await flReloadDefs();
+      topMsg(`${l.alias || l.name}: privileges saved${rows.length ? ` (${rows.length} user(s) listed)` : ' (open to everyone signed in)'}.`); } catch (e) { p.err(e.message); } };
+  }
+  async function srvDatasetsLoad() { if (!GV_URL) return; try { const j = await flFetch(GV_URL + '/datasets'); SRV_DS.splice(0, SRV_DS.length, ...(j.datasets || [])); } catch (_) { /* before the table */ } }
+  function gdbNewDataset(preset) {
+    const gs = flSrvGdbs();
+    const p = flDialog('<i class="fas fa-folder-open" style="color:#1d4ed8"></i> New Feature Dataset', `<p class="spc-fl-note" style="margin:0">A feature dataset in a geodatabase on the KLAES server. Feature classes go in it with Create Feature › Save to › KLAES server: layer inside a Geodatabase.</p>
+      <label>Geodatabase<select data-g>${gs.map(g => `<option>${esc(g)}</option>`).join('')}<option value="+new">New geodatabase…</option></select></label>
+      <label data-gn ${gs.length ? 'hidden' : ''}>New geodatabase name<input type="text" data-gnew maxlength="60" placeholder="e.g. Survey_2026"></label>
+      <label>Feature dataset name<input type="text" data-n maxlength="60" placeholder="e.g. Cadastral"></label>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>OK</button>', true);
+    const g = p.querySelector('[data-g]'); if (!gs.length) g.value = '+new'; else if (preset && gs.includes(preset)) g.value = preset;
+    g.onchange = () => { p.querySelector('[data-gn]').hidden = g.value !== '+new'; };
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = async () => {
+      const geodatabase = g.value === '+new' ? p.querySelector('[data-gnew]').value.trim() : g.value, name = p.querySelector('[data-n]').value.trim();
+      try { await flFetch(GV_URL + '/datasets', { method: 'POST', json: { geodatabase, name } }); await srvDatasetsLoad(); p.close(); topMsg(`${geodatabase}.gdb › ${name}: feature dataset made.`); if (typeof catState !== 'undefined') catState.open.add('klaes'); }
+      catch (e) { p.err(e.message); }
+    };
+  }
+  // A FeatureCollection read on the map (any source) as a layer the file writer / importer takes.
+  function fcAsLayer(fc, name) {
+    const kinds = { Point: 'point', MultiPoint: 'point', LineString: 'line', MultiLineString: 'line', Polygon: 'polygon', MultiPolygon: 'polygon' }, cnt = {};
+    fc.features.forEach(f => { const k = f.geometry && kinds[f.geometry.type]; if (k) cnt[k] = (cnt[k] || 0) + 1; });
+    const gt = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0]?.[0]; if (!gt) throw new Error(`${name}: no points, lines or polygons in it.`);
+    const one = { point: 'Point', line: 'LineString', polygon: 'Polygon' }[gt], multi = 'Multi' + one;
+    const skipK = /^(_.*|objectid|fid|shape|shape_length|shape_area|shape_leng|shape\..*|globalid|st_area.*|st_length.*)$/i, keys = [];
+    fc.features.slice(0, 2000).forEach(f => Object.keys(f.properties || {}).forEach(k => { if (!skipK.test(k) && !keys.includes(k)) keys.push(k); }));
+    const used = new Set(), map = {};
+    const fields = keys.slice(0, 60).map(k => {
+      let n = String(k).replace(/[^A-Za-z0-9_]/g, '_').replace(/^[^A-Za-z]+/, '') || 'field'; n = n.slice(0, 30); let m = n, i = 1; while (used.has(m.toLowerCase())) m = n.slice(0, 27) + '_' + (++i); used.add(m.toLowerCase()); map[k] = m;
+      const vs = fc.features.slice(0, 2000).map(f => f.properties?.[k]).filter(v => v !== null && v !== undefined && v !== '');
+      const allInt = vs.length && vs.every(v => typeof v === 'number' ? Number.isInteger(v) && Math.abs(v) < 2147483647 : /^-?\d{1,9}$/.test(String(v)));
+      const allNum = vs.length && vs.every(v => typeof v === 'number' || /^-?\d+(\.\d+)?$/.test(String(v)));
+      const len = Math.min(4000, Math.max(255, ...vs.map(v => String(v).length)));
+      return { name: m, alias: m !== k ? String(k).slice(0, 60) : null, type: allInt ? 'integer' : allNum ? 'decimal' : 'text', length: allInt ? 10 : allNum ? 18 : len };
+    });
+    const features = [];
+    fc.features.forEach(f => { if (!f.geometry) return; const props = Object.fromEntries(keys.slice(0, 60).map(k => [map[k], f.properties?.[k] ?? null]));
+      if (f.geometry.type === one) features.push({ geometry: f.geometry, properties: props });
+      else if (f.geometry.type === multi) f.geometry.coordinates.forEach(c => features.push({ geometry: { type: one, coordinates: c }, properties: props })); });
+    const nm = (String(name).replace(/\.[a-z0-9]+$/i, '').replace(/[^A-Za-z0-9 _-]/g, '_').replace(/^[^A-Za-z]+/, '') || 'Layer').slice(0, 60);
+    return { name: nm, geometry_type: gt, fields, features: { type: 'FeatureCollection', features } };
+  }
+  async function flDownload(body, fallback) {
+    const r = await fetch(FL_URL + '/export', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-TOKEN': flCsrf() }, body: JSON.stringify(body) });
+    if (!r.ok) { let m = 'the server said ' + r.status; try { const j = await r.json(); m = (j.errors ? Object.values(j.errors).flat().join(' ') : '') || j.message || m; } catch (_) { /* not JSON */ } throw new Error(m); }
+    if (body.as === 'files') return r.json();
+    const name = (r.headers.get('Content-Disposition') || '').match(/filename="?([^";]+)/), blob = await r.blob();
+    save(blob, name ? name[1] : fallback); return name ? name[1] : fallback;
+  }
+  /* A plotting / e-Charting layer to a File Geodatabase (2026-11-29, the plan's 3): its Points, Lines and Plots in one
+   | .gdb with the Plot Fabric's relationship classes (Plot -> Lines / Points composite on PlotID, Point -> Lines on From /
+   | To Point ID; e-Charting: Sheet -> Plots on SheetID with a Sheets table). Each class carries KLAES_OID. A part read by
+   | area carries only the shapes loaded for the view. */
+  async function flPltExportGdb(p) {
+    const code = gridCode(), xy = c => toXY(code, c[0], c[1]).map(n => +n.toFixed(3));
+    const parts = Object.keys(FL_ROLE).map(r => FL.find(x => String(x.parent_id) === String(p.id) && x.plotting_role === r)).filter(Boolean);
+    if (parts.length !== 3) throw new Error('its Points, Lines and Polygon are not all on the map.');
+    const planPart = p.geometry_type === 'charting' ? FL.find(x => String(x.parent_id) === String(p.id) && x.plotting_role === 'plan') : null;   // its Plan table too
+    if (planPart) parts.unshift(planPart);
+    const partial = parts.filter(x => x.by_area).map(x => flName(x));
+    const name = (String(p.name).replace(/[^A-Za-z0-9 _-]/g, '_').replace(/^[^A-Za-z]+/, '') || 'Plotting').slice(0, 52);
+    const file = await flDownload({ format: 'gdb', epsg: code, name, gdb: name, geometry_type: p.geometry_type, fields: [], layers: parts.map(x => flOneSpec(x, xy)) }, `${name}.zip`);
+    topMsg(`${p.alias || p.name}: exported to ${file} with its relationship classes (${GRID_NAME[code] || code})${partial.length ? `. ${partial.join(', ')}: only the shapes loaded for the view` : ''}.`);
+  }
+  // Export a layer (KLAES, or read from any source) To File Geodatabase / To Shapefile: downloaded, in the card's system.
+  async function gdbExportLayer(l, format) {
+    const code = gridCode(), xy = c => toXY(code, c[0], c[1]).map(n => +n.toFixed(3));
+    if (pltType(l.geometry_type)) throw new Error('Export its Points, Lines or Polygon, or Save to this computer in its group menu.');
+    const spec = flOneSpec(l, xy), file = await flDownload(Object.assign({ format, epsg: code, gdb: format === 'gdb' ? spec.name : null, feature_dataset: null }, spec), `${spec.name}.zip`);
+    topMsg(`${flName(l)}: exported to ${format === 'gdb' ? 'a File Geodatabase' : 'a Shapefile'} (${file}, ${GRID_NAME[code] || code}).`);
+  }
+  function srcExportItems(n) {
+    const read = async () => { const fc = await catRead(n); if (!fc || !fc.features.length) throw new Error(`${n.name}: no shapes.`); return fcAsLayer(fc, dbShort(n.name)); };
+    return [{ head: 'Export' },
+      { label: 'To KLAES (Import)…', icon: 'fa-file-import', run: async () => { try { gdbImportOne(await read(), n.name); } catch (e) { topMsg(e.message); } } },
+      { label: 'To File Geodatabase…', icon: 'fa-database', run: async () => { try { await gdbExportLayer(await read(), 'gdb'); } catch (e) { topMsg(e.message); } } },
+      { label: 'To Shapefile…', icon: 'fa-file-lines', run: async () => { try { await gdbExportLayer(await read(), 'shp'); } catch (e) { topMsg(e.message); } } }];
+  }
+  // Export the KLAES geodatabase's feature classes (ticked) To File Geodatabase: one .gdb, each class in its dataset.
+  function gdbExportKlaes() {
+    const ls = FL.filter(l => !l.local && !l.portal && !pltType(l.geometry_type));
+    if (!ls.length) { topMsg('The KLAES geodatabase has no feature classes yet.'); return; }
+    const p = flDialog('<i class="fas fa-database" style="color:#1d4ed8"></i> Export To File Geodatabase', `<label>Geodatabase name<input type="text" data-g maxlength="60" value="KLAES_Export"></label>
+      <div class="cw-pvtable" style="max-height:300px">${ls.map(l => `<label style="display:flex;gap:6px;align-items:center;font-weight:500;padding:2px 4px"><input type="checkbox" data-l="${l.id}" checked style="width:auto"> ${esc(flName(l))} <small style="color:#64748b">${l.features.features.length} shape(s)${l.versioned ? ' · as ' + esc(verCur().full_name) : ''}</small></label>`).join('')}</div>
+      <p class="spc-fl-note" style="margin:0">In ${esc(GRID_NAME[gridCode()] || gridCode())}. Names are kept; a plotting layer's parts go as three classes.</p>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>Export</button>', true);
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = async ev => {
+      const pick = ls.filter(l => p.querySelector(`[data-l="${l.id}"]`).checked), g = p.querySelector('[data-g]').value.trim(), code = gridCode(), xy = c => toXY(code, c[0], c[1]).map(n => +n.toFixed(3));
+      if (!pick.length) { p.err('Tick at least one feature class.'); return; }
+      ev.currentTarget.disabled = true;
+      try { const f = await flDownload({ kind: 'geodatabase', epsg: code, gdb: g, layers: pick.map(l => ({ ...flOneSpec(l, xy), feature_dataset: l.feature_dataset || null })) }, `${g}.zip`); p.close(); topMsg(`${g}.gdb exported: ${pick.length} feature class(es) (${f}).`); }
+      catch (e) { p.err(e.message); ev.currentTarget.disabled = false; }
+    };
+  }
+  // Import a layer into KLAES as a new feature class (its shapes too).
+  function gdbImportOne(src, label) {
+    const gs = flSrvGdbs();
+    const p = flDialog('<i class="fas fa-file-import" style="color:#1d4ed8"></i> Feature Class To Feature Class (Import)', `<p class="spc-fl-note" style="margin:0">Input: <b>${esc(label || src.name)}</b> · ${src.features.features.length.toLocaleString()} ${src.geometry_type} shape(s) · ${src.fields.length} field(s). Multi-part shapes are split.</p>
+      <label>Output Feature Class<input type="text" data-n maxlength="60" value="${esc(src.name)}"></label>
+      <label>Geodatabase on the KLAES server<select data-g><option value="">(none: KLAES server)</option>${gs.map(g => `<option>${esc(g)}</option>`).join('')}</select></label>
+      <label data-fdl hidden>Feature dataset<select data-fd></select></label>
+      <div class="cw-pvtable" style="max-height:180px"><table class="spc-fl-t"><thead><tr><th>Field</th><th>Type</th><th>From</th></tr></thead><tbody>${src.fields.map(f => `<tr><td>${esc(f.name)}</td><td>${esc((FL_TYPES[f.type] || [f.type])[0])}</td><td>${esc(f.alias || f.name)}</td></tr>`).join('') || '<tr><td colspan="3">No fields.</td></tr>'}</tbody></table></div>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>Import</button>', true);
+    const g = p.querySelector('[data-g]'), fd = p.querySelector('[data-fd]');
+    g.onchange = () => { const ds = g.value ? flSrvDatasets(g.value) : []; p.querySelector('[data-fdl]').hidden = !g.value; fd.innerHTML = '<option value="">(none)</option>' + ds.map(x => `<option>${esc(x)}</option>`).join(''); };
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = async ev => {
+      const b = ev.currentTarget; b.disabled = true;
+      try {
+        if (src.features.features.length > 20000) throw new Error('At most 20,000 shapes in one import.');
+        const j = await flFetch(FL_URL + '/import', { method: 'POST', json: { name: p.querySelector('[data-n]').value.trim(), alias: null, geometry_type: src.geometry_type, color: LYR_COLOURS[FL.length % LYR_COLOURS.length],
+          fields: src.fields, geodatabase: g.value || null, feature_dataset: fd.value || null, features: src.features.features.map(f => ({ geometry: f.geometry, properties: f.properties })) } });
+        const l = j.layer; FL.push(l); flAddMapLayer(l); flEntry(l); applyVis(ENTRY[flKey(l)]); applyOrder(); renderToc(); flTargetUi();
+        p.close(); topMsg(`${l.name}: imported into KLAES, ${j.imported.toLocaleString()} shape(s)${j.skipped ? `, ${j.skipped} skipped (not a ${l.geometry_type})` : ''}${j.blank_values ? `, ${j.blank_values} value(s) left blank (did not fit the field)` : ''}.`);
+      } catch (e) { p.err(e.message); b.disabled = false; }
+    };
+  }
+  /* Import to KLAES Server (user, 2026-11-28): a whole File Geodatabase in one go. Every feature class comes in, kept
+   | together in a KLAES server geodatabase named after the .gdb (Dump.gdb → Dump.gdb), each in its own feature dataset,
+   | and is registered as versioned when asked, so the versions are worked from that geodatabase's own menu. */
+  const gdbSafeName = (x, fb) => (String(x || '').replace(/\.gdb$/i, '').replace(/[^A-Za-z0-9 _-]/g, '_').replace(/^[^A-Za-z]+/, '') || fb).slice(0, 60);
+  async function gdbImportAll(n) {
+    let cat; try { cat = await catGdb(n); } catch (e) { topMsg(e.message); return; }
+    const ls = (cat.layers || []).filter(l => l.geometry && !/^none$/i.test(String(l.geometry)));
+    const tables = (cat.layers || []).length - ls.length;
+    if (!ls.length) { topMsg(`${n.name}: no feature classes to import.`); return; }
+    const base = gdbSafeName(n.name, 'Imported'), have = flSrvGdbs();
+    const free = nm => { if (!have.includes(nm)) return nm; let i = 2; while (have.includes(`${nm}_${i}`)) i++; return `${nm}_${i}`; };
+    const exists = have.includes(base);
+    const p = flDialog('<i class="fas fa-file-import" style="color:#1d4ed8"></i> Import to KLAES Server',
+      `<p class="spc-fl-note" style="margin:0">From <b>${esc(n.name)}</b>: ${ls.length} feature class(es)${tables ? `, ${tables} table(s) left out` : ''}.</p>
+       <div class="cw-pvtable" style="max-height:220px">${ls.map((l, i) => `<label style="display:flex;gap:6px;align-items:center;font-weight:500;padding:2px 4px"><input type="checkbox" data-i="${i}" checked style="width:auto"> ${esc(l.name)} <small style="color:#64748b">${esc(geomOfName(l.geometry))}${l.dataset ? ' · ' + esc(l.dataset) : ''}${l.count != null ? ' · ' + Number(l.count).toLocaleString() : ''}</small></label>`).join('')}</div>
+       ${exists ? `<fieldset style="border:1px solid #e2e8f0;border-radius:6px;padding:6px 10px;margin:0"><legend style="font-size:12px;font-weight:600">${esc(base)}.gdb is already on the KLAES server</legend>
+         <label style="display:block"><input type="radio" name="gim" value="new" checked style="width:auto"> Import as a new geodatabase</label>
+         <label style="display:block"><input type="radio" name="gim" value="add" style="width:auto"> Add into the existing ${esc(base)}.gdb</label>
+         <label style="display:block"><input type="radio" name="gim" value="replace" style="width:auto"> Replace ${esc(base)}.gdb (its feature classes and their shapes are deleted first)</label></fieldset>` : ''}
+       <label>Geodatabase on the KLAES server<input type="text" data-g maxlength="60" value="${esc(exists ? free(base) : base)}"></label>
+       ${GV_URL ? `<label style="display:flex;gap:6px;align-items:center;font-weight:500"><input type="checkbox" data-reg ${VER.sa ? 'checked' : 'disabled'} style="width:auto"> Register them as versioned${VER.sa ? '' : ' (Super Admin only)'}</label>` : ''}
+       ${GV_URL ? `<fieldset style="border:0;padding:0;margin:0"><legend style="font-size:12px;font-weight:600">Permission</legend>
+         ${[['private', 'Private'], ['public', 'Public'], ['protected', 'Protected']].map(([v, t]) => `<label style="display:inline-flex;align-items:center;gap:4px;margin-right:12px;font-weight:500"><input type="radio" name="gacc" value="${v}" ${v === 'public' ? 'checked' : ''} style="width:auto"> ${t}</label>`).join('')}
+         <p class="spc-fl-note" style="margin:2px 0 0">Private: only you (and a Super Admin) see and edit it. Public: everyone sees and edits it. Protected: everyone sees it, only you edit it.</p></fieldset>` : ''}
+       <p data-prog class="spc-fl-note" style="margin:0"></p>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>Import</button>', true);
+    const gIn = p.querySelector('[data-g]');
+    p.querySelectorAll('input[name="gim"]').forEach(r => r.onchange = () => { gIn.value = r.value === 'new' ? free(base) : base; gIn.disabled = r.value !== 'new'; });
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = async ev => {
+      const pick = ls.filter((l, i) => p.querySelector(`[data-i="${i}"]`).checked), mode = (p.querySelector('input[name="gim"]:checked') || {}).value || 'new';
+      const g = gdbSafeName(gIn.value.trim(), '');
+      if (!pick.length) { p.err('Tick at least one feature class.'); return; }
+      if (!/^[A-Za-z][A-Za-z0-9 _-]*$/.test(g)) { p.err('The geodatabase name starts with a letter; letters, digits, space, _ and - only.'); return; }
+      if (mode === 'new' && have.includes(g)) { p.err(`${g}.gdb is already on the KLAES server: choose another name.`); return; }
+      const reg = !!(p.querySelector('[data-reg]') || {}).checked, prog = p.querySelector('[data-prog]'), btn = ev.currentTarget;
+      const access = (p.querySelector('input[name="gacc"]:checked') || {}).value || 'public';
+      btn.disabled = true; p.querySelector('[data-cancel]').disabled = true;
+      const done = [], skipped = [];
+      try {
+        if (mode === 'replace') {
+          const old = FL.filter(x => !x.local && x.geodatabase === g && !x.parent_id && !x.plotting_role);
+          for (const x of old) { prog.textContent = `Deleting ${x.name} from ${g}.gdb…`; await flFetch(`${FL_URL}/${x.id}`, { method: 'DELETE' }); flDropLocal(x); }
+        }
+        for (const l of pick) {
+          prog.textContent = `Reading ${l.name} (${done.length + skipped.length + 1} of ${pick.length})…`;
+          const res = await postJson(GDB_READ, JSON.stringify({ token: cat.token, layers: [l.name], bbox: null })), r = res.layers[0];
+          if (r.truncated) { skipped.push(`${l.name} (more than ${Number(r.fc.features.length).toLocaleString()} shapes)`); continue; }
+          const fc = toLatLon(r.fc, systemOf(r.crs), r.crs_wkt); let src;
+          try { src = fcAsLayer(fc, l.name); } catch (e) { skipped.push(`${l.name} (${e.message})`); continue; }
+          if (src.features.features.length > 20000) { skipped.push(`${l.name} (more than 20,000 shapes)`); continue; }
+          prog.textContent = `Importing ${l.name} into ${g}.gdb…`;
+          const j = await flFetch(FL_URL + '/import', { method: 'POST', json: { name: gdbSafeName(src.name, 'Layer'), alias: null, geometry_type: src.geometry_type, color: LYR_COLOURS[FL.length % LYR_COLOURS.length],
+            fields: src.fields, geodatabase: g, feature_dataset: l.dataset ? gdbSafeName(l.dataset, 'Dataset').replace(/[ -]/g, '_') : null, features: src.features.features.map(f => ({ geometry: f.geometry, properties: f.properties })) } });
+          const nl = j.layer; FL.push(nl); flAddMapLayer(nl); flEntry(nl); applyVis(ENTRY[flKey(nl)]);
+          if (reg) { try { await flFetch(`${GV_URL}/layers/${nl.id}/register`, { method: 'POST' }); nl.versioned = true; } catch (e) { skipped.push(`${nl.name} not registered (${e.message})`); } }
+          if (access !== 'public') { try { await flFetch(`${GV_URL}/layers/${nl.id}/access`, { method: 'PUT', json: { access } }); nl.restricted = true; } catch (e) { skipped.push(`${nl.name}: permission not set (${e.message})`); } }
+          done.push(`${nl.name} (${Number(j.imported).toLocaleString()})`);
+        }
+      } catch (e) { p.err((done.length ? `Imported ${done.join(', ')}, then: ` : '') + e.message); btn.disabled = false; p.querySelector('[data-cancel]').disabled = false; applyOrder(); renderToc(); flTargetUi(); return; }
+      if (reg && GV_URL) { try { await verLoad(); } catch (_) { /* the toolbar refreshes itself later */ } }
+      applyOrder(); renderToc(); flTargetUi(); p.close();
+      const rf = document.querySelector('[data-cw-refresh]'); if (rf) rf.click();   // the Data Catalog, when open, shows the new geodatabase
+      topMsg(`${g}.gdb on the KLAES server: ${done.length} feature class(es) imported${reg ? ' and registered as versioned' : ''}${access !== 'public' ? `, ${access}` : ''}${skipped.length ? '; left out: ' + skipped.join('; ') : ''}.`);
+    };
+  }
+  // Takes a deleted layer off this page (map, Layers list, attribute table).
+  function flDropLocal(x) {
+    flRemoveMapLayer(x); const i = FL.indexOf(x); if (i >= 0) FL.splice(i, 1);
+    const k = flKey(x), g = groupOf(k); if (g) g.keys.splice(g.keys.indexOf(k), 1); delete ENTRY[k];
+    if (ATTR && ATTR.e.fl === x) closeAttr();
+  }
+  // A feature dataset (a group of layers) in a KLAES server geodatabase: New ▸ Feature Class into it, and Manage ▸
+  // Register As Versioned for the whole group, as ArcGIS (Kunle, 2026-11-28). Registered, every layer in it is, and a
+  // layer made in it later is registered too (the server does that). Register is offered only when it is not
+  // registered, Unregister only when it is.
+  // A menu item that opens a submenu beside itself (New ▸, Manage ▸, Version Manager ▸): read where the row is before the
+  // menu is redrawn, then open the submenu at its right edge.
+  const subMenu = items => ({ keep: true, run: b => { const r = b.getBoundingClientRect(); showMenu(items, null, { clientX: r.right - 4, clientY: r.top - 4 }); } });
+  function srvDatasetItems(n, closeCatalog) {
+    const ds = SRV_DS.find(x => x.geodatabase === n.g && x.name === n.fd);
+    const ls = FL.filter(x => !x.local && x.geodatabase === n.g && x.feature_dataset === n.fd && !x.parent_id && !x.plotting_role);
+    const reg = ds ? !!ds.versioned : !!(ls.length && ls.every(x => x.versioned));
+    const sa = !!(GV_URL && VER.sa);
+    const go = async on => {
+      try { const j = await flFetch(`${GV_URL}/datasets/register`, { method: on ? 'POST' : 'DELETE', json: { geodatabase: n.g, name: n.fd } });
+        ls.forEach(x => { x.versioned = on; }); await srvDatasetsLoad(); try { await verLoad(); await verReload(true); } catch (_) { /* the toolbar shows it */ }
+        topMsg(`${n.fd}: ${on ? 'registered as versioned' : 'unregistered'} with its ${j.classes} layer(s)${on ? '; layers made in it later are registered too' : ''}.`);
+      } catch (e) { topMsg(e.message); }
+    };
+    return [
+      { label: 'New', icon: 'fa-plus', hint: '▸', ...subMenu([{ head: 'New' }, { label: 'Feature Class…', icon: 'fa-table-cells', hint: 'a layer in ' + n.fd, run: () => { closeCatalog(); catNewClass(n); } }]) },
+      ...(GV_URL ? [{ label: 'Manage', icon: 'fa-sliders', hint: '▸ ' + (reg ? 'registered' : 'not registered'), ...subMenu([{ head: 'Manage' },
+        { label: 'Register As Versioned…', icon: 'fa-code-branch', disabled: reg || !sa, hint: !sa ? 'Super Admin' : reg ? 'registered' : `the group and its ${ls.length} layer(s)`, run: () => go(true) },
+        { label: 'Unregister As Versioned', icon: 'fa-link-slash', disabled: !reg || !sa, hint: !sa ? 'Super Admin' : '', run: () => go(false) }]) }] : []), '-'];
+  }
+  // Import > Feature Class (single / multiple): the layers on the map read from files or other databases.
+  function gdbImportDialog(multi) {
+    const srcs = LYR.filter(x => x.fc && x.fc.features && x.fc.features.length);
+    if (!srcs.length) { topMsg('Add the Shapefile, File Geodatabase class, GeoJSON or KML to the map first (Add layer, or Data Catalog › Add to map), then import it. A catalog item can also be right-clicked › Export › To KLAES.'); return; }
+    const p = flDialog(`<i class="fas fa-file-import" style="color:#1d4ed8"></i> Import Feature Class (${multi ? 'multiple' : 'single'})`, `<p class="spc-fl-note" style="margin:0">Input: layers on the map read from files or databases. Each becomes a new KLAES feature class with its own name.</p>
+      <div class="cw-pvtable" style="max-height:280px">${srcs.map((x, i) => `<label style="display:flex;gap:6px;align-items:center;font-weight:500;padding:2px 4px"><input type="${multi ? 'checkbox' : 'radio'}" name="imsrc" data-i="${i}" ${i === 0 ? 'checked' : ''} style="width:auto"> ${esc(x.name)} <small style="color:#64748b">${x.fc.features.length.toLocaleString()} shape(s)</small></label>`).join('')}</div>`,
+      `<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>${multi ? 'Import' : 'Next…'}</button>`, true);
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = async ev => {
+      const pick = [...p.querySelectorAll('[data-i]:checked')].map(i => srcs[+i.dataset.i]);
+      if (!pick.length) { p.err('Tick at least one layer.'); return; }
+      if (!multi) { let one; try { one = fcAsLayer(pick[0].fc, pick[0].name); } catch (e) { p.err(e.message); return; } p.close(); gdbImportOne(one, pick[0].name); return; }
+      ev.currentTarget.disabled = true; const done = [];
+      try {
+        for (const x of pick) { const s = fcAsLayer(x.fc, x.name);
+          const j = await flFetch(FL_URL + '/import', { method: 'POST', json: { name: s.name, geometry_type: s.geometry_type, color: LYR_COLOURS[FL.length % LYR_COLOURS.length], fields: s.fields, features: s.features.features } });
+          const l = j.layer; FL.push(l); flAddMapLayer(l); flEntry(l); applyVis(ENTRY[flKey(l)]); done.push(`${l.name} (${j.imported})`); }
+        applyOrder(); renderToc(); flTargetUi(); p.close(); topMsg(`Imported into KLAES: ${done.join(', ')}.`);
+      } catch (e) { applyOrder(); renderToc(); p.err((done.length ? `Imported ${done.join(', ')}, then: ` : '') + e.message); ev.currentTarget.disabled = false; }
+    };
+  }
+  // Administer Geodatabase on an ArcGIS connection: read only (decision 1: ArcGIS data is not changed from KLAES).
+  async function arcAdmin(n) {
+    const j = await flFetch(`${GDBC_URL}/${n.c.id}/admin`);
+    let tab = 'versions';
+    const p = flDialog(`<i class="fas fa-screwdriver-wrench" style="color:#1d4ed8"></i> Geodatabase Administration · ${esc(n.name)} (read only)`,
+      `<div class="spc-fl-tabs" role="tablist">${['versions', 'connections', 'locks'].map(t => `<button type="button" data-t="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div><div data-body></div>
+       <p class="spc-fl-note" style="margin:0">${j.kind === 'esri_sde' ? 'The versions, connections and locks of this geodatabase.' : 'Not an enterprise geodatabase: no versions, connections or locks to show.'}</p>`,
+      '<button type="button" class="ok" data-cancel>Close</button>');
+    p.querySelector('.spc-fl-dlg').classList.add('wide');
+    const tbl = (h, rows) => `<div class="cw-pvtable" style="max-height:340px"><table class="spc-fl-t"><thead><tr><th>S/N</th>${h.map(x => `<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.map((r, i) => `<tr><td>${i + 1}</td>${r.map(v => `<td>${esc(v ?? '')}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${h.length + 1}">None.</td></tr>`}</tbody></table></div>`;
+    const draw = () => { p.querySelectorAll('[data-t]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.t === tab)));
+      p.querySelector('[data-body]').innerHTML = tab === 'versions' ? tbl(['Name', 'Owner', 'Parent', 'Access', 'Created', 'Description'], (j.versions || []).map(v => [v.name, v.owner, v.parent, v.access, String(v.created || '').slice(0, 16), v.description]))
+        : tab === 'connections' ? tbl(['ID', 'User Name', 'Client Machine', 'Direct', 'Date'], (j.connections || []).map(c => [c.sde_id, c.user, c.machine, c.direct === null ? '' : c.direct ? 'Yes' : 'No', String(c.start || '').slice(0, 16)]))
+          : tbl(['ID', 'User', 'Kind', 'On', 'Lock'], (j.locks || []).map(l => [l.sde_id, l.user, l.kind, l.on, l.type])); };
+    p.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tab = b.dataset.t; draw(); });
+    p.querySelector('[data-cancel]').onclick = p.close;
+    draw();
+  }
+
+  /* ---------- Replication (phase 4, Recording 107: "a copy on your own PC for the weekend"). Create Replica makes a
+   | private version for the copy and writes its feature classes into a File Geodatabase (each record carries KLAES_FID);
+   | edit it anywhere offline (ArcMap, QGIS, the desktop app); Synchronize Changes sends it back: deletions, new
+   | records and changes become edits in the replica's version, optionally reconciled, and the synchronised copy
+   | replaces the .gdb. A Super Admin posts the version as any other. ---------- */
+  const repGdbName = r => 'Replica_' + r.name;
+  // The replica's classes as a File Geodatabase: in its coordinate system, with KLAES_FID on every record.
+  function repSpec(rep, layers, fidField) {
+    const code = String(rep.epsg), xy = c => toXY(code, c[0], c[1]).map(n => +n.toFixed(4));
+    return { kind: 'geodatabase', epsg: code, gdb: repGdbName(rep), layers: layers.map(L => ({ name: L.name, geometry_type: L.geometry_type, feature_dataset: L.feature_dataset || null,
+      fields: [{ name: fidField, type: 'integer', alias: 'KLAES feature id (do not change)' }, ...L.fields.map(f => ({ name: f.name, type: f.type, alias: f.alias || null, domain: f.domain || null, default: f.default ?? null }))],
+      subtypes: L.subtypes || null, features: L.features.map(f => ({ geometry: mapCoords(f.geometry, xy), properties: Object.assign({}, f.properties, { [fidField]: f.fid }) })) })) };
+  }
+  // Pictures (2026-11-27): a picture field holds the picture's file name; the pictures sit in Replica_<name>_Pictures.
+  const repPicDir = r => repGdbName(r) + '_Pictures';
+  const repPicCount = layers => layers.reduce((n, L) => n + (L.pictures || []).length, 0);
+  async function repWritePictures(rep, layers, dir) {
+    try { await dir.removeEntry(repPicDir(rep), { recursive: true }); } catch (_) { /* not there yet */ }
+    if (!repPicCount(layers)) return 0;
+    const pd = await dir.getDirectoryHandle(repPicDir(rep), { create: true });
+    let n = 0;
+    for (const L of layers) for (const p of L.pictures || []) {
+      const r = await fetch(`${GV_URL}/versions/${rep.version_id}/features/${p.fid}/attachment/${encodeURIComponent(p.field)}?layer=${L.id}`, { credentials: 'same-origin' });
+      if (!r.ok) continue;
+      const w = await (await pd.getFileHandle(p.name, { create: true })).createWritable();
+      await w.write(await r.blob()); await w.close(); n++;
+    }
+    return n;
+  }
+  async function repWrite(rep, layers, fidField, dir) {
+    const spec = repSpec(rep, layers, fidField), pics = repPicCount(layers);
+    if (dir) {
+      let ok = (await dir.queryPermission({ mode: 'readwrite' })) === 'granted';
+      if (!ok) ok = (await dir.requestPermission({ mode: 'readwrite' }).catch(() => 'denied')) === 'granted';
+      if (ok) {
+        const j = await flDownload(Object.assign({ as: 'files' }, spec));
+        try { await dir.removeEntry(repGdbName(rep) + '.gdb', { recursive: true }); } catch (_) { /* not there yet */ }
+        await flWriteFiles(dir, j.files || [], false);
+        const n = await repWritePictures(rep, layers, dir);
+        await flHandle('replica-' + rep.id, dir);
+        return `…\\${dir.name}\\${repGdbName(rep)}.gdb${n ? ` (+ ${n} picture(s) in ${repPicDir(rep)})` : ''}`;
+      }
+    }
+    const got = await flDownload(spec, repGdbName(rep) + '.zip');
+    if (pics) {   // the pictures as a second zip: unzip it beside the .gdb
+      const r = await fetch(`${GV_URL}/replicas/${rep.id}/pictures`, { credentials: 'same-origin' });
+      if (r.ok) { save(await r.blob(), repPicDir(rep) + '.zip'); return `Downloads: ${got} + ${repPicDir(rep)}.zip (unzip both into one folder)`; }
+    }
+    return 'Downloads: ' + got;
+  }
+  async function repCreateDialog() {
+    await verLoad().catch(() => {});
+    const ls = FL.filter(l => !l.local && l.versioned), par = l => l.parent_id ? FLP.find(x => String(x.id) === String(l.parent_id)) : null;
+    if (!ls.length) { topMsg('Create Replica copies feature classes and tables registered as versioned: register one first (Data Catalog › feature class › Manage › Register As Versioned).'); return; }
+    const vs = VER.list, cur = VER.hist ? 1 : VER.id, code = gridCode();
+    const p = flDialog('<i class="fas fa-clone" style="color:#1d4ed8"></i> Create Replica', `<p class="spc-fl-note" style="margin:0">A copy for working away from KLAES (two-way). A private version is made for it; edit the .gdb anywhere, then Synchronize Changes. Nothing is locked: others keep working.</p>
+      <div class="spc-fl-g"><label>Replica name<input type="text" data-n maxlength="41" placeholder="e.g. Weekend_Kunle"></label>
+        <label>From version<select data-v>${vs.map(v => `<option value="${v.id}" ${v.id === cur ? 'selected' : ''}>${esc(v.full_name)}</option>`).join('')}</select></label>
+        <label>Coordinate system<select data-e>${Object.entries(GRID_NAME).map(([c, t]) => `<option value="${c}" ${String(c) === String(code) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label></div>
+      <b style="font-size:13px">Feature classes and tables (versioned)</b>
+      <div class="cw-pvtable" style="max-height:220px">${ls.map(l => `<label style="display:flex;gap:6px;align-items:center;font-weight:500;padding:2px 4px"><input type="checkbox" data-l="${l.id}" checked style="width:auto"> ${esc(par(l) ? (par(l).alias || par(l).name) + ' › ' : '')}${esc(flName(l))}${flIsTable(l) ? ' <span class="spc-fl-note">(table)</span>' : ''}</label>`).join('')}</div>
+      <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="checkbox" data-dir ${flCanPick() ? '' : 'disabled'} style="width:auto"> Write it into a folder on this computer${flCanPick() ? ' (chosen next)' : ' (needs Edge / Chrome on https: downloaded instead)'}</label>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>Create</button>', true);
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = async ev => {
+      const b = ev.currentTarget, ids = ls.filter(l => p.querySelector(`[data-l="${l.id}"]`).checked).map(l => l.id);
+      let dir = null;
+      if (p.querySelector('[data-dir]').checked) { try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch (_) { return; } }
+      b.disabled = true;
+      try {
+        const j = await flFetch(GV_URL + '/replicas', { method: 'POST', json: { name: p.querySelector('[data-n]').value.trim(), parent_id: +p.querySelector('[data-v]').value, layers: ids, epsg: p.querySelector('[data-e]').value } });
+        const where = await repWrite(j.replica, j.layers, j.fid_field, dir);
+        p.close(); await verLoad().catch(() => {});
+        topMsg(`Replica ${j.replica.name} made (version ${j.replica.version}): ${repGdbName(j.replica)}.gdb with ${j.layers.length} feature class(es) / table(s) → ${where}.`);
+      } catch (e) { p.err(e.message); b.disabled = false; }
+    };
+  }
+  // The .gdb read back on the server (zipped here when it is a folder), each class turned to latitude / longitude.
+  async function repReadGdb(src, rep) {
+    let blob, label;
+    if (src.kind === 'dir') {
+      const h = await src.dir.getDirectoryHandle(repGdbName(rep) + '.gdb').catch(() => null);
+      if (!h) throw new Error(`${repGdbName(rep)}.gdb is not in …\\${src.dir.name}.`);
+      const parts = {}; for await (const [name, e] of h.entries()) if (e.kind === 'file') parts[h.name + '/' + name] = new Uint8Array(await (await e.getFile()).arrayBuffer());
+      blob = await zipDeflate(parts); label = h.name + '.zip';
+    } else { blob = src.file; label = src.file.name; }
+    const fd = new FormData(); fd.append('gdb', blob, label); fd.append('tables', '1');   // a replica's tables come back too
+    const cat = await postJson(GDB_URL, fd), names = (cat.layers || []).map(x => x.name), want = {};
+    rep.layers.forEach(L => { const hit = names.find(x => x.toLowerCase() === L.name.toLowerCase()); if (hit) want[hit] = L.id; });
+    if (!Object.keys(want).length) throw new Error(`None of the replica's feature classes / tables (${rep.layers.map(x => x.name).join(', ')}) is in ${label}.`);
+    const res = await postJson(GDB_READ, JSON.stringify({ token: cat.token, layers: Object.keys(want), bbox: null })), out = {};
+    for (const L of res.layers) {
+      if (L.truncated) throw new Error(`${L.name} has more records than can be synchronised at once (${L.count}).`);
+      const fc = L.table ? L.fc : toLatLon(L.fc, systemOf(L.crs), L.crs_wkt);   // a table's rows have no shape
+      out[want[L.name]] = fc.features.map(f => { const pr = f.properties || {}, fk = Object.keys(pr).find(k => k.toLowerCase() === 'klaes_fid');
+        return { fid: fk && pr[fk] !== null && pr[fk] !== '' ? +pr[fk] : null, geometry: f.geometry, properties: pr }; });
+    }
+    await repSendPictures(src, rep, out);
+    return out;
+  }
+  // A picture field whose file name is not the one KLAES gave it is a new picture: sent from Replica_<name>_Pictures
+  // (the folder, or the pictures chosen with a zip) and the field then carries its stored path.
+  async function repSendPictures(src, rep, out) {
+    const safe = s => String(s).replace(/[^A-Za-z0-9_-]/g, '_');
+    let pd = null;
+    if (src.kind === 'dir') pd = await src.dir.getDirectoryHandle(repPicDir(rep)).catch(() => null);
+    const chosen = {}; (src.pics || []).forEach(f => { chosen[f.name.toLowerCase()] = f; });
+    for (const L of rep.layers) {
+      const fields = L.pictures || [], rows = out[L.id];
+      if (!fields.length || !rows) continue;
+      for (const row of rows) for (const fn of fields) {
+        const k = Object.keys(row.properties).find(x => x.toLowerCase() === fn.toLowerCase());
+        const v = k ? String(row.properties[k] ?? '').trim() : '';
+        if (!v) continue;
+        const given = row.fid !== null && new RegExp(`^${safe(L.name)}_${row.fid}_${fn}\\.(jpe?g|png|webp)$`, 'i').test(v);
+        if (given) continue;   // unchanged
+        const file = pd ? await pd.getFileHandle(v).then(h => h.getFile()).catch(() => null) : chosen[v.toLowerCase()];
+        if (!file) throw new Error(`${L.name}: picture ${v} is not in ${repPicDir(rep)}${pd ? '' : ' (choose the new pictures with the zip)'}.`);
+        const fd = new FormData(); fd.append('file', file, v);
+        const j = await postJson(`${GV_URL}/replicas/${rep.id}/pictures`, fd);
+        row.properties[k] = j.path;
+      }
+    }
+  }
+  async function repSyncDialog(repId) {
+    let j; try { j = await flFetch(GV_URL + '/replicas'); } catch (e) { topMsg(e.message); return; }
+    const reps = (j.replicas || []).filter(r => r.status === 'out');
+    if (!reps.length) { topMsg('You have no replicas: Create Replica first.'); return; }
+    const p = flDialog('<i class="fas fa-cloud-arrow-up" style="color:#1d4ed8"></i> Synchronize Changes', `<label>Replica<select data-r>${reps.map(r => `<option value="${r.id}" ${r.id === repId ? 'selected' : ''}>${esc(r.name)} · ${esc(r.version)}${r.last_sync ? ' · last ' + esc(String(r.last_sync).slice(0, 16)) : ''}</option>`).join('')}</select></label>
+      <fieldset style="border:1px solid #e5e7eb;border-radius:8px;padding:8px 12px;display:grid;gap:4px"><legend style="font-weight:700;font-size:13px;padding:0 4px">The replica's .gdb</legend>
+        <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="radio" name="rsrc" value="dir" ${flCanPick() ? 'checked' : 'disabled'} style="width:auto"> The folder that holds Replica_….gdb (it is replaced by the synchronised copy)</label>
+        <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="radio" name="rsrc" value="zip" ${flCanPick() ? '' : 'checked'} style="width:auto"> A zip of the .gdb folder (the synchronised copy is downloaded)</label>
+        <input type="file" data-zip accept=".zip" hidden>
+        <label data-picsl hidden style="font-weight:500">New pictures (only those given new file names in Replica_…_Pictures)<input type="file" data-pics accept=".jpg,.jpeg,.png,.webp" multiple></label></fieldset>
+      <label style="display:flex;align-items:center;gap:6px;font-weight:500"><input type="checkbox" data-rec checked style="width:auto"> Reconcile with the parent version afterwards (bring in others' posted work)</label>
+      <label>A feature changed on both sides keeps<select data-pol><option value="target">the parent's (target version)</option><option value="edit">mine (edit version)</option></select></label>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>Synchronize</button>', true);
+    const zipIn = p.querySelector('[data-zip]');
+    const picsL = p.querySelector('[data-picsl]'), hasPics = reps.some(r => r.layers.some(x => (x.pictures || []).length));
+    const showZip = () => { const z = p.querySelector('[name=rsrc]:checked').value === 'zip'; zipIn.hidden = !z; picsL.hidden = !z || !hasPics; };
+    p.querySelectorAll('[name=rsrc]').forEach(r => r.onchange = showZip);
+    showZip();
+    p.querySelector('[data-cancel]').onclick = p.close;
+    p.querySelector('[data-save]').onclick = async ev => {
+      const b = ev.currentTarget, rep = reps.find(r => r.id === +p.querySelector('[data-r]').value), kind = p.querySelector('[name=rsrc]:checked').value;
+      let src;
+      if (kind === 'dir') { let dir = await flHandle('replica-' + rep.id); try { if (!dir) dir = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch (_) { return; } src = { kind, dir }; }
+      else { if (!zipIn.files[0]) { p.err('Choose the zip of the .gdb folder.'); return; } src = { kind, file: zipIn.files[0], pics: [...p.querySelector('[data-pics]').files] }; }
+      b.disabled = true; p.err('');
+      try {
+        topMsg(`Reading ${repGdbName(rep)}.gdb…`);
+        const layers = await repReadGdb(src, rep);
+        const r = await flFetch(`${GV_URL}/replicas/${rep.id}/synchronize`, { method: 'POST', json: { layers, reconcile: p.querySelector('[data-rec]').checked, policy: p.querySelector('[data-pol]').value } });
+        const where = await repWrite(r.replica, r.layers, r.fid_field, src.kind === 'dir' ? src.dir : null);
+        p.close(); await verLoad().catch(() => {}); if (VER.id === rep.version_id) await verReload(true);
+        const c = r.changes;
+        topMsg(`${rep.name} synchronised: ${c.inserted} added, ${c.updated} changed, ${c.deleted} deleted in ${r.replica.version}${r.reconcile ? `; reconciled (${r.reconcile.pulled} from the parent, ${r.reconcile.conflicts} conflict(s))` : ''}. The synchronised copy → ${where}.`);
+      } catch (e) { p.err(e.message); b.disabled = false; }
+    };
+  }
+  async function repTab(body, dlg) {
+    body.innerHTML = '<p class="spc-fl-note"><i class="fas fa-spinner fa-spin"></i> Reading…</p>';
+    let j; try { j = await flFetch(GV_URL + '/replicas'); } catch (e) { body.innerHTML = `<p class="spc-fl-note" style="color:#b91c1c">${esc(e.message)}</p>`; return; }
+    const reps = j.replicas || [];
+    body.innerHTML = `<div class="cw-pvtable" style="max-height:300px"><table class="spc-fl-t"><thead><tr><th>S/N</th><th>Name</th><th>Version</th><th>Feature classes</th><th>Owner</th><th>Status</th><th>Last synchronised</th><th></th></tr></thead><tbody>
+      ${reps.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.name)}</td><td>${esc(r.version)}</td><td>${esc(r.layers.map(x => x.name).join(', '))}</td><td>${esc(r.owner || '')}</td><td>${r.status === 'out' ? 'Checked out' : 'Unregistered'}</td><td>${esc(r.last_sync ? String(r.last_sync).slice(0, 16) : '—')}</td>
+        <td style="white-space:nowrap">${r.status === 'out' ? `<button type="button" class="spc-lp-btn" data-sync="${r.id}" title="Synchronize Changes"><i class="fas fa-cloud-arrow-up"></i></button><button type="button" class="spc-lp-btn" data-get="${r.id}" title="Get the replica again (another computer)"><i class="fas fa-download"></i></button><button type="button" class="spc-lp-btn" data-ver="${r.version_id}" title="Change to its version"><i class="fas fa-right-left"></i></button><button type="button" class="spc-lp-btn danger" data-un="${r.id}" title="Unregister Replica (its version stays)"><i class="fas fa-link-slash"></i></button>` : ''}</td></tr>`).join('') || '<tr><td colspan="8">No replicas yet.</td></tr>'}</tbody></table></div>
+      <div style="display:flex;gap:6px;margin-top:8px"><button type="button" class="spc-lp-btn" data-new><i class="fas fa-clone"></i> Create Replica…</button></div>
+      <p class="spc-fl-note">A replica's edits sit in its own version until a Super Admin posts it. Unregister ends the replica; edits not synchronised from the .gdb are not taken in.</p>`;
+    body.querySelector('[data-new]').onclick = () => { dlg.close(); repCreateDialog(); };
+    body.querySelectorAll('[data-sync]').forEach(b => b.onclick = () => { dlg.close(); repSyncDialog(+b.dataset.sync); });
+    body.querySelectorAll('[data-ver]').forEach(b => b.onclick = async () => { await verSet(+b.dataset.ver); });
+    body.querySelectorAll('[data-get]').forEach(b => b.onclick = async () => { try { const d = await flFetch(`${GV_URL}/replicas/${b.dataset.get}/data`); let dir = null;
+      if (flCanPick()) { try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch (_) { return; } } topMsg(`Replica ${d.replica.name} → ${await repWrite(d.replica, d.layers, d.fid_field, dir)}.`); } catch (e) { topMsg(e.message); } });
+    body.querySelectorAll('[data-un]').forEach(b => b.onclick = async () => { if (!window.confirm('Unregister this replica? Its version stays; the .gdb can no longer be synchronised.')) return;
+      try { await flFetch(`${GV_URL}/replicas/${b.dataset.un}`, { method: 'DELETE' }); repTab(body, dlg); } catch (e) { topMsg(e.message); } });
+  }
+  async function repManager() {
+    const p = flDialog('<i class="fas fa-boxes-stacked" style="color:#1d4ed8"></i> Manage Replicas', '<div data-body></div>', '<button type="button" class="ok" data-cancel>Close</button>');
+    p.querySelector('.spc-fl-dlg').classList.add('wide');
+    p.querySelector('[data-cancel]').onclick = p.close;
+    repTab(p.querySelector('[data-body]'), p);
+  }
+  (function gapsInit() {
+    if (!GV_URL) return;
+    if (!FL_PORTAL) srvDatasetsLoad();   // feature datasets are KLAES only; replicas are on the portal too (2026-11-27)
+    // Distributed Geodatabase buttons on the Versioning toolbar.
+    if ($('repCreate')) $('repCreate').onclick = () => repCreateDialog();
+    if ($('repSync')) $('repSync').onclick = () => repSyncDialog();
+    if ($('repManage')) $('repManage').onclick = () => repManager();
+  })();
+
   // The Catalog button, beside Add layer.
   if ($('addLayerBtn') && !$('catalogBtn')) {
     const cb = document.createElement('button');
@@ -5515,6 +8670,7 @@ window.addEventListener('load', function () {
     cb.innerHTML = '<i class="fas fa-folder-tree"></i> Data Catalog';
     $('addLayerBtn').after(cb);
     cb.onclick = () => openCatalogWindow().catch(e => topMsg('The Data Catalog could not open: ' + e.message));
+    if (!GIS_ADMIN) { cb.disabled = true; cb.title = `Data Catalog: ${GIS_ADMIN_ONLY}`; }
   }
 
   /* ---------- Layout View (user, 2026-11-25, ArcMap's Layout View, Insert menu and Layout toolbar): the map in a data
@@ -5541,7 +8697,7 @@ window.addEventListener('load', function () {
       + lines.map((l, i) => `<tspan x="${x}" dy="${i ? (fs * 1.2).toFixed(3) : 0}">${esc(l) || ' '}</tspan>`).join('') + '</text>';
   }
   function loElSvg(el, sc) {
-    if (el.type === 'title' || el.type === 'text') return loText(el.x, el.y, el.text, el.size, { ...el, anchor: el.type === 'title' ? 'middle' : 'start' });
+    if (el.type === 'title' || el.type === 'text') return loText(el.x, el.y, dynText(el.text), el.size, { ...el, anchor: el.type === 'title' ? 'middle' : 'start' });
     if (el.type === 'stext') return loText(el.x, el.y, 'Scale 1:' + Math.round(sc).toLocaleString('en-GB'), el.size, el);
     if (el.type === 'neat') return `<rect x="${el.x}" y="${el.y}" width="${el.w}" height="${el.h}" fill="none" stroke="${esc(el.color)}" stroke-width="${el.lw}"/>`
       + `<rect x="${el.x}" y="${el.y}" width="${el.w}" height="${el.h}" fill="none" stroke="transparent" stroke-width="3" pointer-events="stroke"/>`;
@@ -5583,8 +8739,9 @@ window.addEventListener('load', function () {
     if (exp) out.push(`<rect width="${W}" height="${H}" fill="#fff"/>`);
     else out.push(`<rect x="5" y="5" width="${W - 10}" height="${H - 10}" fill="none" stroke="#9ca3af" stroke-width="0.25" stroke-dasharray="1 1"/>`);
     if (mapHref) out.push(`<image href="${mapHref}" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" preserveAspectRatio="none"/>`);
-    out.push(`<rect x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" fill="none" stroke="#000" stroke-width="0.35"/>`);
-    if (!exp) out.push(`<rect data-el="frame" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" fill="none" stroke="transparent" stroke-width="${(8 / LO.ppm).toFixed(3)}" pointer-events="stroke" style="cursor:move"><title>Data frame: drag its edge to move it; double-click for its size</title></rect>`);
+    const flw = f.lw ?? 0.35;
+    if (flw > 0) out.push(`<rect x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" fill="none" stroke="${esc(f.color || '#000000')}" stroke-width="${flw}"/>`);
+    if (!exp) out.push(`<rect data-el="frame" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" fill="none" stroke="transparent" stroke-width="${(8 / LO.ppm).toFixed(3)}" pointer-events="stroke" style="cursor:move"><title>Data frame${f.name ? ' (' + esc(f.name) + ')' : ''}: drag its edge to move it; double-click for Data Frame Properties</title></rect>`);
     // A white box behind an element (bg) is drawn from its last measured size (the content only, in data-c).
     LO.els.forEach(el => out.push(`<g data-el="${el.id}"${exp ? '' : ' style="cursor:move"'}>${el.bg && el._bb ? `<rect x="${el._bb.x - 1.5}" y="${el._bb.y - 1.5}" width="${el._bb.width + 3}" height="${el._bb.height + 3}" fill="#fff" stroke="#000" stroke-width="0.2"/>` : ''}<g data-c="1">${loElSvg(el, sc)}</g></g>`));
     return out.join('');
@@ -5653,7 +8810,7 @@ window.addEventListener('load', function () {
       const g = ev.target.closest('[data-el]'); if (!g) return;
       ev.preventDefault(); const id = g.dataset.el; LO.sel = id; loDraw();
       const i = LO.els.findIndex(e => e.id === id);
-      showMenu([{ label: 'Properties…', icon: 'fa-sliders', run: () => loProps(id) },
+      showMenu([{ label: id === 'frame' ? 'Data Frame Properties…' : 'Properties…', icon: 'fa-sliders', run: () => loProps(id) },
         ...(id === 'frame' ? [] : ['-', { label: 'Bring to Front', icon: 'fa-arrow-up', run: () => { LO.els.push(...LO.els.splice(i, 1)); loDraw(); loChanged(); } },
           { label: 'Send to Back', icon: 'fa-arrow-down', run: () => { LO.els.unshift(...LO.els.splice(i, 1)); loDraw(); loChanged(); } },
           '-', { label: 'Delete', icon: 'fa-trash-can', danger: true, run: () => loDelete(id) }])], null, ev);
@@ -5697,6 +8854,7 @@ window.addEventListener('load', function () {
     $('viewData').setAttribute('aria-selected', String(v === 'data')); $('viewLayout').setAttribute('aria-selected', String(v === 'layout'));
     $('layoutTb').hidden = v !== 'layout';
     scaleTag();
+    if ($('ddpTb')) ddpUi();
   }
   // Insert (ArcMap's Insert menu).
   function loInsert(type) {
@@ -5729,6 +8887,7 @@ window.addEventListener('load', function () {
   }
   // Properties of an element (double-click / right-click).
   function loProps(id) {
+    if (id === 'frame') { dfProps(); return; }
     const el = loFind(id); if (!el) return;
     const type = id === 'frame' ? 'frame' : el.type;
     const NAME = { frame: 'Data Frame', title: 'Title', text: 'Text', stext: 'Scale Text', legend: 'Legend', north: 'North Arrow', sbar: 'Scale Bar', neat: 'Neatline', pic: 'Picture' };
@@ -5757,50 +8916,59 @@ window.addEventListener('load', function () {
     };
   }
   // Export: the map is drawn again at the export resolution, then the page (SVG) on top, to PNG or PDF.
-  async function loExport(kind) {
-    if (!map || LO.view !== 'layout') return;
-    const dpi = kind === 'pdf' ? 200 : 300, [W, H] = loWH(), f = LO.frame, pr0 = map.getPixelRatio();
-    const pr = Math.min(6, Math.max(1, (f.w / 25.4 * dpi) / (loFrame.clientWidth || 1)));
-    const sel = LO.sel; LO.sel = null; loDraw();
-    topMsg('Making the export… (the map is drawn again at full size)');
-    let href;
-    try {
-      map.setPixelRatio(pr);
-      await new Promise(r => { const t = setTimeout(r, 20000); map.once('idle', () => { clearTimeout(t); r(); }); map.triggerRepaint(); });
-      href = await new Promise((r, j) => { map.once('render', () => { try { r(map.getCanvas().toDataURL('image/png')); } catch (e) { j(e); } }); map.triggerRepaint(); });
-    } catch (e) { topMsg('The map could not be exported: ' + e.message); return; }
-    finally { map.setPixelRatio(pr0); LO.sel = sel; loDraw(); }
-    const pw = Math.round(W / 25.4 * dpi), ph = Math.round(H / 25.4 * dpi);
+  // The map's pixel ratio for a page at this dpi (set once for a run of Data Driven Pages).
+  const loRatio = dpi => Math.min(6, Math.max(1, (LO.frame.w / 25.4 * dpi) / (loFrame.clientWidth || 1)));
+  // The map as drawn now, once it has loaded what it shows (a picture for the data frame).
+  async function loMapShot() {
+    await new Promise(r => { const t = setTimeout(r, 20000); map.once('idle', () => { clearTimeout(t); r(); }); map.triggerRepaint(); });
+    return new Promise((r, j) => { map.once('render', () => { try { r(map.getCanvas().toDataURL('image/png')); } catch (e) { j(e); } }); map.triggerRepaint(); });
+  }
+  // The page drawn to a canvas, the map picture in the data frame.
+  async function loPageCanvas(href, dpi) {
+    const [W, H] = loWH(), pw = Math.round(W / 25.4 * dpi), ph = Math.round(H / 25.4 * dpi);
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}" height="${ph}" viewBox="0 0 ${W} ${H}">${loSvgBody(true, href)}</svg>`;
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
     try {
       const img = await new Promise((r, j) => { const i = new Image(); i.onload = () => r(i); i.onerror = () => j(new Error('the page could not be drawn')); i.src = url; });
       const cv = document.createElement('canvas'); cv.width = pw; cv.height = ph;
       const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, pw, ph); cx.drawImage(img, 0, 0, pw, ph);
-      const name = `map-layout-${LO.paper}-${stamp()}`;
-      if (kind === 'png') { const b = await new Promise(r => cv.toBlob(r, 'image/png')); save(b, name + '.png'); }
-      else {
-        const jpg = Uint8Array.from(atob(cv.toDataURL('image/jpeg', 0.92).split(',')[1]), ch => ch.charCodeAt(0));
-        save(loPdf(jpg, pw, ph, W / 25.4 * 72, H / 25.4 * 72), name + '.pdf');
-      }
+      return { cv, pw, ph, wPt: W / 25.4 * 72, hPt: H / 25.4 * 72 };
+    } finally { URL.revokeObjectURL(url); }
+  }
+  const loJpeg = cv => Uint8Array.from(atob(cv.toDataURL('image/jpeg', 0.9).split(',')[1]), ch => ch.charCodeAt(0));
+  async function loExport(kind) {
+    if (!map || LO.view !== 'layout') return;
+    const dpi = kind === 'pdf' ? 200 : 300, pr0 = map.getPixelRatio();
+    const sel = LO.sel; LO.sel = null; loDraw();
+    topMsg('Making the export… (the map is drawn again at full size)');
+    let href;
+    try { map.setPixelRatio(loRatio(dpi)); href = await loMapShot(); }
+    catch (e) { topMsg('The map could not be exported: ' + e.message); return; }
+    finally { map.setPixelRatio(pr0); LO.sel = sel; loDraw(); }
+    try {
+      const pg = await loPageCanvas(href, dpi), name = `map-layout-${LO.paper}-${stamp()}`;
+      if (kind === 'png') { const b = await new Promise(r => pg.cv.toBlob(r, 'image/png')); save(b, name + '.png'); }
+      else save(loPdf([{ jpg: loJpeg(pg.cv), pw: pg.pw, ph: pg.ph }], pg.wPt, pg.hPt), name + '.pdf');
       topMsg(`Exported: ${name}.${kind} (${LO.paper} ${LO.orient}, ${dpi} dpi).`);
     } catch (e) { topMsg('The export failed: ' + e.message); }
-    finally { URL.revokeObjectURL(url); }
   }
-  // A one-page PDF holding the page as a JPEG.
-  function loPdf(jpg, pw, ph, wPt, hPt) {
+  // A PDF holding each page as a JPEG (one page, or every Data Driven Page in one file).
+  function loPdf(pages, wPt, hPt) {
     const enc = new TextEncoder(), parts = [], offs = []; let len = 0;
     const add = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
     const obj = (n, body) => { offs[n] = len; add(`${n} 0 obj\n`); body(); add('\nendobj\n'); };
-    const w = wPt.toFixed(2), h = hPt.toFixed(2), content = `q ${w} 0 0 ${h} 0 0 cm /Im0 Do Q`;
+    const w = wPt.toFixed(2), h = hPt.toFixed(2), content = `q ${w} 0 0 ${h} 0 0 cm /Im0 Do Q`, n = pages.length;
     add('%PDF-1.4\n');
     obj(1, () => add('<< /Type /Catalog /Pages 2 0 R >>'));
-    obj(2, () => add('<< /Type /Pages /Kids [3 0 R] /Count 1 >>'));
-    obj(3, () => add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`));
-    obj(4, () => { add(`<< /Type /XObject /Subtype /Image /Width ${pw} /Height ${ph} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`); add(jpg); add('\nendstream'); });
-    obj(5, () => add(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`));
-    const xref = len;
-    add(`xref\n0 6\n0000000000 65535 f \n${[1, 2, 3, 4, 5].map(n => String(offs[n]).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+    obj(2, () => add(`<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}] /Count ${n} >>`));
+    pages.forEach((p, i) => {
+      const o = 3 + i * 3;
+      obj(o, () => add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Im0 ${o + 1} 0 R >> >> /Contents ${o + 2} 0 R >>`));
+      obj(o + 1, () => { add(`<< /Type /XObject /Subtype /Image /Width ${p.pw} /Height ${p.ph} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpg.length} >>\nstream\n`); add(p.jpg); add('\nendstream'); });
+      obj(o + 2, () => add(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`));
+    });
+    const xref = len, total = 3 + n * 3;
+    add(`xref\n0 ${total}\n0000000000 65535 f \n${Array.from({ length: total - 1 }, (_, k) => String(offs[k + 1]).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
     return new Blob(parts, { type: 'application/pdf' });
   }
   /* Saved per plan (user, 2026-11-25): on a plan's map the layout is saved in KLAES as it changes (and opens again
@@ -5814,7 +8982,8 @@ window.addEventListener('load', function () {
   function loState() {
     const view = map && LO.view === 'layout' ? { center: [+map.getCenter().lng.toFixed(7), +map.getCenter().lat.toFixed(7)], scale: Math.round(mapScale() * 100) / 100, bearing: +map.getBearing().toFixed(2) } : LO.lastView;
     if (view) LO.lastView = view;
-    return { paper: LO.paper, orient: LO.orient, frame: LO.frame, seq: LO.seq, els: LO.els.map(({ _bb, ...e }) => e), ...(view ? { view } : {}) };
+    return { paper: LO.paper, orient: LO.orient, frame: LO.frame, seq: LO.seq, els: LO.els.map(({ _bb, ...e }) => e), ...(view ? { view } : {}),
+      ...(LO.ddp.layer ? { ddp: { ...LO.ddp, cur: Math.max(0, DDP.cur) } } : {}) };
   }
   function loChanged() {
     LO.touched = true;
@@ -5837,6 +9006,7 @@ window.addEventListener('load', function () {
       LO.paper = PAPER[s.paper] ? s.paper : 'A4'; LO.orient = s.orient === 'landscape' ? 'landscape' : 'portrait';
       LO.frame = s.frame; LO.els = (s.els || []).map(e => ({ ...e })); LO.seq = Math.max(s.seq || 0, ...LO.els.map(e => +String(e.id).slice(1) || 0));
       if (s.view && s.view.center) { loViewToApply = s.view; LO.lastView = s.view; }
+      if (s.ddp && typeof s.ddp === 'object') { LO.ddp = { ...DDP_DEF, ...s.ddp }; delete LO.ddp.cur; DDP.want = +s.ddp.cur || 0; }
       LO.touched = true;
       if ($('loPaper')) $('loPaper').value = LO.paper + '-' + LO.orient;
       loStatus('Opened as saved' + (j.data.updated_at ? ' ' + new Date(j.data.updated_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''));
@@ -5851,8 +9021,10 @@ window.addEventListener('load', function () {
     const i = document.createElement('input'); i.type = 'hidden'; i.name = 'map_layout'; i.value = JSON.stringify(loState()); i.setAttribute('data-lo-in', ''); LO_FORM.appendChild(i);
   });
   if ($('viewLayout')) {
-    $('viewData').onclick = () => loView('data');
-    $('viewLayout').onclick = async () => { if (!map) { topMsg('The map is still loading.'); return; } await loLoad(); loQuietUntil = Date.now() + 1500; loView('layout'); loStatusInit(); };
+    // Data Driven Pages work in both views (user, 2026-11-26): the current page's shape is fitted again in the new view.
+    $('viewData').onclick = () => { if (LO.view === 'data') return; loView('data'); ddpRefit(); };
+    $('viewLayout').onclick = async () => { if (!map) { topMsg('The map is still loading.'); return; } extHook(); await loLoad(); loQuietUntil = Date.now() + 1500; loView('layout'); loStatusInit();
+      if (LO.ddp.on && !DDP.built) ddpBuild(DDP.want || 0).catch(e => topMsg('Data Driven Pages: ' + e.message)); else { ddpRefit(); ddpUi(); } };
     $('loInsert').onclick = ev => { ev.stopPropagation(); showMenu([
       { label: 'Title', icon: 'fa-heading', run: () => loInsert('title') }, { label: 'Text', icon: 'fa-font', run: () => loInsert('text') }, '-',
       { label: 'Neatline…', icon: 'fa-vector-square', run: () => loInsert('neat') }, '-',
@@ -5873,7 +9045,498 @@ window.addEventListener('load', function () {
     };
     $('loExport').onclick = ev => { ev.stopPropagation(); showMenu([
       { label: 'Export PNG (300 dpi)', icon: 'fa-file-image', run: () => loExport('png') },
-      { label: 'Export PDF (200 dpi)', icon: 'fa-file-pdf', run: () => loExport('pdf') }], ev.currentTarget); };
+      { label: 'Export PDF (200 dpi)', icon: 'fa-file-pdf', run: () => loExport('pdf') }, '-',
+      { label: 'Export Data Driven Pages…', icon: 'fa-copy', disabled: !LO.ddp.on || !DDP.pages.length, hint: LO.ddp.on ? `${DDP.pages.length.toLocaleString('en-GB')} pages: all, the current one or a range` : 'set up Data Driven Pages first', run: () => ddpExportDialog() }], ev.currentTarget); };
+  }
+
+  /* ---------- Data Driven Pages (Kunle, 2026-11-25, with ArcMap's Set Up Data Driven Pages, the Data Driven Pages
+   | toolbar and Data Frame Properties): an index layer (polygons only) makes one page per shape. The data frame goes
+   | to each shape in turn (Best Fit with a margin, the current scale kept, or a scale from a field), the page's name,
+   | number and values fill the page's text (Page Text), and Export makes every page, the current one or a range.
+   | Kept with the layout (saved per plan). The page's shape is outlined in red over a light fill. ---------- */
+  const DDP_DEF = { on: false, layer: '', name: '', sort: 'OID', asc: true, rot: '', sr: '', pnum: '', start: 1, ext: 'fit', margin: 125, munit: 'pct', round: 10, sfield: '', show: 'name' };
+  LO.ddp = { ...DDP_DEF };
+  const DDP = { pages: [], cur: -1, rec: null, want: 0, seq: 0, built: false };   // rec: the current page's { props, geometry }; built: the pages were read
+  const ddpGisUrl = (e, tail) => GIS_TABLE_URL.replace('__LAYER__', e.gis) + tail;
+  // Index layers: polygon layers only ("they don't use points, they don't use lines"); graphics are not features.
+  const ddpLayers = () => Object.values(ENTRY).filter(e => e.kind === 'poly' && e.key !== 'gfx' && !e.grid && (e.gis ? !!GIS_TABLE_URL : typeof e.feats === 'function'));
+  const ddpPolys = e => { try { return (e.feats() || []).filter(f => f && f.geometry && /Polygon$/.test(f.geometry.type)); } catch (_) { return []; } };
+  // A layer's fields (OID first, as ArcMap's Sort Field lists it).
+  async function ddpFields(e) {
+    if (!e) return [];
+    if (e.gis) {
+      if (!e.cols) { try { const j = await flFetch(ddpGisUrl(e, '?page=1')); if (j && Array.isArray(j.columns)) e.cols = j.columns; } catch (_) { /* none */ } }
+      return ['OID', ...(e.cols || []).filter(c => !['geom', 'q'].includes(c))];
+    }
+    const keys = new Set(e.fl ? (e.fl.fields || []).map(f => f.name) : e.cols || []);
+    ddpPolys(e).slice(0, 300).forEach(f => Object.keys(f.properties || {}).forEach(k => { if (!k.startsWith('_')) keys.add(k); }));
+    return ['OID', ...[...keys].filter(k => k !== 'OID')];
+  }
+  const ddpNum = v => { const n = parseFloat(String(v ?? '').replace(/^\s*1\s*:\s*/, '').replace(/,/g, '')); return isFinite(n) ? n : NaN; };
+  const ddpCmp = (a, b) => { const x = ddpNum(a), y = ddpNum(b), ea = a == null || a === '', eb = b == null || b === '';
+    if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1;   // blanks last
+    return isFinite(x) && isFinite(y) && /^[\s\d.,:-]+$/.test(String(a)) && /^[\s\d.,:-]+$/.test(String(b)) ? x - y : String(a).localeCompare(String(b), 'en', { numeric: true, sensitivity: 'base' }); };
+  // The pages of the index layer, in the Sort Field's order; then page `go` (an index) is shown.
+  async function ddpBuild(go) {
+    const d = LO.ddp, e = ENTRY[d.layer], seq = ++DDP.seq;
+    DDP.pages = []; DDP.cur = -1; DDP.rec = null; DDP.built = true;
+    if (!d.on || !e) { ddpDrawCur(); ddpUi(); LO.dirty(); if (d.on && d.layer) topMsg('Data Driven Pages: the index layer is not on this map.'); return; }
+    ddpUi('Reading the pages…');
+    let pages;
+    if (e.gis) {
+      const f = k => (d[k] && d[k] !== 'OID' ? d[k] : '');
+      const qs = new URLSearchParams({ name: f('name'), sort: f('sort'), dir: d.asc ? 'asc' : 'desc', page: f('pnum'), rotation: f('rot'), scale: d.ext === 'field' ? f('sfield') : '' });
+      const j = await flFetch(ddpGisUrl(e, '/pages?' + qs));
+      pages = (j.rows || []).map(r => ({ fid: r[0], oid: r[0], name: d.name && d.name !== 'OID' ? String(r[1] ?? '') : String(r[0]), num: r[2], rot: r[3], scale: r[4] }));
+    } else {
+      const get = (x, k) => !k ? '' : k === 'OID' ? x.oid : x.f.properties?.[k];
+      const list = ddpPolys(e).map((f, i) => ({ f, oid: f.properties?._fid ?? f.properties?.OID ?? f.id ?? i + 1 }));
+      if (d.sort && d.sort !== 'OID') list.sort((a, b) => ddpCmp(get(a, d.sort), get(b, d.sort)) * (d.asc ? 1 : -1));
+      else if (!d.asc) list.reverse();
+      pages = list.map(x => ({ f: x.f, oid: x.oid, name: String(get(x, d.name || 'OID') ?? ''), num: get(x, d.pnum), rot: get(x, d.rot), scale: get(x, d.sfield) }));
+    }
+    if (seq !== DDP.seq) return;
+    pages.forEach((p, i) => { const n = d.pnum ? parseInt(p.num, 10) : NaN; p.no = isFinite(n) ? n : (Math.trunc(+d.start) || 1) + i; });
+    DDP.pages = pages;
+    if (!pages.length) { ddpDrawCur(); ddpUi(); LO.dirty(); topMsg(`Data Driven Pages: ${e.name} has no polygons, so there are no pages.`); return; }
+    if (go === null) { ddpUi(); return; }   // pages read, the map left where it is
+    await ddpGo(Math.min(pages.length - 1, Math.max(0, go || 0)));
+  }
+  // Data View: the saved set-up is read first (so a change never saves over the saved layout), and the pages are read
+  // on first use rather than when the page opens, so the map is not moved off the plan until the user asks.
+  async function ddpEnsure() {
+    await loLoad();
+    if (LO.ddp.on && !DDP.built) await ddpBuild(null);
+  }
+  // The current page's shape fitted to the view now showing (the frame on the page, or the map on the screen).
+  function ddpRefit() { const p = DDP.pages[DDP.cur]; if (LO.ddp.on && p && DDP.rec && map) { ddpFrame(p, DDP.rec); LO.dirty(); } }
+  // Go to a page (an index into the pages): its shape and values, then the data frame.
+  async function ddpGo(i) {
+    if (!DDP.pages.length || !map) return false;
+    i = Math.max(0, Math.min(DDP.pages.length - 1, i));
+    const p = DDP.pages[i], e = ENTRY[LO.ddp.layer], seq = ++DDP.seq;
+    let rec;
+    if (p.f) rec = { props: { OID: p.oid, ...p.f.properties }, geometry: p.f.geometry };
+    else {
+      const j = await flFetch(ddpGisUrl(e, '/rows?fids=' + p.fid)), r = j.rows && j.rows[0];
+      if (!r) throw new Error(`page ${p.no} was not found in ${e.name} (OID ${p.fid}): Refresh the pages`);
+      rec = { props: { OID: p.fid, ...Object.fromEntries(j.columns.map((c, k) => [c, r.values[k]])) }, geometry: r.geometry };
+    }
+    if (seq !== DDP.seq) return false;   // another page was asked for meanwhile
+    DDP.cur = i; DDP.rec = rec;
+    ddpFrame(p, rec); ddpDrawCur(); ddpUi(); LO.dirty();
+    return true;
+  }
+  // The data frame's size on the page (mm); in Data View, the map's size on the screen.
+  const ddpFrameMm = () => LO.view === 'layout' && LO.frame ? [LO.frame.w, LO.frame.h]
+    : (c => [c.clientWidth * SCREEN_M_PER_PX * 1000, c.clientHeight * SCREEN_M_PER_PX * 1000])(map.getContainer());
+  const zoomForScale = (S, lat) => Math.log2(40075016.686 * Math.cos(lat * Math.PI / 180) / (512 * S * paperMPerPx()));
+  // The scale and centre for a page's shape (Extent tab), turned by the Rotation field when one is set.
+  function ddpView(p, geometry) {
+    const d = LO.ddp, pts = []; lyrParts(geometry, c => pts.push(c), () => {});
+    if (!pts.length) return null;
+    const lon = pts.map(c => c[0]), lat = pts.map(c => c[1]), o = [(Math.min(...lon) + Math.max(...lon)) / 2, (Math.min(...lat) + Math.max(...lat)) / 2];
+    const r = d.rot ? ddpNum(p.rot) : NaN, bearing = isFinite(r) ? r : map.getBearing(), th = bearing * Math.PI / 180, cs = Math.cos(th), sn = Math.sin(th);
+    // On the screen: across = e·cos − n·sin, up = e·sin + n·cos (the bearing's direction is up).
+    const M = pts.map(c => toM(o, c)).map(([x, y]) => [x * cs - y * sn, x * sn + y * cs]);
+    const xs = M.map(m => m[0]), ys = M.map(m => m[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const cr = (x0 + x1) / 2, cu = (y0 + y1) / 2, centre = offset(o, cr * cs + cu * sn, -cr * sn + cu * cs);
+    const [fw, fh] = ddpFrameMm();
+    let S = d.ext === 'center' ? mapScale() : d.ext === 'field' ? ddpNum(p.scale) : NaN;
+    if (!(S > 0)) {
+      let w = x1 - x0, h = y1 - y0, aw = fw, ah = fh;
+      const m = Math.max(0, +d.margin || 0);
+      if (d.munit === 'map') { w += 2 * m; h += 2 * m; }
+      else if (d.munit === 'page') { aw = Math.max(1, fw - 2 * m); ah = Math.max(1, fh - 2 * m); }
+      else { w *= 1 + m / 100; h *= 1 + m / 100; }
+      S = Math.max(w * 1000 / aw, h * 1000 / ah, 1);
+      if (+d.round > 0) S = Math.ceil(S / +d.round) * +d.round;   // up, so the shape still fits
+    }
+    return { centre, bearing, scale: S };
+  }
+  function ddpFrame(p, rec) {
+    if (!rec.geometry) return;
+    const v = ddpView(p, rec.geometry); if (!v) return;
+    // Spatial Reference field: the page's coordinate system, when it holds one the map knows (an EPSG code).
+    if (LO.ddp.sr) { const c = String(rec.props[LO.ddp.sr] ?? '').match(/\d{4,5}/); if (c && GRID_NAME[c[0]] && c[0] !== gridCode()) setGridCode(c[0]); }
+    map.jumpTo({ center: v.centre, bearing: v.bearing, zoom: zoomForScale(v.scale, v.centre[1]) });
+    scaleTag();
+  }
+  // The page's shape on the map: red outline, light fill, over the GIS parcels and under the beacons.
+  function ddpDrawCur() {
+    if (!mapReady) return;
+    if (!map.getSource('ddp-cur')) {
+      map.addSource('ddp-cur', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      const before = ['gis-beacons', 'grid-halo'].find(id => map.getLayer(id));
+      map.addLayer({ id: 'ddp-cur-fill', type: 'fill', source: 'ddp-cur', paint: { 'fill-color': '#fbbf77', 'fill-opacity': 0.45 } }, before);
+      map.addLayer({ id: 'ddp-cur-line', type: 'line', source: 'ddp-cur', paint: { 'line-color': '#dc2626', 'line-width': 2.5 } }, before);
+    }
+    const g = LO.ddp.on && DDP.rec && DDP.rec.geometry;
+    map.getSource('ddp-cur').setData({ type: 'FeatureCollection', features: g ? [{ type: 'Feature', properties: {}, geometry: g }] : [] });
+  }
+  // The coordinate system on the system card (the same as choosing it there).
+  function setGridCode(code) {
+    code = String(code);
+    if (code === '26332') $('sysMinna').checked = true;
+    else if (code === '32632') $('sysUtm').checked = true;
+    else { const b = root.querySelector(`input[name=spc_belt][value="${code}"]`); if (!b) return; b.checked = true; $('sysNtm').checked = true; }
+    root.querySelector('input[data-sys]:checked').dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  // Dynamic text, as ArcMap writes it: <dyn type="page" property="name|index|count|<field>"/>.
+  function dynText(s) {
+    s = String(s ?? '');
+    if (!/<dyn\b/i.test(s)) return s;
+    return s.replace(/<dyn\b([^>]*?)\/?>/gi, (m, a) => {
+      const at = {}; a.replace(/(\w+)\s*=\s*"([^"]*)"/g, (_, k, v) => { at[k.toLowerCase()] = v; });
+      if ((at.type || '').toLowerCase() !== 'page') return m;
+      const pr = at.property || 'name', pg = DDP.pages[DDP.cur];
+      if (!LO.ddp.on || !pg) return '‹' + pr + '›';
+      const lc = pr.toLowerCase();
+      if (lc === 'name') return pg.name;
+      if (lc === 'index' || lc === 'number') return String(pg.no);
+      if (lc === 'count') return String(DDP.pages.length);
+      const props = DDP.rec ? DDP.rec.props : {}, k = pr in props ? pr : Object.keys(props).find(x => x.toLowerCase() === lc);
+      const v = k === undefined ? '' : props[k];
+      return v == null ? '' : String(v);
+    });
+  }
+  // The toolbar: page box (name or page number), arrows, count.
+  function ddpUi(busy) {
+    if (!$('ddpTb')) return;
+    const wait = LO.ddp.on && !DDP.built;   // set up, pages not read yet: the arrows read them
+    const on = LO.ddp.on && DDP.pages.length > 0, n = DDP.pages.length, i = DDP.cur, p = DDP.pages[i];
+    ['ddpFirst', 'ddpPrev'].forEach(id => { $(id).disabled = !wait && (!on || i <= 0); });
+    ['ddpNext', 'ddpLast'].forEach(id => { $(id).disabled = !wait && (!on || i >= n - 1); });
+    ['ddpRefresh'].forEach(id => { $(id).disabled = !LO.ddp.on; });
+    ['ddpTable', 'ddpPage', 'ddpShow'].forEach(id => { $(id).disabled = !wait && !on; });
+    $('ddpText').disabled = !on || LO.view !== 'layout';
+    $('ddpText').title = LO.view === 'layout' ? "Page Text: the page's number, name or a value on the layout" : 'Page Text goes on the layout: open Layout View';
+    const box = $('ddpPage');
+    if (document.activeElement !== box) box.value = !on || !p ? (LO.ddp.on ? '' : 'Show Name') : LO.ddp.show === 'page' ? String(p.no) : (p.name || `(page ${p.no})`);
+    $('ddpCount').textContent = busy || (wait ? 'Set up: press an arrow to open the pages' : on ? (p ? `Page ${p.no} · ${i + 1} of ${n.toLocaleString('en-GB')}` : `${n.toLocaleString('en-GB')} pages`) : LO.ddp.on ? 'No pages' : '');
+  }
+  // A typed page: its number (Show Page) or its name (Show Name: the whole name, else the first that starts with it).
+  function ddpFind(t) {
+    t = String(t || '').trim(); if (!t) return -1;
+    const ps = DDP.pages, lc = t.toLowerCase();
+    if (LO.ddp.show === 'page' || /^\d+$/.test(t) && !ps.some(p => p.name.toLowerCase() === lc)) { const i = ps.findIndex(p => String(p.no) === t); if (i >= 0) return i; }
+    let i = ps.findIndex(p => p.name.toLowerCase() === lc);
+    if (i < 0) i = ps.findIndex(p => p.name.toLowerCase().startsWith(lc));
+    return i;
+  }
+  const ddpGoSafe = i => ddpGo(i).catch(e => topMsg('Data Driven Pages: ' + e.message));
+  // A toolbar move: the pages are read first when they have not been yet (Data View). at() gives the page after that;
+  // Next / Previous (rel) on pages just read open the page the layout was saved on.
+  const ddpNav = (at, rel) => { const fresh = LO.ddp.on && !DDP.built;
+    return ddpEnsure().then(() => ddpGo(fresh && rel ? DDP.want || 0 : at())).catch(e => topMsg('Data Driven Pages: ' + e.message)); };
+
+  // Set Up Data Driven Pages: Definition (index layer, name, sort, optional fields) and Extent.
+  async function ddpSetup() {
+    await loLoad();   // Data View: the saved set-up first
+    const d0 = { ...LO.ddp }, layers = ddpLayers();
+    const opt = (v, t, sel) => `<option value="${esc(v)}"${sel ? ' selected' : ''}>${esc(t)}</option>`;
+    const dlg = flDialog('<i class="fas fa-file-lines" style="color:#1d4ed8"></i> Set Up Data Driven Pages',
+      `<div class="spc-fl-tabs" role="tablist"><button type="button" data-tab="def" aria-selected="true">Definition</button><button type="button" data-tab="ext" aria-selected="false">Extent</button></div>
+       <div data-pane="def" class="ddp-pane">
+         <p class="ddp-what"><i class="fas fa-circle-info"></i> <b>What are data driven pages?</b><br>An index layer is used to produce multiple output pages using a single layout. Each page shows the data at a different extent. The extents are defined by the features in the index layer.</p>
+         <label class="lo-chk"><input type="checkbox" data-k="on" ${d0.on ? 'checked' : ''}> Enable Data Driven Pages</label>
+         <div class="ddp-cols">
+           <fieldset><legend>Index Layer</legend>
+             <label>Data Frame:<select data-k="frame">${opt('frame', LO.frame && LO.frame.name || 'Layers', true)}</select></label>
+             <label>Layer:<select data-k="layer">${layers.length ? layers.map(e => opt(e.key, e.name + (e.gis ? ' (Kano GIS)' : ''), e.key === d0.layer)).join('') : opt('', '(no polygon layer on the map)', true)}</select></label>
+             <label>Name Field:<select data-k="name"></select></label>
+             <label>Sort Field:<select data-k="sort"></select></label>
+             <label class="lo-chk"><input type="checkbox" data-k="asc" ${d0.asc ? 'checked' : ''}> Sort Ascending</label>
+           </fieldset>
+           <fieldset><legend>Optional Fields</legend>
+             <label>Rotation:<select data-k="rot"></select></label>
+             <label>Spatial Reference:<select data-k="sr"></select></label>
+             <label>Page Number:<select data-k="pnum"></select></label>
+             <label>Starting Page Number:<input type="number" data-k="start" min="0" step="1" value="${esc(d0.start)}"></label>
+           </fieldset>
+         </div>
+       </div>
+       <div data-pane="ext" class="ddp-pane" hidden>
+         <fieldset><legend>Map Extent</legend>
+           <label class="lo-chk"><input type="radio" name="ddp-ext" value="fit" ${d0.ext === 'fit' ? 'checked' : ''}> Best Fit</label>
+           <fieldset class="ddp-sub"><legend>Margin</legend><div class="ddp-cols">
+             <label>Size:<input type="number" data-k="margin" min="0" step="any" value="${esc(d0.margin)}"></label>
+             <label>Specify Using:<select data-k="munit">${opt('pct', 'Percentage', d0.munit === 'pct')}${opt('map', 'Map Units (metres)', d0.munit === 'map')}${opt('page', 'Page Units (mm)', d0.munit === 'page')}</select></label></div></fieldset>
+           <label class="ddp-ind">Round Scale To Nearest:<input type="number" data-k="round" min="0" step="1" value="${esc(d0.round)}"></label>
+           <label class="lo-chk"><input type="radio" name="ddp-ext" value="center" ${d0.ext === 'center' ? 'checked' : ''}> Center And Maintain Current Scale</label>
+           <label class="lo-chk"><input type="radio" name="ddp-ext" value="field" ${d0.ext === 'field' ? 'checked' : ''}> Data Driven Scale</label>
+           <label class="ddp-ind"><select data-k="sfield"></select></label>
+         </fieldset>
+       </div>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>OK</button>');
+    dlg.querySelector('.spc-fl-dlg').style.maxWidth = '600px';
+    const q = k => dlg.querySelector(`[data-k="${k}"]`);
+    dlg.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => dlg.querySelectorAll('[data-tab]').forEach(x => {
+      x.setAttribute('aria-selected', String(x === b)); dlg.querySelector(`[data-pane="${x.dataset.tab}"]`).hidden = x !== b; }));
+    const enable = () => {
+      const on = q('on').checked, ext = (dlg.querySelector('input[name=ddp-ext]:checked') || {}).value || 'fit';
+      dlg.querySelectorAll('[data-pane] select, [data-pane] input:not([data-k=on])').forEach(i => { i.disabled = !on; });
+      if (on) { ['margin', 'munit', 'round'].forEach(k => { q(k).disabled = ext !== 'fit'; }); q('sfield').disabled = ext !== 'field'; }
+      dlg.querySelectorAll('fieldset').forEach(f => f.classList.toggle('off', !on));
+    };
+    // The field lists follow the layer (as ArcMap: Name, Sort; Rotation, Spatial Reference, Page Number "none").
+    const fill = async keep => {
+      const e = ENTRY[q('layer').value], fs = await ddpFields(e), real = fs.filter(f => f !== 'OID');
+      const pickName = keep && d0.name && fs.includes(d0.name) ? d0.name : real.find(f => /^name$/i.test(f)) || real.find(f => /^plot_?no$/i.test(f)) || real.find(f => /plot|name/i.test(f)) || real[0] || 'OID';
+      q('name').innerHTML = fs.map(f => opt(f, f, f === pickName)).join('');
+      q('sort').innerHTML = fs.map(f => opt(f, f, f === (keep && fs.includes(d0.sort) ? d0.sort : 'OID'))).join('');
+      ['rot', 'sr', 'pnum'].forEach(k => { q(k).innerHTML = opt('', 'none', true) + real.map(f => opt(f, f, keep && f === d0[k])).join(''); });
+      q('sfield').innerHTML = real.length ? real.map(f => opt(f, f, keep && f === d0.sfield)).join('') : opt('', '(no fields)', true);
+      enable();
+    };
+    q('layer').onchange = () => fill(false);
+    q('on').onchange = enable;
+    dlg.querySelectorAll('input[name=ddp-ext]').forEach(r => r.onchange = enable);
+    await fill(true);
+    dlg.querySelector('[data-cancel]').onclick = dlg.close;
+    dlg.querySelector('[data-save]').onclick = async () => {
+      const on = q('on').checked, ext = (dlg.querySelector('input[name=ddp-ext]:checked') || {}).value || 'fit';
+      const v = { on, layer: q('layer').value, name: q('name').value, sort: q('sort').value, asc: q('asc').checked, rot: q('rot').value, sr: q('sr').value, pnum: q('pnum').value,
+        start: parseInt(q('start').value, 10), ext, margin: parseFloat(q('margin').value), munit: q('munit').value, round: parseFloat(q('round').value), sfield: q('sfield').value, show: d0.show };
+      if (on) {
+        if (!v.layer || !ENTRY[v.layer]) { dlg.err('Choose the index layer: a polygon layer on the map.'); return; }
+        if (!isFinite(v.start) || v.start < 0) { dlg.err('Starting Page Number: a whole number, 0 or more.'); return; }
+        if (ext === 'fit' && !(v.margin >= 0)) { dlg.err('Margin size: a number, 0 or more.'); return; }
+        if (ext === 'fit' && !(v.round >= 0)) { dlg.err('Round Scale To Nearest: a number, 0 or more (0 = no rounding).'); return; }
+        if (ext === 'field' && !v.sfield) { dlg.err('Data Driven Scale: choose the field that holds each page\'s scale.'); return; }
+      } else Object.assign(v, { start: Number.isFinite(v.start) ? v.start : d0.start, margin: v.margin >= 0 ? v.margin : d0.margin, round: v.round >= 0 ? v.round : d0.round });
+      dlg.close();
+      LO.ddp = v; loChanged();
+      // The index layer is switched on, so its shapes (the neighbours) show around each page's shape.
+      const ie = ENTRY[v.layer]; if (on && ie && !effOn(ie)) { ie.on = true; const g = groupOf(ie.key); if (g) { g.on = true; const pg = parentOf(g); if (pg) pg.on = true; } Object.values(ENTRY).forEach(x => applyVis(x)); renderToc(); }
+      try { await ddpBuild(0); } catch (e) { topMsg('Data Driven Pages: ' + e.message); ddpUi(); }
+      if (on && DDP.pages.length) topMsg(`Data Driven Pages: ${DDP.pages.length.toLocaleString('en-GB')} pages from ${ENTRY[v.layer].name}.`);
+    };
+  }
+  // The pages as a list, to go to one (the page box's list).
+  function ddpTable() {
+    const ps = DDP.pages, d = flDialog('<i class="fas fa-table-list" style="color:#1d4ed8"></i> Data Driven Pages',
+      `<input type="text" data-q placeholder="Search page number or name" aria-label="Search the pages">
+       <div class="spc-fl-at" style="max-height:50vh"><table class="spc-fl-pg ddp-list"><thead><tr><th style="width:60px">S/N</th><th style="width:90px">Page</th><th>Name</th></tr></thead><tbody></tbody></table></div>
+       <div class="spc-fl-note" data-n></div>`, '<span></span><button type="button" data-cancel>Close</button>', true);
+    const tb = d.querySelector('tbody'), MAX = 500;
+    const draw = () => {
+      const t = d.querySelector('[data-q]').value.trim().toLowerCase();
+      const hits = []; for (let i = 0; i < ps.length && hits.length < MAX; i++) if (!t || ps[i].name.toLowerCase().includes(t) || String(ps[i].no) === t) hits.push(i);
+      tb.innerHTML = hits.map((i, k) => `<tr data-i="${i}"${i === DDP.cur ? ' class="on"' : ''} style="cursor:pointer"><td>${k + 1}</td><td>${esc(ps[i].no)}</td><td>${esc(ps[i].name) || '<span class="spc-fl-note">(no name)</span>'}</td></tr>`).join('');
+      d.querySelector('[data-n]').textContent = hits.length >= MAX ? `The first ${MAX} shown of ${ps.length.toLocaleString('en-GB')} pages: search to find one.` : `${hits.length.toLocaleString('en-GB')} of ${ps.length.toLocaleString('en-GB')} pages.`;
+    };
+    d.querySelector('[data-q]').oninput = draw;
+    tb.onclick = ev => { const r = ev.target.closest('tr[data-i]'); if (r) { d.close(); ddpGoSafe(+r.dataset.i); } };
+    d.querySelector('[data-cancel]').onclick = d.close;
+    draw(); d.querySelector('[data-q]').focus();
+  }
+  // Page Text (as ArcMap's): dynamic text placed on the page as a Text element.
+  async function ddpPageText(kind) {
+    const tags = { index: 'Page <dyn type="page" property="index"/>', name: '<dyn type="page" property="name"/>', count: 'Page <dyn type="page" property="index"/> of <dyn type="page" property="count"/>' };
+    const put = text => { loInsert('text'); const el = LO.els[LO.els.length - 1]; if (el) { el.text = text; loDraw(); loChanged(); } };
+    if (kind !== 'attr') { put(tags[kind]); return; }
+    const fs = (await ddpFields(ENTRY[LO.ddp.layer])).filter(f => f !== 'OID');
+    const d = flDialog('<i class="fas fa-font" style="color:#1d4ed8"></i> Data Driven Page Attribute',
+      `<label>Field<select data-f>${fs.map(f => `<option>${esc(f)}</option>`).join('')}</select></label>
+       <label class="lo-chk"><input type="checkbox" data-lbl checked> Put the field name before the value</label>`, '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save>OK</button>', true);
+    d.querySelector('[data-cancel]').onclick = d.close;
+    d.querySelector('[data-save]').onclick = () => { const f = d.querySelector('[data-f]').value; if (!f) { d.err('Choose a field.'); return; } d.close();
+      put((d.querySelector('[data-lbl]').checked ? f + ': ' : '') + `<dyn type="page" property="${f.replace(/"/g, '')}"/>`); };
+  }
+  // Export Data Driven Pages (as ArcMap's Export Map › Pages): all, the current page or a range; one PDF or a file each.
+  function ddpExportDialog() {
+    const n = DDP.pages.length, cur = DDP.pages[DDP.cur], canDir = flCanPick();
+    const d = flDialog('<i class="fas fa-copy" style="color:#1d4ed8"></i> Export Data Driven Pages',
+      `<fieldset class="ddp-sub"><legend>Pages</legend>
+         <label class="lo-chk"><input type="radio" name="ddp-pg" value="all" checked> All (${n.toLocaleString('en-GB')} page${n === 1 ? '' : 's'})</label>
+         <label class="lo-chk"><input type="radio" name="ddp-pg" value="cur"> Current page${cur ? ` (page ${esc(cur.no)}${cur.name ? ': ' + esc(cur.name) : ''})` : ''}</label>
+         <label class="lo-chk"><input type="radio" name="ddp-pg" value="range"> Page range <input type="text" data-range placeholder="e.g. 1-5, 8, 11-13" style="max-width:200px"></label>
+         <span class="spc-fl-note">Page numbers as shown in the page box (Show Page).</span></fieldset>
+       <div class="ddp-cols">
+         <label>Export pages as<select data-as><option value="one">Single PDF file</option><option value="names">Multiple files (page names)</option><option value="nums">Multiple files (page numbers)</option></select></label>
+         <label>Format<select data-fmt><option value="pdf">PDF</option><option value="png">PNG</option></select></label>
+         <label>Resolution<select data-dpi><option value="200">200 dpi</option><option value="300">300 dpi</option></select></label></div>
+       <label>File name starts with<input type="text" data-prefix maxlength="60" value="${esc((LO.frame && LO.frame.name && LO.frame.name !== 'Layers' ? LO.frame.name : 'Page').replace(/[\\/:*?"<>|]+/g, '_'))}"></label>
+       <p class="spc-fl-note" style="margin:0">${canDir ? 'Multiple files go into a folder you choose.' : 'Multiple files come as one .zip.'} At most ${DDP_MAX} pages in one export. Each page waits for the map to load, so large runs take a while; keep this tab open.</p>
+       <div data-prog class="ddp-prog" hidden><div class="bar"><span></span></div><div data-ptext></div></div>`,
+      '<button type="button" data-cancel>Cancel</button><button type="button" class="ok" data-save><i class="fas fa-file-export"></i> Export</button>', true);
+    const fmt = d.querySelector('[data-fmt]'), as = d.querySelector('[data-as]');
+    fmt.onchange = () => { as.querySelector('[value=one]').disabled = fmt.value === 'png'; if (fmt.value === 'png' && as.value === 'one') as.value = 'names'; };
+    d.querySelector('[data-range]').onfocus = () => { d.querySelector('input[name=ddp-pg][value=range]').checked = true; };
+    let run = null;
+    d.querySelector('[data-cancel]').onclick = () => { if (run) run.stop = true; else d.close(); };
+    d.querySelector('[data-save]').onclick = async ev => {
+      const which = d.querySelector('input[name=ddp-pg]:checked').value;
+      let idx = which === 'all' ? DDP.pages.map((_, i) => i) : which === 'cur' ? [DDP.cur] : ddpRange(d.querySelector('[data-range]').value);
+      if (typeof idx === 'string') { d.err(idx); return; }
+      if (!idx.length) { d.err('No pages to export.'); return; }
+      if (idx.length > DDP_MAX) { d.err(`${idx.length.toLocaleString('en-GB')} pages: export at most ${DDP_MAX} at a time (use a page range).`); return; }
+      d.err('');
+      run = { stop: false }; ev.currentTarget.disabled = true; d.querySelector('[data-cancel]').textContent = 'Stop';
+      d.querySelectorAll('fieldset input, .ddp-cols select, [data-prefix]').forEach(i => { i.disabled = true; });
+      const prog = d.querySelector('[data-prog]'); prog.hidden = false;
+      try {
+        await ddpExport(idx, { as: as.value, fmt: fmt.value, dpi: +d.querySelector('[data-dpi]').value, prefix: d.querySelector('[data-prefix]').value.trim() || 'Page' }, run,
+          (k, t) => { prog.querySelector('span').style.width = (100 * k / idx.length).toFixed(1) + '%'; prog.querySelector('[data-ptext]').textContent = t; });
+        d.close();
+      } catch (e) { d.err(e.message); run = null; d.querySelector('[data-cancel]').textContent = 'Close'; }
+    };
+  }
+  const DDP_MAX = 200;
+  // "1-5, 8" → page indexes (by page number), or a message.
+  function ddpRange(t) {
+    const out = new Set(), nums = new Map(DDP.pages.map((p, i) => [p.no, i]));
+    for (const part of String(t || '').split(',').map(x => x.trim()).filter(Boolean)) {
+      const m = part.match(/^(\d+)\s*(?:-\s*(\d+))?$/); if (!m) return `"${part}" is not a page number or range (e.g. 1-5, 8).`;
+      const a = +m[1], b = m[2] ? +m[2] : a; if (b < a) return `"${part}": the first page is after the last.`;
+      for (let k = a; k <= b && out.size <= DDP_MAX; k++) if (nums.has(k)) out.add(nums.get(k));
+    }
+    return out.size ? [...out].sort((x, y) => x - y) : 'Type the pages to export, e.g. 1-5, 8.';
+  }
+  const ddpFileName = (opt, p) => `${opt.prefix}_${(opt.as === 'nums' ? String(p.no) : p.name || String(p.no)).replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 80)}`;
+  async function ddpExport(idx, opt, run, prog) {
+    if (!map || LO.view !== 'layout') throw new Error('Open Layout View first.');
+    let dir = null;
+    if (opt.as !== 'one' && flCanPick()) {
+      try { dir = await window.showDirectoryPicker({ id: 'spc-ddp-export', mode: 'readwrite', startIn: 'documents' }); }
+      catch (e) { if (e && e.name === 'AbortError') throw new Error('No folder chosen: nothing exported.'); dir = null; }
+    }
+    const back = DDP.cur, pr0 = map.getPixelRatio(), sel = LO.sel, pdfPages = [], zip = {}, used = new Set();
+    let wPt = 0, hPt = 0, done = 0;
+    LO.sel = null; loDraw();
+    try {
+      map.setPixelRatio(loRatio(opt.dpi));
+      for (const i of idx) {
+        if (run.stop) throw new Error(`Stopped after ${done} of ${idx.length} pages${done && opt.as !== 'one' && dir ? ' (those are in the folder)' : ''}.`);
+        const p = DDP.pages[i];
+        prog(done, `Page ${p.no}${p.name ? ': ' + p.name : ''} (${done + 1} of ${idx.length})…`);
+        await ddpGo(i);
+        const pg = await loPageCanvas(await loMapShot(), opt.dpi); wPt = pg.wPt; hPt = pg.hPt;
+        if (opt.as === 'one') pdfPages.push({ jpg: loJpeg(pg.cv), pw: pg.pw, ph: pg.ph });
+        else {
+          let name = ddpFileName(opt, p); while (used.has(name.toLowerCase())) name += '_' + p.no; used.add(name.toLowerCase());
+          const blob = opt.fmt === 'png' ? await new Promise(r => pg.cv.toBlob(r, 'image/png')) : loPdf([{ jpg: loJpeg(pg.cv), pw: pg.pw, ph: pg.ph }], pg.wPt, pg.hPt);
+          const file = `${name}.${opt.fmt}`;
+          if (dir) { const fh = await dir.getFileHandle(file, { create: true }), w = await fh.createWritable(); await w.write(blob); await w.close(); }
+          else zip[file] = new Uint8Array(await blob.arrayBuffer());
+        }
+        done++;
+      }
+      prog(done, 'Saving…');
+      const base = `${opt.prefix}_${stamp()}`;
+      if (opt.as === 'one') save(loPdf(pdfPages, wPt, hPt), `${base}.pdf`);
+      else if (!dir) save(zipStore(zip), `${base}.zip`);
+      topMsg(`Exported ${done} page${done === 1 ? '' : 's'}${opt.as === 'one' ? ` as ${base}.pdf` : dir ? ` into the folder ${dir.name}` : ` as ${base}.zip`} (${opt.dpi} dpi).`);
+    } finally {
+      map.setPixelRatio(pr0); LO.sel = sel;
+      if (back >= 0 && back !== DDP.cur) await ddpGo(back).catch(() => {}); else loDraw();
+    }
+  }
+
+  /* Data Frame Properties (Kunle's screenshot): General, Coordinate System, Frame, Size and Position. */
+  const dfWkt = code => { const w = PRJ[code] || '', g = re => (w.match(re) || [])[1] || '';
+    const params = [...w.matchAll(/PARAMETER\["([^"]+)",([-\d.]+)\]/g)].map(m => `${m[1]}: ${m[2]}`);
+    return [g(/^PROJCS\["([^"]+)"/), `WKID: ${code} Authority: EPSG`, '', `Projection: ${g(/PROJECTION\["([^"]+)"/)}`, ...params, `Linear Unit: Meter (1.0)`, '',
+      `Geographic Coordinate System: ${g(/GEOGCS\["([^"]+)"/)}`, `Datum: ${g(/DATUM\["([^"]+)"/)}`, `Spheroid: ${g(/SPHEROID\["([^"]+)"/)}`].join('\n'); };
+  function dfProps(tab) {
+    if (!LO.frame) { const [W, H] = loWH(); LO.frame = { x: 20, y: 20, w: W - 40, h: H - 40 }; }
+    const f = LO.frame, codes = Object.keys(GRID_NAME); let pick = gridCode();
+    const num = (k, v, step, lbl) => `<label>${lbl}<input type="number" data-k="${k}" step="${step}" value="${+(+v).toFixed(2)}"></label>`;
+    const d = flDialog('<i class="fas fa-sliders" style="color:#1d4ed8"></i> Data Frame Properties',
+      `<div class="spc-fl-tabs" role="tablist">${[['gen', 'General'], ['crs', 'Coordinate System'], ['frm', 'Frame'], ['pos', 'Size and Position']].map(([k, t]) => `<button type="button" data-tab="${k}" aria-selected="${k === (tab || 'gen')}">${t}</button>`).join('')}</div>
+       <div data-pane="gen" class="ddp-pane"><label>Name:<input type="text" data-k="name" maxlength="60" value="${esc(f.name || 'Layers')}"></label>
+         ${num('rot', map ? map.getBearing() : 0, 'any', 'Rotation (degrees):')}
+         <p class="spc-fl-note" style="margin:0">Data Driven Pages with a Rotation field turn the data frame page by page.</p></div>
+       <div data-pane="crs" class="ddp-pane" hidden>
+         <input type="text" data-crsq placeholder="Search coordinate systems" aria-label="Search coordinate systems">
+         <div class="df-crs" role="listbox" aria-label="Coordinate systems"></div>
+         <label>Current coordinate system:<textarea data-crsinfo rows="9" readonly></textarea></label></div>
+       <div data-pane="frm" class="ddp-pane" hidden><fieldset class="ddp-sub"><legend>Border</legend><div class="ddp-cols">
+         ${num('lw', f.lw ?? 0.35, 0.05, 'Width (mm, 0 = none):')}<label>Colour:<input type="color" data-k="color" value="${esc(f.color || '#000000')}"></label></div></fieldset></div>
+       <div data-pane="pos" class="ddp-pane" hidden><div class="ddp-cols">${num('x', f.x, 0.5, 'X (from the left of the page, mm):')}${num('y', f.y, 0.5, 'Y (from the top of the page, mm):')}
+         ${num('w', f.w, 0.5, 'Width (mm):')}${num('h', f.h, 0.5, 'Height (mm):')}</div></div>`,
+      '<button type="button" data-cancel>Cancel</button><span style="display:flex;gap:8px"><button type="button" data-apply>Apply</button><button type="button" class="ok" data-save>OK</button></span>');
+    d.querySelector('.spc-fl-dlg').style.maxWidth = '520px';
+    const q = k => d.querySelector(`[data-k="${k}"]`);
+    d.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => d.querySelectorAll('[data-tab]').forEach(x => {
+      x.setAttribute('aria-selected', String(x === b)); d.querySelector(`[data-pane="${x.dataset.tab}"]`).hidden = x !== b; }));
+    const list = d.querySelector('.df-crs'), info = d.querySelector('[data-crsinfo]');
+    const drawCrs = () => { const t = d.querySelector('[data-crsq]').value.trim().toLowerCase();
+      list.innerHTML = '<div class="hd"><i class="fas fa-folder-open"></i> Projected Coordinate Systems</div>' + codes.filter(c => !t || GRID_NAME[c].toLowerCase().includes(t) || c.includes(t))
+        .map(c => `<div role="option" data-c="${c}" aria-selected="${c === pick}" class="${c === pick ? 'on' : ''}"><i class="fas fa-globe"></i> ${esc(GRID_NAME[c])}</div>`).join('');
+      info.value = dfWkt(pick); };
+    list.onclick = ev => { const r = ev.target.closest('[data-c]'); if (r) { pick = r.dataset.c; drawCrs(); } };
+    d.querySelector('[data-crsq]').oninput = drawCrs; drawCrs();
+    const apply = () => {
+      const v = {}; for (const k of ['rot', 'lw', 'x', 'y', 'w', 'h']) { const n = parseFloat(q(k).value); if (!isFinite(n) || (['w', 'h'].includes(k) && n < 5) || (k === 'lw' && (n < 0 || n > 10))) { d.err(k === 'lw' ? 'Border width: 0 to 10 mm.' : k === 'w' || k === 'h' ? 'Width and height: at least 5 mm.' : 'Type a number.'); q(k).focus(); return false; } v[k] = n; }
+      d.err('');
+      Object.assign(f, { name: q('name').value.trim() || 'Layers', lw: v.lw, color: q('color').value, x: v.x, y: v.y, w: v.w, h: v.h });
+      if (map && Math.abs(map.getBearing() - v.rot) > 1e-6) map.setBearing(v.rot);
+      if (pick !== gridCode()) setGridCode(pick);
+      if (LO.view === 'layout') loPlace(); loDraw(); scaleTag(); loChanged();
+      return true;
+    };
+    d.querySelector('[data-cancel]').onclick = d.close;
+    d.querySelector('[data-apply]').onclick = apply;
+    d.querySelector('[data-save]').onclick = () => { if (apply()) d.close(); };
+  }
+
+  // The data frame's menu (right-click on the map where nothing is): as ArcMap's, with Data Frame Properties.
+  const EXT = { back: [], fwd: [], skip: false, last: null, on: false };
+  const extNow = () => ({ center: map.getCenter(), zoom: map.getZoom(), bearing: map.getBearing() });
+  function extHook() {
+    if (EXT.on || !map) return; EXT.on = true; EXT.last = extNow();
+    map.on('moveend', () => { if (EXT.skip) { EXT.skip = false; EXT.last = extNow(); return; } EXT.back.push(EXT.last); if (EXT.back.length > 50) EXT.back.shift(); EXT.fwd = []; EXT.last = extNow(); });
+  }
+  const extGo = (from, to) => { const x = from.pop(); if (!x) return; to.push(extNow()); EXT.skip = true; map.jumpTo(x); };
+  function frameMenu(e) {
+    extHook();
+    const sel = (srcData('sel')?.features || []), hasSel = sel.length > 0;
+    const selBounds = () => { const bb = new maplibregl.LngLatBounds(); sel.forEach(f => lyrParts(f.geometry, c => bb.extend(c), () => {})); return bb; };
+    showMenu([
+      { head: LO.frame && LO.frame.name || 'Layers' },
+      { label: 'Full Extent', icon: 'fa-earth-africa', run: () => { if ([...REFS, ...SV].some(o => o.lon !== undefined && !o.bad)) fitAll(); else map.fitBounds(KANO_BOUNDS, { padding: 20, duration: 500 }); } },
+      { label: 'Go Back To Previous Extent', icon: 'fa-arrow-left', disabled: !EXT.back.length, run: () => extGo(EXT.back, EXT.fwd) },
+      { label: 'Go To Next Extent', icon: 'fa-arrow-right', disabled: !EXT.fwd.length, run: () => extGo(EXT.fwd, EXT.back) }, '-',
+      { label: 'Fixed Zoom In', icon: 'fa-down-left-and-up-right-to-center', run: () => map.zoomIn() },
+      { label: 'Fixed Zoom Out', icon: 'fa-up-right-and-down-left-from-center', run: () => map.zoomOut() },
+      { label: 'Center', icon: 'fa-crosshairs', hint: 'here', run: () => map.easeTo({ center: e.lngLat, duration: 400 }) }, '-',
+      { label: 'Select Features', icon: 'fa-arrow-pointer', run: () => setTool('select') },
+      { label: 'Identify…', icon: 'fa-circle-info', hint: 'what is here', run: () => map.fire('click', { lngLat: e.lngLat, point: e.point, originalEvent: e.originalEvent }) }, '-',
+      { label: 'Zoom To Selected Features', icon: 'fa-magnifying-glass-plus', disabled: !hasSel, run: () => map.fitBounds(selBounds(), { padding: 60, maxZoom: 19.75, duration: 500 }) },
+      { label: 'Pan To Selected Features', icon: 'fa-hand', disabled: !hasSel, run: () => map.easeTo({ center: selBounds().getCenter(), duration: 500 }) },
+      { label: 'Clear Selected Features', icon: 'fa-xmark', disabled: !hasSel, run: () => selectShape(null) }, '-',
+      { label: 'Data Frame Properties…', icon: 'fa-sliders', run: () => dfProps() },
+    ], null, e.originalEvent);
+  }
+
+  if ($('ddpTb')) {
+    $('ddpSetup').onclick = () => ddpSetup().catch(e => topMsg('Data Driven Pages: ' + e.message));
+    $('ddpRefresh').onclick = () => loLoad().then(() => ddpBuild(DDP.cur)).then(() => { if (DDP.pages.length) topMsg(`Data Driven Pages: ${DDP.pages.length.toLocaleString('en-GB')} pages read again.`); }).catch(e => topMsg('Data Driven Pages: ' + e.message));
+    $('ddpTable').onclick = () => ddpEnsure().then(() => { if (DDP.pages.length) ddpTable(); else ddpUi(); }).catch(e => topMsg('Data Driven Pages: ' + e.message));
+    $('ddpFirst').onclick = () => ddpNav(() => 0);
+    $('ddpPrev').onclick = () => ddpNav(() => DDP.cur - 1, true);
+    $('ddpNext').onclick = () => ddpNav(() => DDP.cur + 1, true);
+    $('ddpLast').onclick = () => ddpNav(() => DDP.pages.length - 1);
+    const box = $('ddpPage');
+    box.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); const t = box.value; ddpEnsure().then(() => { const i = ddpFind(t); if (i < 0) { topMsg(`No page "${t.trim()}".`); box.select(); return; } box.blur(); ddpGoSafe(i); }).catch(e => topMsg('Data Driven Pages: ' + e.message)); }
+      else if (ev.key === 'Escape') { box.blur(); ddpUi(); }
+    });
+    box.addEventListener('focus', () => box.select());
+    box.addEventListener('blur', () => setTimeout(() => ddpUi(), 0));
+    $('ddpShow').onclick = ev => { ev.stopPropagation(); showMenu([
+      { label: 'Show Name', checked: LO.ddp.show !== 'page', run: () => { LO.ddp.show = 'name'; ddpUi(); loChanged(); } },
+      { label: 'Show Page', checked: LO.ddp.show === 'page', run: () => { LO.ddp.show = 'page'; ddpUi(); loChanged(); } }], $('ddpBox')); };
+    $('ddpText').onclick = ev => { ev.stopPropagation(); if (LO.view !== 'layout') return; showMenu([
+      { label: 'Data Driven Page Number', icon: 'fa-hashtag', run: () => ddpPageText('index') },
+      { label: 'Data Driven Page Name', icon: 'fa-tag', run: () => ddpPageText('name') },
+      { label: 'Data Driven Page Attribute…', icon: 'fa-table-cells', run: () => ddpPageText('attr').catch(e => topMsg(e.message)) },
+      { label: 'Data Driven Page with Count', icon: 'fa-list-ol', run: () => ddpPageText('count') }], ev.currentTarget); };
+    ddpUi();
+    // The saved set-up shows on the toolbar in Data View too (read only; the map stays on the plan).
+    if (LO_URL) loLoad().then(() => ddpUi());
   }
 
   /* ---------- Geodatabase Catalog (Recording 5, 2026-11-16: "a catalog ... select the ones that you want to load") ---------- */

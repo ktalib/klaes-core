@@ -469,16 +469,25 @@
                     </div>
 
                     <div class="md:col-span-3 section-box mt-6">
-                        <div class="flex items-center justify-between mb-6">
-                            <span class="section-label">Location Details (Plot <span id="current_plot_label">1</span> of <span id="total_plots_label">1</span>)</span>
-                            <div class="flex items-center gap-2">
-                                <button type="button" onclick="navLocation(-1)" class="p-2 rounded-xl border border-slate-200 text-slate-400 hover:text-orange-600 hover:border-orange-200 hover:bg-orange-50 transition shadow-sm">
-                                    <i data-lucide="chevron-left" class="w-5 h-5"></i>
-                                </button>
-                                <button type="button" onclick="navLocation(1)" class="p-2 rounded-xl border border-slate-200 text-slate-400 hover:text-orange-600 hover:border-orange-200 hover:bg-orange-50 transition shadow-sm">
-                                    <i data-lucide="chevron-right" class="w-5 h-5"></i>
-                                </button>
-                            </div>
+                        <span class="section-label">Location Details (Plot <span id="current_plot_label">1</span> of <span id="total_plots_label">1</span>)</span>
+
+                        {{-- Plot tabs + bold Previous / Next (user, 2026-11-25): the small grey arrows in
+                             the corner were missed, so officers did not go on to pick plot 2's file. --}}
+                        <p id="plotNavHint" class="hidden mt-1 mb-3 text-xs font-semibold text-orange-700">
+                            Each plot needs its own file number. Pick the file for this plot, then go to the next plot.
+                        </p>
+                        <div id="plotTabs" class="flex flex-wrap gap-2 mb-4"></div>
+                        <div id="plotNavButtons" class="hidden mb-4 flex items-center justify-between gap-3">
+                            <button type="button" id="plotPrevBtn" onclick="navLocation(-1)"
+                                    class="inline-flex items-center gap-2 px-5 py-3 rounded-xl border-2 border-slate-300 bg-white text-slate-700 text-sm font-black uppercase tracking-wide hover:border-orange-400 hover:text-orange-700 transition shadow-sm disabled:opacity-40 disabled:cursor-not-allowed">
+                                <i data-lucide="arrow-left" class="w-5 h-5" stroke-width="3"></i>
+                                <span id="plotPrevLabel">Previous Plot</span>
+                            </button>
+                            <button type="button" id="plotNextBtn" onclick="navLocation(1)"
+                                    class="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-orange-600 text-white text-sm font-black uppercase tracking-wide hover:bg-orange-700 transition shadow-md disabled:opacity-40 disabled:cursor-not-allowed">
+                                <span id="plotNextLabel">Next: Plot 2</span>
+                                <i data-lucide="arrow-right" class="w-5 h-5" stroke-width="3"></i>
+                            </button>
                         </div>
 
                         <div id="location_cards_container">
@@ -487,6 +496,7 @@
                                 No plots added to merger yet. <br>Use the <span class="font-bold text-blue-600">Search</span> and <span class="font-bold text-emerald-600">+ Plus</span> buttons above.
                             </div>
                         </div>
+
                     </div>
 
                     <div class="md:col-span-3 mt-6">
@@ -650,6 +660,7 @@
 
 @section('footer-scripts')
 @include('components.searchable-select2')
+@include('deeds.parcel_update.partials.land_file_select_script')
 <script src="{{ asset('js/global-fileno-modal.js') }}"></script>
 <script>
     let currentLocationStep = 1;
@@ -762,9 +773,9 @@
         currentLocationStep = 0;
         addedFilesCount = 0;
         selectedFileData = null;
-        document.getElementById('num_plots').value = 0;
-        document.getElementById('current_plot_label').innerText = '0';
-        document.getElementById('total_plots_label').innerText = '0';
+        // A merger joins at least 2 plots, so the form opens with 2 (user, 2026-11-25).
+        document.getElementById('num_plots').value = 2;
+        generateSources({});
 
         if (window.lucide) window.lucide.createIcons();
         document.getElementById('create-modal').classList.remove('hidden');
@@ -775,14 +786,11 @@
     }
 
     function navLocation(dir) {
-        const num = parseInt(document.getElementById('num_plots').value) || 1;
-        
-        if (currentLocationStep === 1 && dir === -1) {
-            document.getElementById('create-form').scrollTop = 0;
-            return;
-        }
+        goToPlot(currentLocationStep + dir);
+    }
 
-        let next = currentLocationStep + dir;
+    function goToPlot(next) {
+        const num = parseInt(document.getElementById('num_plots').value) || 1;
         if (next < 1 || next > num) return;
 
         document.querySelectorAll('.location-card').forEach(c => c.classList.remove('active'));
@@ -792,6 +800,49 @@
             currentLocationStep = next;
             document.getElementById('current_plot_label').innerText = next;
         }
+        renderPlotNav();
+    }
+
+    // Plot tabs (file picked or not) and the Previous / Next buttons under the card.
+    function renderPlotNav() {
+        const num = parseInt(document.getElementById('num_plots').value) || 0;
+        const tabs = document.getElementById('plotTabs');
+        const buttons = document.getElementById('plotNavButtons');
+        const hint = document.getElementById('plotNavHint');
+        if (!tabs || !buttons) return;
+        if (num < 1) {
+            tabs.innerHTML = '';
+            buttons.classList.add('hidden');
+            if (hint) hint.classList.add('hidden');
+            return;
+        }
+
+        let html = '';
+        for (let i = 1; i <= num; i++) {
+            const fileNo = document.querySelector(`input[name="location_details[${i}][source_file_no]"]`)?.value || '';
+            const active = i === currentLocationStep;
+            const cls = active
+                ? 'border-orange-500 bg-orange-50 ring-2 ring-orange-200'
+                : 'border-slate-200 bg-white hover:border-orange-300';
+            const status = fileNo
+                ? `<span class="text-[11px] font-bold text-emerald-700 font-mono">&#10003; ${_esc(fileNo)}</span>`
+                : '<span class="text-[11px] font-bold text-red-600">Select file</span>';
+            html += `<button type="button" onclick="goToPlot(${i})" class="flex flex-col items-start px-4 py-2 rounded-xl border-2 ${cls} transition text-left">
+                        <span class="text-xs font-black uppercase tracking-wide ${active ? 'text-orange-700' : 'text-slate-700'}">Plot ${i}</span>
+                        ${status}
+                    </button>`;
+        }
+        tabs.innerHTML = html;
+
+        buttons.classList.remove('hidden');
+        if (hint) hint.classList.toggle('hidden', num < 2);
+        const prev = document.getElementById('plotPrevBtn');
+        const next = document.getElementById('plotNextBtn');
+        prev.disabled = currentLocationStep <= 1;
+        document.getElementById('plotPrevLabel').innerText = currentLocationStep > 1 ? `Back: Plot ${currentLocationStep - 1}` : 'Previous Plot';
+        next.disabled = currentLocationStep >= num;
+        document.getElementById('plotNextLabel').innerText = currentLocationStep < num ? `Next: Plot ${currentLocationStep + 1}` : 'Last plot';
+        if (window.lucide) window.lucide.createIcons();
     }
 
     function previewSitePlan(input) {
@@ -853,10 +904,9 @@
                             <input type="hidden" name="location_details[${index}][source_file_title]" value="${fileTitle}">
                         </div>
                     </div>
-                    <button type="button" onclick="openFileSelectorForCard(${index})" class="flex items-center gap-2 px-3 py-1.5 bg-blue-50 text-blue-600 rounded-lg border border-blue-100 hover:bg-blue-100 transition text-xs font-bold shadow-sm whitespace-nowrap">
-                        <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                        Select File
-                    </button>
+                    <div class="w-72 shrink-0">
+                        <select id="land_file_select_${index}" class="land-file-select w-full"></select>
+                    </div>
                 </div>
                 
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -905,12 +955,40 @@
         `;
     }
 
+    // Source files: land files only, from each card's dropdown (user, 2026-11-25), not the
+    // global selector. A new pick or a clear first drops the previous file's details.
     function openFileSelectorForCard(index) {
-        GlobalFileNoModal.open({
-            callback: function(data) {
-                backfillCard(index, data);
-            }
+        $(`#land_file_select_${index}`).select2('open');
+    }
+
+    function clearCard(index) {
+        const card = document.getElementById(`location_card_${index}`);
+        if (!card) return;
+        ['source_file_no', 'source_file_title', 'plot_no', 'house_no'].forEach((f) => {
+            const el = card.querySelector(`input[name="location_details[${index}][${f}]"]`);
+            if (el) el.value = '';
         });
+        ['street_name', 'district', 'lga'].forEach((f) => {
+            const el = card.querySelector(`select[name="location_details[${index}][${f}]"]`);
+            if (el) { el.value = ''; if (window.jQuery) jQuery(el).trigger('change.select2'); }
+        });
+        const fileNoDisplay = card.querySelector('.source-file-display');
+        if (fileNoDisplay) fileNoDisplay.innerText = 'NOT SELECTED';
+        const titleDisplay = card.querySelector('.source-title-display');
+        if (titleDisplay) { titleDisplay.innerText = '—'; titleDisplay.title = ''; }
+        if (index === 1) {
+            document.getElementById('file_no').value = '';
+            document.getElementById('file_title').value = '';
+        }
+        updateLocationPreview(index);
+    }
+
+    function initCardLandFileSelects(num, kept) {
+        for (let i = 1; i <= num; i++) {
+            const el = document.getElementById(`land_file_select_${i}`);
+            initLandFileSelect(el, (data) => { clearCard(i); backfillCard(i, data); renderPlotNav(); }, () => { clearCard(i); renderPlotNav(); });
+            setLandFileSelect(el, (kept[i] || {}).source_file_no || '');
+        }
     }
 
     function backfillCard(index, data) {
@@ -1129,6 +1207,8 @@
             for (let i = 1; i <= num; i++) restoreCardSelects(i, kept[i] || {});
             if (window.initSearchableSelects) initSearchableSelects(locContainer);
             if (window.syncSearchableSelects) syncSearchableSelects(locContainer);
+            initCardLandFileSelects(num, kept);
+            renderPlotNav();
             if (window.lucide) window.lucide.createIcons();
             calculateTotal();
         } else {

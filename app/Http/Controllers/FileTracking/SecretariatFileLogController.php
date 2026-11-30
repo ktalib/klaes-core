@@ -328,6 +328,8 @@ class SecretariatFileLogController extends Controller
             'file_title'   => 'nullable|string|max:255',
             'from_office'  => 'nullable|string|max:50',
             'from_department' => 'nullable|string|max:255',
+            // Receive card, External (2026-11-26): the External office the file came back from.
+            'from_external' => 'nullable|string|max:50',
             'manual_form'  => 'nullable|boolean',
             // "Not a regular File/Mail": Mail or File (required for a new one, checked
             // in the service), and where it came from.

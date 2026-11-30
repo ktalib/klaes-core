@@ -1,10 +1,10 @@
 @extends('survey_module.layouts.klaes')
 
-@section('page-title', 'Register File — KLAES')
+@section('page-title', 'Send File — KLAES')
 
 @php
   use App\Models\Survey\SurveyGknRegisterFile as RF;
-  $PageTitle = 'Register File';
+  $PageTitle = 'Send File';
   $PageDescription = 'Files received into the Survey Department at GKN, and the unit each one is sent to.';
   $svItem = 'flex items-center gap-2 w-full px-3 py-2 text-sm text-left text-gray-700 hover:bg-gray-50';
   $chip = fn ($u) => '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-' . (RF::UNIT_COLOURS[$u] ?? 'gray') . '-100 text-' . (RF::UNIT_COLOURS[$u] ?? 'gray') . '-800">' . e(RF::UNITS[$u] ?? $u) . '</span>';
@@ -12,7 +12,8 @@
 @endphp
 
 @section('survey-content')
-{{-- GKN > Register File (user, 2026-11-21): accept the file into the department, then choose the unit it goes to. --}}
+{{-- GKN > Register File (user, 2026-11-21): accept the file into the department, then choose the unit it goes to.
+     Named "Send File" (Kunle, 2026-11-25). --}}
 @include('survey_module.partials._flash')
 
 <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));">
@@ -30,12 +31,12 @@
         <input type="search" name="q" value="{{ $term }}" placeholder="Search file no., title, plot, received from…" style="min-width:280px;padding:8px 14px;border:1.5px solid var(--gray-300);border-radius:var(--radius-sm);">
         <button class="btn btn-secondary" type="submit"><i class="fas fa-search"></i> Search</button>
     </form>
-    <button type="button" class="btn btn-primary" onclick="document.getElementById('grfForm').classList.add('open')"><i class="fas fa-plus"></i> Register File</button>
+    <button type="button" class="btn btn-primary" onclick="document.getElementById('grfForm').classList.add('open')"><i class="fas fa-plus"></i> Send File</button>
 </div>
 
 {{-- Register (accept) a file, as a modal (Survey entry forms are modals). --}}
 <form method="POST" id="grfForm" action="{{ route('survey-module.gkn.register-file.store') }}"
-      class="farmer-entry-form {{ $open ? 'open' : '' }}" data-sv-modal="Register File">
+      class="farmer-entry-form {{ $open ? 'open' : '' }}" data-sv-modal="Send File">
     @csrf
     <input type="hidden" name="_form" value="register">
     @if ($open && $errors->any())
@@ -47,8 +48,25 @@
             'fill' => ['title' => 'grfTitle', 'plot' => 'grfPlot', 'district' => 'grfDistrict', 'lga' => 'grfLga']])
         <div class="form-group" style="grid-column: span 2;"><label>File Title</label><input type="text" name="file_title" id="grfTitle" maxlength="300" value="{{ old('file_title') }}"></div>
         <div class="form-group"><label>Plot No.</label><input type="text" name="plot_no" id="grfPlot" maxlength="100" value="{{ old('plot_no') }}"></div>
-        <div class="form-group"><label>District</label><input type="text" name="district" id="grfDistrict" maxlength="120" value="{{ old('district') }}"></div>
-        <div class="form-group"><label>LGA</label><input type="text" name="lga" id="grfLga" maxlength="120" value="{{ old('lga') }}"></div>
+        {{-- Dropdowns from the District and LGA lookups (Kunle, 2026-11-25); Other reveals its required box. --}}
+        <div class="form-group">
+            <label for="grfDistrict">District</label>
+            <select name="district" id="grfDistrict" data-no-search data-placeholder="Search district…" style="width:100%;">
+                <option value=""></option>
+                @if (old('district'))<option value="{{ old('district') }}" selected>{{ old('district') === RF::OTHER ? 'Other (specify)' : old('district') }}</option>@endif
+            </select>
+            <input type="text" name="district_other" id="grfDistrictOther" maxlength="120" value="{{ old('district_other') }}" placeholder="Specify the district *" aria-label="Specify the district"
+                   style="margin-top:6px;{{ old('district') === RF::OTHER ? '' : 'display:none;' }}" @if (old('district') === RF::OTHER) required @else disabled @endif>
+        </div>
+        <div class="form-group">
+            <label for="grfLga">LGA</label>
+            <select name="lga" id="grfLga" data-no-search data-placeholder="Search LGA…" style="width:100%;">
+                <option value=""></option>
+                @if (old('lga'))<option value="{{ old('lga') }}" selected>{{ old('lga') === RF::OTHER ? 'Other (specify)' : old('lga') }}</option>@endif
+            </select>
+            <input type="text" name="lga_other" id="grfLgaOther" maxlength="120" value="{{ old('lga_other') }}" placeholder="Specify the LGA *" aria-label="Specify the LGA"
+                   style="margin-top:6px;{{ old('lga') === RF::OTHER ? '' : 'display:none;' }}" @if (old('lga') === RF::OTHER) required @else disabled @endif>
+        </div>
 
         <div class="sv-group"><i class="fas fa-inbox"></i><span>Received</span></div>
         <div class="form-group">
@@ -157,7 +175,7 @@
                     <tr>
                         <td colspan="11" style="text-align:center;padding:28px;color:var(--gray-500);">
                             <i class="fas fa-folder-open" style="font-size:24px;display:block;margin-bottom:8px;opacity:.4;"></i>
-                            @if ($term !== '' || $unit) No registered file matches. @else No files registered yet. Use <strong>Register File</strong>. @endif
+                            @if ($term !== '' || $unit) No file matches. @else No files yet. Use <strong>Send File</strong>. @endif
                         </td>
                     </tr>
                 @endforelse
@@ -180,6 +198,28 @@
     };
     from.addEventListener('change', sync);
     if (window.jQuery) jQuery(from).on('change', sync);
+    // District and LGA: searched from the lookups; Other (specify) reveals its required box.
+    [['grfDistrict', 'grfDistrictOther', @json(route('survey-module.lookup.districts'))], ['grfLga', 'grfLgaOther', @json(route('survey-module.lookup.lgas'))]].forEach(function (p) {
+        var sel = document.getElementById(p[0]), other = document.getElementById(p[1]);
+        var syncOther = function () {
+            var on = sel.value === @json(RF::OTHER);
+            other.style.display = on ? '' : 'none'; other.disabled = !on; other.required = on;
+            if (!on) other.value = '';
+        };
+        sel.addEventListener('change', syncOther);
+        window.addEventListener('load', function () {
+            if (!(window.jQuery && jQuery.fn && jQuery.fn.select2)) return;
+            var $s = jQuery(sel);
+            $s.select2({
+                width: '100%', allowClear: true, placeholder: $s.data('placeholder'), dropdownParent: jQuery(sel).closest('.farmer-entry-form, .sv-modal, form'),
+                ajax: {
+                    url: p[2], dataType: 'json', delay: 250, cache: true,
+                    data: function (q) { return { q: q.term || '', page: q.page || 1 }; },
+                    processResults: function (d) { return d; }
+                }
+            }).on('change', syncOther);
+        });
+    });
     window.grfOpenSend = function (btn) {
         var f = document.getElementById('grfSend');
         f.action = btn.getAttribute('data-url');

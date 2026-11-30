@@ -189,6 +189,12 @@
                                             <i data-lucide="printer" class="w-4 h-4 text-gray-500"></i> Print Slip
                                         </a>
                                     @endif
+                                    @if (in_array($q->status, ['Submitted', 'Rejected'], true))
+                                        <button type="button" class="{{ $item }} text-red-600" @click="open = false"
+                                                data-brq-delete data-url="{{ route('survey-module.beacon-requests.destroy', $q) }}" data-no="{{ $q->request_no }}">
+                                            <i data-lucide="trash-2" class="w-4 h-4 text-red-500"></i> Delete
+                                        </button>
+                                    @endif
                                 </div>
                             </div>
                         </td>
@@ -274,6 +280,21 @@
     <div class="form-actions">
         <div class="left"><button type="button" class="btn btn-secondary" onclick="document.getElementById('brqReject').classList.remove('open')">Cancel</button></div>
         <div class="right"><button class="btn btn-danger" type="submit">Do Not Issue</button></div>
+    </div>
+</form>
+
+{{-- Delete a request that has no numbers (a duplicate, a test; user 2026-11-29). --}}
+<form method="POST" id="brqDelete" action="" class="farmer-entry-form" data-sv-modal="Delete Request" data-sv-modal-size="sm">
+    @csrf @method('DELETE')
+    <p id="brqDeleteHead" style="font-weight:600;margin:0 0 12px;"></p>
+    <div class="form-group">
+        <label>Reason <span class="required">*</span></label>
+        <textarea name="reason" rows="3" maxlength="1000" required placeholder="e.g. Sent twice; duplicate of BRQ-…"></textarea>
+        <p class="helper-text">The request leaves this list and the surveyor's portal. Requests with issued numbers cannot be deleted.</p>
+    </div>
+    <div class="form-actions">
+        <div class="left"><button type="button" class="btn btn-secondary" onclick="document.getElementById('brqDelete').classList.remove('open')">Cancel</button></div>
+        <div class="right"><button class="btn btn-danger" type="submit">Delete</button></div>
     </div>
 </form>
 
@@ -377,6 +398,14 @@
             el('brqReject').action = x.dataset.url;
             el('brqRejectHead').textContent = x.dataset.no;
             el('brqReject').classList.add('open');
+            return;
+        }
+        var d = e.target.closest('[data-brq-delete]');
+        if (d) {
+            el('brqDelete').action = d.dataset.url;
+            el('brqDelete').reset();
+            el('brqDeleteHead').textContent = d.dataset.no;
+            el('brqDelete').classList.add('open');
         }
     });
 })();

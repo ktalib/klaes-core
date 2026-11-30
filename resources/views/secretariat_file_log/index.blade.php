@@ -84,7 +84,7 @@
                                 <div class="text-xs uppercase tracking-wide text-gray-400">My office</div>
                                 <div class="font-semibold text-gray-800" x-text="officeName(office)"></div>
                             </div>
-                            <button type="button" x-show="canChooseOffice" class="text-xs font-semibold text-indigo-600 hover:underline" @click="officeLocked = false">Change</button>
+                            <button type="button" x-show="canChooseOffice" class="text-xs font-semibold text-indigo-600 hover:underline" @click="changeOffice()">Change</button>
                         </div>
                     </template>
                     <template x-if="!officeLocked && !canChooseOffice">
@@ -94,24 +94,67 @@
                         </div>
                     </template>
                     <template x-if="!officeLocked && canChooseOffice">
-                        <div class="flex items-center gap-2">
-                            <select x-model="office" class="border border-gray-300 rounded-lg text-sm px-2 py-2 w-72">
-                                <option value="">— Select your office —</option>
-                                <template x-for="group in officeGroups()" :key="group.department">
-                                    <optgroup :label="group.department">
-                                        <template x-for="o in group.items" :key="o.office_code">
-                                            <option :value="o.office_code" x-text="o.office_name.trim() + ' (' + o.office_code + ')'"></option>
-                                        </template>
-                                    </optgroup>
-                                </template>
-                            </select>
-                            <button type="button" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-lg disabled:opacity-50"
-                                    :disabled="!office" @click="lockOffice()">Set office</button>
+                        <div>
+                            <div class="text-xs uppercase tracking-wide text-gray-400">My office</div>
+                            <button type="button" class="font-semibold text-indigo-600 hover:underline" @click="officeBody = ''">Choose the office…</button>
                         </div>
                     </template>
                 </div>
             </div>
 
+            {{-- Change office (user, 2026-11-26): first which kind of office (MLPP, KAMMA, KADCA, other MDAs), then the office. --}}
+            <div x-show="!officeLocked && canChooseOffice" x-transition.opacity class="fixed inset-0 z-50 bg-black bg-opacity-50 flex items-center justify-center p-4"
+                 @keydown.window.escape="!officeLocked && cancelOfficeChange()">
+                <div class="bg-white rounded-xl shadow-xl w-full max-w-xl" role="dialog" aria-modal="true" aria-labelledby="office-choice-title">
+                    <div class="px-5 py-4 border-b border-gray-100 flex items-start justify-between gap-3">
+                        <div>
+                            <h3 id="office-choice-title" class="text-base font-bold text-gray-900">Change office</h3>
+                            <p class="text-xs text-gray-500" x-text="officeBody === 'external' ? 'External: which body?' : (officeBody ? officeBodyLabel(officeBody) + ': choose the office.' : 'Internal or External?')"></p>
+                        </div>
+                        <button type="button" x-show="officeBefore" class="p-1 text-gray-400 hover:text-gray-600" aria-label="Close" @click="cancelOfficeChange()"><i data-lucide="x" class="w-5 h-5"></i></button>
+                    </div>
+                    {{-- Step 1 (user, 2026-11-26): Internal = MLPP; External = KAMMA, KADCA, the other MDAs. --}}
+                    <div x-show="!officeBody" class="p-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <button type="button" class="text-left rounded-xl border p-4 hover:bg-indigo-50" style="border-color:#a5b4fc" @click="pickOfficeBody('MLPP')">
+                            <span class="block text-sm font-bold" style="color:#4338ca">Internal</span>
+                            <span class="block mt-1 text-xs text-gray-500">Ministry of Land and Physical Planning (MLPP)</span>
+                        </button>
+                        <button type="button" x-show="officeBodies().length" class="text-left rounded-xl border p-4 hover:bg-teal-50" style="border-color:#5eead4" @click="officeBody = 'external'">
+                            <span class="block text-sm font-bold" style="color:#0f766e">External</span>
+                            <span class="block mt-1 text-xs text-gray-500">KAMMA (KNUPDA), KADCA (KNUPDA), other MDAs</span>
+                        </button>
+                    </div>
+                    <div x-show="officeBody === 'external'" class="p-5 space-y-3">
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <template x-for="b in officeBodies()" :key="'ob-' + b.key">
+                                <button type="button" class="text-left rounded-xl border p-4 hover:shadow-sm" :style="'border-color:' + b.border" @click="pickOfficeBody(b.key)">
+                                    <span class="block text-sm font-bold" :style="'color:' + b.color" x-text="b.label"></span>
+                                    <span class="block mt-1 text-xs text-gray-500" x-text="b.hint + ' · ' + b.count + ' office' + (b.count === 1 ? '' : 's')"></span>
+                                </button>
+                            </template>
+                        </div>
+                        <div class="flex justify-end"><button type="button" class="px-3 py-2 text-sm text-gray-600" @click="officeBody = ''">Back</button></div>
+                    </div>
+                    <div x-show="officeBody && officeBody !== 'external'" class="p-5 space-y-3">
+                        <label class="block text-xs font-semibold text-gray-600 mb-1">Office *</label>
+                        <select x-model="office" class="w-full border border-gray-300 rounded-lg text-sm px-2 py-2 bg-white">
+                            <option value="">— Select your office —</option>
+                            <template x-for="group in officeGroupsFor(officeBody)" :key="'obg-' + group.department">
+                                <optgroup :label="group.label">
+                                    <template x-for="o in group.items" :key="'obo-' + o.office_code">
+                                        <option :value="o.office_code" x-text="officeLabel(o)"></option>
+                                    </template>
+                                </optgroup>
+                            </template>
+                        </select>
+                        <div class="flex items-center justify-end gap-2 pt-1">
+                            <button type="button" class="px-3 py-2 text-sm text-gray-600" @click="officeBody = officeBody === 'MLPP' ? '' : 'external'; office = ''">Back</button>
+                            <button type="button" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-lg disabled:opacity-50"
+                                    :disabled="!office || !officeInBody(office, officeBody)" @click="lockOffice()">Set office</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
             <div x-show="!officeLocked && canChooseOffice" class="bg-white border border-dashed border-indigo-300 rounded-xl p-10 text-center">
                 <i data-lucide="building" class="w-10 h-10 text-indigo-300 mx-auto"></i>
                 <p class="mt-3 text-gray-600 font-medium">Select the office to work as.</p>
@@ -305,7 +348,7 @@
                                         <template x-for="group in officeGroups()" :key="'bao-' + group.department">
                                             <optgroup :label="group.department">
                                                 <template x-for="o in group.items.filter(i => i.office_code !== office)" :key="'baof-' + o.office_code">
-                                                    <option :value="o.office_code" x-text="o.office_name.trim() + ' (' + o.office_code + ')'"></option>
+                                                    <option :value="o.office_code" x-text="officeLabel(o)"></option>
                                                 </template>
                                             </optgroup>
                                         </template>
@@ -381,7 +424,7 @@
                                                     <template x-for="group in officeGroups()" :key="'bio-' + group.department">
                                                         <optgroup :label="group.department">
                                                             <template x-for="o in group.items.filter(i => i.office_code !== office)" :key="'biof-' + o.office_code">
-                                                                <option :value="o.office_code" x-text="o.office_name.trim() + ' (' + o.office_code + ')'"></option>
+                                                                <option :value="o.office_code" x-text="officeLabel(o)"></option>
                                                             </template>
                                                         </optgroup>
                                                     </template>
@@ -556,7 +599,7 @@
                                     <template x-for="group in officeGroups()" :key="'to-' + group.department">
                                         <optgroup :label="group.department">
                                             <template x-for="o in group.items.filter(i => i.office_code !== office)" :key="'to-' + o.office_code">
-                                                <option :value="o.office_code" x-text="o.office_name.trim() + ' (' + o.office_code + ')'"></option>
+                                                <option :value="o.office_code" x-text="officeLabel(o)"></option>
                                             </template>
                                         </optgroup>
                                     </template>
@@ -564,7 +607,7 @@
                             </div>
                             @include('secretariat_file_log.partials.unit_destination', ['state' => 'send', 'key' => 's'])
                             <div class="relative" @click.outside="send.officerOpen = false">
-                                <label class="block text-xs font-semibold text-gray-600 mb-1">Receiving officer <span x-text="send.in_unit ? '(optional)' : '*'"></span></label>
+                                <label class="block text-xs font-semibold text-gray-600 mb-1">Receiving officer <span x-text="send.in_unit || isExternalOffice(send.to_office) ? '(optional)' : '*'"></span></label>
                                 <div class="relative">
                                     <input type="text" x-ref="officerInput" x-model="send.officerFilter"
                                            @focus="send.officerOpen = true" @input="send.receiving_officer_id = ''; send.officerOpen = true"
@@ -1029,7 +1072,32 @@
                                            :class="manual.sender_rank_other.trim() ? 'border-gray-300' : 'border-red-300'">
                                 </div>
                                 {{-- Hidden for an Internal sender (the sender's department above is used) and an External one (the MDA / LGA says where it came from). --}}
-                                <div x-show="!senderGivesDepartment() && !senderIsExternal()">
+                                {{-- Internal (a Ministry department) or External (KAMMA, KADCA, other MDAs) first (user, 2026-11-26). --}}
+                                <div x-show="!senderGivesDepartment() && !senderIsExternal() && offices.some(o => o.is_external)">
+                                    <label class="block text-xs font-semibold text-gray-600 mb-1">Received from *</label>
+                                    <select :value="manual.from_kind" @change="setFromKind($event.target.value)"
+                                            class="w-full border border-gray-300 rounded-lg text-sm px-2 py-2 bg-white">
+                                        <option value="internal">Internal (Ministry of Land and Physical Planning)</option>
+                                        <option value="external">External (KAMMA, KADCA, other MDAs)</option>
+                                    </select>
+                                </div>
+                                <div x-show="!senderGivesDepartment() && !senderIsExternal() && manual.from_kind === 'external'">
+                                        <label class="block text-xs font-semibold text-gray-600 mb-1">External body *</label>
+                                        <select x-model="manual.from_ext_body" @change="manual.from_ext_department = ''; fromExternalChanged()"
+                                                class="w-full border border-gray-300 rounded-lg text-sm px-2 py-2 bg-white">
+                                            <option value="">— Select —</option>
+                                            <template x-for="b in externalBodies()" :key="'mxb-' + b"><option :value="b" x-text="b"></option></template>
+                                        </select>
+                                </div>
+                                <div x-show="!senderGivesDepartment() && !senderIsExternal() && manual.from_kind === 'external' && manual.from_ext_body && externalDepartments(manual.from_ext_body).length">
+                                        <label class="block text-xs font-semibold text-gray-600 mb-1">Received from (department) *</label>
+                                        <select x-model="manual.from_ext_department" @change="fromExternalChanged()"
+                                                class="w-full border border-gray-300 rounded-lg text-sm px-2 py-2 bg-white">
+                                            <option value="">— Select the department —</option>
+                                            <template x-for="d in externalDepartments(manual.from_ext_body)" :key="'mxd-' + d"><option :value="d" x-text="d"></option></template>
+                                        </select>
+                                </div>
+                                <div x-show="!senderGivesDepartment() && !senderIsExternal() && manual.from_kind !== 'external'">
                                     <label class="block text-xs font-semibold text-gray-600 mb-1">Received from (department) *</label>
                                     <div class="relative" x-data="fileLogPickList(() => manual.from_department)" @click.outside="psClose()">
                                         <select x-ref="sel" x-model="manual.from_department" @change="fromDepartmentChanged()" class="hidden">
@@ -1048,7 +1116,7 @@
                                         <select x-ref="sel" x-model="manual.from_office" class="hidden">
                                             <option value="" x-text="manual.from_department ? '— Select the office —' : '— Select the department first —'"></option>
                                             <template x-for="o in officesIn(manual.from_department)" :key="'from-' + o.office_code">
-                                                <option :value="o.office_code" x-text="o.office_name.trim() + ' (' + o.office_code + ')'"></option>
+                                                <option :value="o.office_code" x-text="officeLabel(o)"></option>
                                             </template>
                                             <option value="other">Other</option>
                                         </select>
@@ -1060,7 +1128,7 @@
                                 </div>
                                 {{-- The unit it came from inside that department: optional, Other until it is added in
                                      Configurable Entities > Units (CR 30102026 item 34; user 2026-11-02). --}}
-                                <div x-show="mode === 'in' && !senderIsExternal()">
+                                <div x-show="mode === 'in' && !senderIsExternal() && manual.from_kind !== 'external'">
                                     <label class="block text-xs font-semibold text-gray-600 mb-1">Received from (unit) <span class="font-normal text-gray-400">(optional)</span></label>
                                     <select x-model="manual.unit_id" :disabled="!manual.from_department || manual.from_department === 'other'"
                                             class="w-full border border-gray-300 rounded-lg text-sm px-2 py-2 bg-white disabled:bg-gray-50 disabled:text-gray-400">
@@ -1094,7 +1162,7 @@
                                             <template x-for="group in officeGroups()" :key="'mst-' + group.department">
                                                 <optgroup :label="group.department">
                                                     <template x-for="o in group.items.filter(i => i.office_code !== office)" :key="'msto-' + o.office_code">
-                                                        <option :value="o.office_code" x-text="o.office_name.trim() + ' (' + o.office_code + ')'"></option>
+                                                        <option :value="o.office_code" x-text="officeLabel(o)"></option>
                                                     </template>
                                                 </optgroup>
                                             </template>
@@ -1549,7 +1617,7 @@
                         <template x-for="group in officeGroups()" :key="'eog-' + group.department">
                             <optgroup :label="group.department">
                                 <template x-for="o in group.items" :key="'eof-' + o.office_code">
-                                    <option :value="o.office_code" x-text="o.office_name.trim() + ' (' + o.office_code + ')'"></option>
+                                    <option :value="o.office_code" x-text="officeLabel(o)"></option>
                                 </template>
                             </optgroup>
                         </template>

@@ -47,14 +47,14 @@ class CreateFileTrackerController extends Controller
         // Fetch data for dropdowns
         $registries = DB::connection('sqlsrv')->table('physical_registries')->where('is_active', 1)->get();
         $departments = DB::connection('sqlsrv')
-            ->table('offices')
+            ->table('offices')->where('is_external', 0)
             ->where('is_active', 1)
             ->whereNotNull('department')
             ->select('department')
             ->distinct()
             ->orderBy('department')
             ->get();
-        $offices = DB::connection('sqlsrv')->table('offices')->where('is_active', 1)->get();
+        $offices = DB::connection('sqlsrv')->table('offices')->where('is_external', 0)->where('is_active', 1)->get();
         $requestPurposes = RequestPurpose::active()->orderBy('name')->get();
         $receivingOfficers = DB::connection('sqlsrv')
             ->table('users')
@@ -93,7 +93,7 @@ class CreateFileTrackerController extends Controller
                     ->value('name');
                 if ($userDepartmentName) {
                     $userDepartmentOffices = DB::connection('sqlsrv')
-                        ->table('offices')
+                        ->table('offices')->where('is_external', 0)
                         ->where('department', $userDepartmentName)
                         ->where('is_active', 1)
                         ->orderBy('office_name')
@@ -1431,14 +1431,14 @@ HTML;
             ->get();
 
         $offices = DB::connection('sqlsrv')
-            ->table('offices')
+            ->table('offices')->where('is_external', 0)
             ->where('is_active', 1)
             ->select('id', 'office_code', 'office_name', 'department')
             ->orderBy('office_name')
             ->get();
 
         $departments = DB::connection('sqlsrv')
-            ->table('offices')
+            ->table('offices')->where('is_external', 0)
             ->where('is_active', 1)
             ->whereNotNull('department')
             ->select('department')
@@ -1780,7 +1780,10 @@ HTML;
                         $sub->select(DB::raw(1))
                             ->from('file_tracker')
                             ->whereRaw('UPPER(LTRIM(RTRIM(file_tracker.file_number))) = UPPER(LTRIM(RTRIM(file_search_requests.file_number)))')
-                            ->whereColumn('file_tracker.created_at', '>=', 'file_search_requests.responded_at');
+                            ->whereColumn('file_tracker.created_at', '>=', 'file_search_requests.responded_at')
+                            // The opening line indexing writes (FileRangeTrackingService, SYSTEM) is not the file being logged:
+                            // counting it made a Found request vanish once the found file was indexed (user, 2026-11-26).
+                            ->whereRaw("ISNULL(UPPER(file_tracker.file_request_type), '') <> 'SYSTEM'");
                     });
             })
             ->orderByDesc('responded_at')

@@ -12,6 +12,8 @@ use Illuminate\Validation\ValidationException;
  *    view: {center: [lng, lat], scale, bearing}?, seq, els: [{id, type, x, y, ...}]}
  * Element types (as ArcMap's Insert menu): title, text, stext (Scale Text), legend, north, sbar (Scale Bar),
  * neat (Neatline), pic (Picture, a data: image). Anything else is dropped; numbers are kept in range.
+ * Since 2026-11-25 also frame.name / lw / color (Data Frame Properties) and ddp (Data Driven Pages: the index layer's
+ * key in the map's Layers panel, its Name / Sort / optional fields, the extent and the page last shown).
  */
 class PlanLayouts
 {
@@ -148,6 +150,42 @@ class PlanLayouts
                 $c['href'] = $href;
             }
             $out['els'][] = $c;
+        }
+
+        // Data Frame Properties (2026-11-25): its name and border.
+        $frameName = mb_substr(trim(preg_replace('/\p{C}/u', '', (string) ($f['name'] ?? ''))), 0, 60);
+        if ($frameName !== '') {
+            $out['frame']['name'] = $frameName;
+        }
+        if (isset($f['lw'])) {
+            $out['frame']['lw'] = $num($f['lw'], 0, 10, 0.35);
+        }
+        if (preg_match('/^#[0-9a-fA-F]{6}$/', (string) ($f['color'] ?? ''))) {
+            $out['frame']['color'] = strtolower($f['color']);
+        }
+
+        // Data Driven Pages (2026-11-25): the index layer (a key of the map's Layers panel), its fields and the extent.
+        $d = $raw['ddp'] ?? null;
+        if (is_array($d)) {
+            $field = fn ($k) => mb_substr(trim(preg_replace('/\p{C}/u', '', (string) ($d[$k] ?? ''))), 0, 64);
+            $out['ddp'] = [
+                'on'     => (bool) ($d['on'] ?? false),
+                'layer'  => preg_match('/^[A-Za-z0-9_.:-]{1,120}$/', (string) ($d['layer'] ?? '')) ? (string) $d['layer'] : '',
+                'name'   => $field('name'),
+                'sort'   => $field('sort'),
+                'asc'    => (bool) ($d['asc'] ?? true),
+                'rot'    => $field('rot'),
+                'sr'     => $field('sr'),
+                'pnum'   => $field('pnum'),
+                'start'  => (int) $num($d['start'] ?? 1, 0, 1000000, 1),
+                'ext'    => in_array($d['ext'] ?? '', ['fit', 'center', 'field'], true) ? $d['ext'] : 'fit',
+                'margin' => $num($d['margin'] ?? 125, 0, 100000, 125),
+                'munit'  => in_array($d['munit'] ?? '', ['pct', 'map', 'page'], true) ? $d['munit'] : 'pct',
+                'round'  => $num($d['round'] ?? 10, 0, 1000000, 10),
+                'sfield' => $field('sfield'),
+                'show'   => ($d['show'] ?? '') === 'page' ? 'page' : 'name',
+                'cur'    => (int) $num($d['cur'] ?? 0, 0, 10000000, 0),
+            ];
         }
 
         return $out;

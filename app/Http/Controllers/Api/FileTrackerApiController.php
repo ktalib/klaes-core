@@ -597,6 +597,29 @@ class FileTrackerApiController extends Controller
 
             DB::commit();
 
+            // Logging the file answers any open "Found" File Search Request for it: mark it acted, as
+            // CreateFileTrackerController::store does. Create File Tracker saves here, so without this the
+            // request stayed open after the file went out and Quick Search kept warning "This file has
+            // already been requested" (FR-2026-03405 / RES-2017-528; user, 2026-11-26). Never fails the log.
+            $loggedFileNumber = strtoupper(trim((string) $tracker->file_number));
+            if ($loggedFileNumber !== '') {
+                try {
+                    \App\Models\FileSearchRequest::where('status', \App\Models\FileSearchRequest::STATUS_FOUND)
+                        ->whereNull('front_desk_acted_at')
+                        ->whereRaw('UPPER(LTRIM(RTRIM(file_number))) = ?', [$loggedFileNumber])
+                        ->update([
+                            'front_desk_acted_at' => now(),
+                            'front_desk_acted_by' => Auth::id(),
+                        ]);
+                } catch (Exception $e) {
+                    Log::warning('FileTrackerApiController::store - could not close Found file request', [
+                        'tracker_id'  => $tracker->id,
+                        'file_number' => $tracker->file_number,
+                        'error'       => $e->getMessage(),
+                    ]);
+                }
+            }
+
             // "Your File Request ... has been logged to your office": only when this
             // log-out answers the receiving officer's open File Request. After the
             // commit, so a rolled-back log-out never texts anyone; never throws.

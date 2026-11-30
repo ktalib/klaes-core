@@ -1,0 +1,18 @@
+from_folder,Lands_Registry_Raw/RES-2026-3872,merged_into,Cadastral_Registry_Raw/RES-2026-3872
+page,A4/IMG_0001.jpg,to,A4/IMG_0001.jpg
+page,A4/IMG_0002.jpg,to,A4/IMG_0002.jpg
+page,A4/IMG_0003.jpg,to,A4/IMG_0003.jpg
+page,A4/IMG_0004.jpg,to,A4/IMG_0004.jpg
+page,A4/IMG_0005.jpg,to,A4/IMG_0005.jpg
+page,A4/IMG_0006.jpg,to,A4/IMG_0006.jpg
+page,A4/IMG_0007.jpg,to,A4/IMG_0007.jpg
+page,A4/IMG_0008.jpg,to,A4/IMG_0008.jpg
+id,temp_file_id,original_filename,document_path,paper_size,document_type,notes,status,uploaded_by,file_indexing_id,converted_at,created_at,updated_at,file_number,local_pc_path,a4_count,a3_count,total_pages,registry_type
+1918853,MIGRATE_1795375602.839_6b0341f2ccd51_IMG_0001jpg,IMG_0001.jpg,EDMS/BLIND_SCAN/Lands_Registry_Raw/RES-2026-3872/A4/IMG_0001.jpg,A4,Document,"Migrated from folder: RES-2026-3872",pending,101705,,,"2026-11-22 20:26:42.8380000","2026-11-22 20:26:42.8380000",RES-2026-3872,Lands_Registry_Raw/RES-2026-3872,1,0,1,lands
+1918854,MIGRATE_1795375602.8394_6b0341f2ccefd_IMG_0002jpg,IMG_0002.jpg,EDMS/BLIND_SCAN/Lands_Registry_Raw/RES-2026-3872/A4/IMG_0002.jpg,A4,Document,"Migrated from folder: RES-2026-3872",pending,101705,,,"2026-11-22 20:26:42.8380000","2026-11-22 20:26:42.8380000",RES-2026-3872,Lands_Registry_Raw/RES-2026-3872,1,0,1,lands
+1918855,MIGRATE_1795375602.8395_6b0341f2ccf24_IMG_0003jpg,IMG_0003.jpg,EDMS/BLIND_SCAN/Lands_Registry_Raw/RES-2026-3872/A4/IMG_0003.jpg,A4,Document,"Migrated from folder: RES-2026-3872",pending,101705,,,"2026-11-22 20:26:42.8380000","2026-11-22 20:26:42.8380000",RES-2026-3872,Lands_Registry_Raw/RES-2026-3872,1,0,1,lands
+1918856,MIGRATE_1795375602.8395_6b0341f2ccf45_IMG_0004jpg,IMG_0004.jpg,EDMS/BLIND_SCAN/Lands_Registry_Raw/RES-2026-3872/A4/IMG_0004.jpg,A4,Document,"Migrated from folder: RES-2026-3872",pending,101705,,,"2026-11-22 20:26:42.8380000","2026-11-22 20:26:42.8380000",RES-2026-3872,Lands_Registry_Raw/RES-2026-3872,1,0,1,lands
+1918857,MIGRATE_1795375602.8395_6b0341f2ccf64_IMG_0005jpg,IMG_0005.jpg,EDMS/BLIND_SCAN/Lands_Registry_Raw/RES-2026-3872/A4/IMG_0005.jpg,A4,Document,"Migrated from folder: RES-2026-3872",pending,101705,,,"2026-11-22 20:26:42.8380000","2026-11-22 20:26:42.8380000",RES-2026-3872,Lands_Registry_Raw/RES-2026-3872,1,0,1,lands
+1918858,MIGRATE_1795375602.8396_6b0341f2ccf83_IMG_0006jpg,IMG_0006.jpg,EDMS/BLIND_SCAN/Lands_Registry_Raw/RES-2026-3872/A4/IMG_0006.jpg,A4,Document,"Migrated from folder: RES-2026-3872",pending,101705,,,"2026-11-22 20:26:42.8380000","2026-11-22 20:26:42.8380000",RES-2026-3872,Lands_Registry_Raw/RES-2026-3872,1,0,1,lands
+1918859,MIGRATE_1795375602.8396_6b0341f2ccf9f_IMG_0007jpg,IMG_0007.jpg,EDMS/BLIND_SCAN/Lands_Registry_Raw/RES-2026-3872/A4/IMG_0007.jpg,A4,Document,"Migrated from folder: RES-2026-3872",pending,101705,,,"2026-11-22 20:26:42.8380000","2026-11-22 20:26:42.8380000",RES-2026-3872,Lands_Registry_Raw/RES-2026-3872,1,0,1,lands
+1918860,MIGRATE_1795375602.8396_6b0341f2ccfba_IMG_0008jpg,IMG_0008.jpg,EDMS/BLIND_SCAN/Lands_Registry_Raw/RES-2026-3872/A4/IMG_0008.jpg,A4,Document,"Migrated from folder: RES-2026-3872",pending,101705,,,"2026-11-22 20:26:42.8380000","2026-11-22 20:26:42.8380000",RES-2026-3872,Lands_Registry_Raw/RES-2026-3872,1,0,1,lands

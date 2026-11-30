@@ -22,6 +22,14 @@ use Illuminate\Support\Facades\Log;
 
 class IndexedFileTableController extends Controller
 {
+    /**
+     * Folders (under storage/app/public) that View Files also reads for a registry, besides EDMS/UPLOAD/<registry>.
+     * KANGIS: Blind Scan's KANGIS_Registry_Raw (user 2026-11-25, "check these paths too for kangis files").
+     */
+    private const EDMS_EXTRA_ROOTS = [
+        'KANGIS_Registry' => ['EDMS/BLIND_SCAN/KANGIS_Registry_Raw'],
+    ];
+
     // Typed confirmation + audit entry for Master Delete, shared with the
     // Recommendation / RofO master deletes so all of them read the same.
     use ExecutesMasterDelete;
@@ -3172,6 +3180,15 @@ class IndexedFileTableController extends Controller
                 $registryRoots[] = $root;
             }
         }
+        // KANGIS files scanned through Blind Scan sit in BLIND_SCAN/KANGIS_Registry_Raw (user 2026-11-25).
+        foreach (self::EDMS_EXTRA_ROOTS as $extraDirs) {
+            foreach ($extraDirs as $extraDir) {
+                $root = realpath($resolvePath('app/public/' . $extraDir));
+                if ($root && is_dir($root)) {
+                    $registryRoots[] = $root;
+                }
+            }
+        }
 
         $map = [];
         foreach ($fileNumbers as $fn) {
@@ -3247,22 +3264,25 @@ class IndexedFileTableController extends Controller
                     : storage_path($path);
             };
 
-            $baseRoot = realpath($resolveStoragePath('app/public/EDMS/UPLOAD/' . $registryFolder));
-            if (!$baseRoot) {
-                return response()->json(['success' => true, 'has_files' => false, 'files' => [], 'file_number' => $fileNumber]);
-            }
-
-            $folderPath = $baseRoot . DIRECTORY_SEPARATOR . $fileNumber;
-            $realFolder = realpath($folderPath);
-
-            // Security: prevent path traversal
-            if (!$realFolder || strncmp($realFolder, $baseRoot, strlen($baseRoot)) !== 0) {
-                return response()->json(['success' => true, 'has_files' => false, 'files' => [], 'file_number' => $fileNumber]);
-            }
-
+            // The registry's EDMS upload folder, plus any extra folders for it (KANGIS: the Blind Scan folder).
             $storagePublicRoot = realpath($resolveStoragePath('app/public'));
             $files = [];
-            $this->scanEdmsFolder($realFolder, $baseRoot, $storagePublicRoot, $files);
+            $dirs = array_merge(['EDMS/UPLOAD/' . $registryFolder], self::EDMS_EXTRA_ROOTS[$registryFolder] ?? []);
+            foreach ($dirs as $dir) {
+                $baseRoot = realpath($resolveStoragePath('app/public/' . $dir));
+                if (!$baseRoot) {
+                    continue;
+                }
+
+                $realFolder = realpath($baseRoot . DIRECTORY_SEPARATOR . $fileNumber);
+
+                // Security: prevent path traversal
+                if (!$realFolder || strncmp($realFolder, $baseRoot, strlen($baseRoot)) !== 0) {
+                    continue;
+                }
+
+                $this->scanEdmsFolder($realFolder, $baseRoot, $storagePublicRoot, $files);
+            }
 
             return response()->json([
                 'success' => true,

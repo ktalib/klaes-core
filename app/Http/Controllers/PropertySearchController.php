@@ -46,26 +46,30 @@ class PropertySearchController extends Controller
 
         $columns = [
             'file_number',        // 0
-            'party_1',            // 1
-            'party_2',            // 2
-            'transaction_type',   // 3
-            'land_use',           // 4
-            'registration',       // 5
-            'transaction_date',   // 6
-            'location',           // 7
-            'source_table',       // 8
+            'plot_no',            // 1
+            'tp_no',              // 2
+            'party_1',            // 3
+            'party_2',            // 4
+            'transaction_type',   // 5
+            'land_use',           // 6
+            'registration',       // 7
+            'transaction_date',   // 8
+            'location',           // 9
+            'source_table',       // 10
         ];
 
-        $orderColumnIndex = (int) $request->input('order.0.column', 6);
+        $orderColumnIndex = (int) $request->input('order.0.column', 8);
         $orderDir = strtolower($request->input('order.0.dir', 'desc')) === 'asc' ? 'ASC' : 'DESC';
         $orderColumn = $columns[$orderColumnIndex] ?? 'transaction_date';
 
         try {
             $connection = DB::connection('sqlsrv');
 
-            $baseQuery = $this->buildCollapsedQuery($connection);
+            $recordsTotal = $this->buildCollapsedQuery($connection)->count();
 
-            $recordsTotal = (clone $baseQuery)->count();
+            $plotNo = trim((string) $request->input('plot_no', ''));
+            $tpNo = trim((string) $request->input('tp_no', ''));
+            $baseQuery = $this->buildCollapsedQuery($connection, $plotNo, $tpNo);
 
             if ($searchValue !== '') {
                 $escaped = str_replace(['%', '_'], ['\\%', '\\_'], $searchValue);
@@ -99,6 +103,8 @@ class PropertySearchController extends Controller
                     'party_2' => $row->party_2 ?: 'N/A',
                     'transaction_type' => $row->transaction_type ?: 'N/A',
                     'land_use' => $row->land_use ?: 'N/A',
+                    'tp_no' => trim((string) $row->tp_no) ?: 'N/A',
+                    'plot_no' => trim((string) $row->plot_no) ?: 'N/A',
                     'registration' => $row->registration ?: 'N/A',
                     'transaction_date' => $this->formatDate($row->transaction_date),
                     'location' => $row->location ?: 'N/A',
@@ -123,6 +129,81 @@ class PropertySearchController extends Controller
                 'data' => [],
             ]);
         }
+    }
+
+    /**
+     * The TP No. dropdown: the TP numbers of the tp_lookups table (the layout register list the forms offer; user,
+     * 2026-11-27: "map it [to] the look up table of tp nos"), each with how many records it finds. A record belongs
+     * to a lookup TP when their TpNumberKey keys match, as OPs are grouped, so TP/KN/215M on a record is found
+     * under TP/K/215M. Record values no lookup TP matches (plot numbers or dates typed as the TP No.) are not offered.
+     * Kept for 10 minutes.
+     * GET /property-search/tp-numbers
+     */
+    public function tpNumbers()
+    {
+        $rows = \Illuminate\Support\Facades\Cache::remember('property-search:tp-lookups', 600, function () {
+            $counts = [];
+            foreach ($this->recordTpValues() as $r) {
+                if (($key = \App\Support\TpNumberKey::key($r['tp'])) !== null) {
+                    $counts[$key] = ($counts[$key] ?? 0) + $r['n'];
+                }
+            }
+
+            return DB::connection('sqlsrv')->table('tp_lookups')
+                ->selectRaw('LTRIM(RTRIM(tp_no)) AS tp')
+                ->whereRaw("NULLIF(LTRIM(RTRIM(tp_no)), '') IS NOT NULL")
+                ->distinct()
+                ->orderBy('tp')
+                ->pluck('tp')
+                ->map(fn ($tp) => ['tp' => $tp, 'n' => $counts[\App\Support\TpNumberKey::key($tp)] ?? 0])
+                ->all();
+        });
+
+        return response()->json(['data' => $rows]);
+    }
+
+    /**
+     * The TP No. values as written on the records that a lookup TP picked from the dropdown finds: every spelling
+     * with the same TpNumberKey key, or the TP itself when it has no key.
+     */
+    protected function recordTpSpellings(string $lookupTp): array
+    {
+        $key = \App\Support\TpNumberKey::key($lookupTp);
+        if ($key === null) {
+            return [$lookupTp];
+        }
+        $values = [];
+        foreach ($this->recordTpValues() as $r) {
+            if (\App\Support\TpNumberKey::key($r['tp']) === $key) {
+                $values[] = $r['tp'];
+            }
+        }
+
+        return $values ?: [$lookupTp];
+    }
+
+    /**
+     * The distinct TP No. values on record (File History + PRA, the two sources that carry one), with how many
+     * records hold each. Kept for 10 minutes.
+     */
+    protected function recordTpValues(): array
+    {
+        return \Illuminate\Support\Facades\Cache::remember('property-search:tp-numbers', 600, function () {
+            $connection = DB::connection('sqlsrv');
+            $tp = "LTRIM(RTRIM(CAST(tp_no AS NVARCHAR(100))))";
+            $part = fn (string $table) => $connection->table($table)
+                ->selectRaw("{$tp} AS tp")
+                ->whereRaw("NULLIF({$tp}, '') IS NOT NULL");
+
+            return $connection->query()
+                ->fromSub($part('file_history_staging')->unionAll($part('pra')), 't')
+                ->selectRaw('MIN(tp) AS tp, COUNT(*) AS n')
+                ->groupBy('tp')
+                ->orderBy('tp')
+                ->get()
+                ->map(fn ($r) => ['tp' => $r->tp, 'n' => (int) $r->n])
+                ->all();
+        });
     }
 
     /**
@@ -515,6 +596,8 @@ class PropertySearchController extends Controller
                 DB::raw("TRY_CONVERT(DATE, transaction_date) AS transaction_date"),
                 'location',
                 DB::raw("'File History' AS source_table"),
+                DB::raw("CAST(plot_no AS NVARCHAR(100)) AS plot_no"),
+                DB::raw("CAST(tp_no AS NVARCHAR(100)) AS tp_no"),
             ]);
 
         // CofO_staging
@@ -531,6 +614,8 @@ class PropertySearchController extends Controller
                 DB::raw("TRY_CONVERT(DATE, transaction_date) AS transaction_date"),
                 'location',
                 DB::raw("'CofO' AS source_table"),
+                DB::raw("CAST(plot_no AS NVARCHAR(100)) AS plot_no"),
+                DB::raw("CAST(NULL AS NVARCHAR(100)) AS tp_no"),
             ]);
 
         // pra
@@ -547,6 +632,8 @@ class PropertySearchController extends Controller
                 DB::raw("TRY_CONVERT(DATE, transaction_date) AS transaction_date"),
                 'location',
                 DB::raw("'PRA' AS source_table"),
+                DB::raw("CAST(plot_no AS NVARCHAR(100)) AS plot_no"),
+                DB::raw("CAST(tp_no AS NVARCHAR(100)) AS tp_no"),
             ]);
 
         // deed_registrations — uses deeds_date
@@ -563,6 +650,8 @@ class PropertySearchController extends Controller
                 DB::raw("TRY_CONVERT(DATE, deeds_date) AS transaction_date"),
                 DB::raw("COALESCE(district, lga) AS location"),
                 DB::raw("'Deed Registration' AS source_table"),
+                DB::raw("CAST(plot_number AS NVARCHAR(100)) AS plot_no"),
+                DB::raw("CAST(NULL AS NVARCHAR(100)) AS tp_no"),
             ]);
 
         // Build UNION ALL, then add grouping key
@@ -580,13 +669,31 @@ class PropertySearchController extends Controller
      * ~177,000 groups) are gone: the badge counts itself from the timeline (property-timeline-counts.js) and the
      * stats count groups in one pass (2026-11-25).
      */
-    protected function buildCollapsedQuery($connection)
+    protected function buildCollapsedQuery($connection, string $plotNo = '', string $tpNo = '')
     {
         $unionQuery = $this->buildUnionQuery($connection);
 
         $rankedQuery = $connection->query()->fromSub($unionQuery, 'unified')
             ->select('*')
             ->selectRaw("ROW_NUMBER() OVER (PARTITION BY group_key ORDER BY transaction_date DESC) AS grp_rank");
+
+        // Plot No. / TP No. search (user, 2026-11-26) filters the rows before they are ranked, so a group is found
+        // when any of its transactions carries the number, not only its latest one. TP No. is picked from the dropdown
+        // (a tp_lookups TP) and finds the records written in any spelling of that TP, never other numbers (user, 2026-11-27).
+        // Plot No. matches the whole plot number, not digits inside a longer one (user, 2026-11-27: "plot number
+        // should only search for plot number, not the file number"): SLTR records hold the SLTR serial as the plot,
+        // so a contains match on 2264 brought up SLTR-212264. 2264 still finds 2264A / 2264B and "2264 & 2265".
+        if ($plotNo !== '') {
+            $plot = strtoupper($plotNo);
+            $escaped = str_replace(['[', '%', '_'], ['[[]', '[%]', '[_]'], $plot);
+            $after = ctype_digit(substr($plot, -1)) ? '[^0-9]' : '[^0-9A-Z]';
+            $rankedQuery->whereRaw("' ' + UPPER(LTRIM(RTRIM(plot_no))) + ' ' LIKE ?", ["%[^0-9A-Z]{$escaped}{$after}%"]);
+        }
+        if ($tpNo !== '') {
+            // The TP is a tp_lookups value: find the records written in any spelling of it (tpNumbers()).
+            $spellings = $this->recordTpSpellings($tpNo);
+            $rankedQuery->whereRaw('LTRIM(RTRIM(tp_no)) IN (' . implode(',', array_fill(0, count($spellings), '?')) . ')', $spellings);
+        }
 
         return $connection->query()->fromSub(
             $connection->query()->fromSub($rankedQuery, 'ranked')->where('grp_rank', 1)->select('ranked.*'),

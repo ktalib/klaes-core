@@ -1311,32 +1311,19 @@
                                     <!-- Right Column -->
                                     <div class="space-y-4">
                                         <!-- Extension File Selection -->
-                                        <div x-show="fileOption === 'extension'">
+                                        <div x-show="fileOption === 'extension'"
+                                             x-init="$watch('existingFileNo', v => { if (!v && window.jQuery) jQuery('#extensionFileSelect').val(null).trigger('change.select2'); })">
                                             <label class="block text-sm font-medium text-gray-700 mb-2">
                                                 <i data-lucide="link" class="w-4 h-4 inline mr-1"></i>
-                                                Select Existing MLPP File Number to Extend
+                                                Select Land File to Extend
                                             </label>
 
-                                            <div class="flex space-x-2">
-                                                <div class="relative flex-grow">
-                                                    <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                                                        <i data-lucide="file-text" class="h-4 w-4 text-gray-400"></i>
-                                                    </div>
-                                                    <input type="text" 
-                                                           id="displayExtensionFileNo"
-                                                           x-model="existingFileNo" 
-                                                           readonly
-                                                           placeholder="No file selected"
-                                                           class="block w-full pl-10 pr-3 py-2 border border-gray-300 rounded-md leading-5 bg-gray-50 text-gray-500 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
-                                                </div>
-                                                <button type="button" 
-                                                        onclick="openExtensionFileSelector()"
-                                                        class="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500">
-                                                    <i data-lucide="search" class="w-4 h-4 mr-2"></i>
-                                                    Select File
-                                                </button>
+                                            {{-- Dropdown of land files only (user, 2026-11-25): a KANGIS file was extended
+                                                 through the global selector. Select2 owns this markup, so Alpine keeps out. --}}
+                                            <div x-ignore>
+                                                <select id="extensionFileSelect" class="w-full"></select>
                                             </div>
-                                            
+
                                             <!-- Hidden input to store the actual value for form submission -->
                                             <input type="hidden" id="extensionFileNo" name="existing_file_no" x-model="existingFileNo">
 
@@ -1355,7 +1342,7 @@
 
                                             <p class="mt-2 text-xs text-gray-500">
                                                 <i data-lucide="info" class="w-3 h-3 inline mr-1"></i>
-                                                Search and select the file you wish to extend. The Plot Number always
+                                                Only land files with an approved Plot Extension application are listed (never KANGIS, SLTR or ST). The Plot Number always
                                                 carries <span class="font-semibold">&amp; EXTENSION</span>.
                                             </p>
                                         </div>

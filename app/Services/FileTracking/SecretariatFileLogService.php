@@ -47,13 +47,14 @@ class SecretariatFileLogService
     {
         $row = DB::connection('sqlsrv')->table('offices')
             ->where('office_code', $code)->where('is_active', 1)
-            ->first(['office_code', 'office_name', 'department']);
+            ->first(['office_code', 'office_name', 'department', 'is_external']);
 
         if (!$row) {
             throw new RuntimeException("Unknown office \"{$code}\".");
         }
 
-        return ['code' => $row->office_code, 'name' => trim($row->office_name), 'department' => $row->department];
+        return ['code' => $row->office_code, 'name' => trim($row->office_name), 'department' => $row->department,
+            'external' => (bool) $row->is_external];
     }
 
     /**
@@ -121,10 +122,15 @@ class SecretariatFileLogService
 
     public function offices(): Collection
     {
+        // External destinations (user, 2026-11-26) come after the Ministry, in their own order (office_code:
+        // KAMMA (KNUPDA), KADCA (KNUPDA), then the other MDAs; each department before its units).
         return DB::connection('sqlsrv')->table('offices')->where('is_active', 1)
+            ->orderBy('is_external')
             ->orderByRaw("CASE WHEN department = 'Management' THEN 0 ELSE 1 END")
+            ->orderByRaw("CASE WHEN is_external = 1 THEN office_code ELSE '' END")
             ->orderBy('department')->orderBy('office_name')
-            ->get(['office_code', 'office_name', 'department']);
+            ->get(['office_code', 'office_name', 'department', 'is_external'])
+            ->each(function ($o) { $o->is_external = (bool) $o->is_external; });
     }
 
     /**
@@ -229,6 +235,14 @@ class SecretariatFileLogService
                 throw new RuntimeException('That office no longer exists. Choose another.');
             }
         }
+        // Receive card, External (user, 2026-11-26): where outside the Ministry the file came back from.
+        if ($this->clean($data['from_external'] ?? null)) {
+            $ext = $this->officeOrNull($data['from_external']);
+            if (!$ext || empty($ext['external'])) {
+                throw new RuntimeException('Choose the External office the file came from.');
+            }
+            $data['from_external_name'] = $this->externalLabel($ext);
+        }
         if (($data['received_via'] ?? null) === 'manual') {
             // Both gaps are reported at once, so the page asks for them together.
             // The request purpose is optional (2026-10-15); only the officer is asked for.
@@ -283,6 +297,9 @@ class SecretariatFileLogService
                 ]);
                 if ($this->clean($data['notes'] ?? null)) {
                     $log[$lastIndex]['acceptance_note'] = $this->clean($data['notes']);
+                }
+                if (!empty($data['from_external_name'])) {
+                    $log[$lastIndex]['received_from_external'] = $data['from_external_name'];
                 }
                 // In-Unit with no officer named: whoever receives it is the receiving officer (user, 2026-11-04).
                 if (!empty($last['unit_destination']) && empty($last['receiving_officer_name'])) {
@@ -416,7 +433,8 @@ class SecretariatFileLogService
         $purpose = $this->purposeChoice($purposeId, $purposeOther);
         // The request purpose is optional (2026-10-15).
         $officer = $this->officerChoice($officerId, $officerOther);
-        if (!$officer && !$inUnit) {
+        // An External destination has no KLAES staff: the officer is optional there (2026-11-26).
+        if (!$officer && !$inUnit && empty($to['external'])) {
             throw new RuntimeException('Choose a receiving officer, or choose Other and specify the name.');
         }
         $officerName = $officer?->name;
@@ -670,6 +688,11 @@ class SecretariatFileLogService
         }
 
         [$pending, $held, $sent] = $this->markDiit($pending, $held, $sent);
+
+        // Outgoing newest send first (user, 2026-11-25: a file sent on the 19th sat above today's). The trackers come
+        // in order of their last change anywhere, so a file that moved on later jumped up; sort on this office's send.
+        $sentTs = fn ($r) => strtotime((string) ($r['since'] ?? '')) ?: 0;
+        usort($sent, fn ($a, $b) => ($sentTs($b) <=> $sentTs($a)) ?: ((int) ($b['id'] ?? 0) <=> (int) ($a['id'] ?? 0)));
 
         // A search also finds files this office does not have, read only (whatever the dates).
         $elsewhere = $search !== '' ? $this->elsewhere($search, $pending, $held, $sent) : [];
@@ -1030,6 +1053,9 @@ class SecretariatFileLogService
                     ->from('file_tracker')
                     ->whereRaw('UPPER(LTRIM(RTRIM(file_tracker.file_number))) = UPPER(LTRIM(RTRIM(file_search_requests.file_number)))')
                     ->whereColumn('file_tracker.created_at', '>=', 'file_search_requests.responded_at')
+                    // The opening line indexing writes (FileRangeTrackingService, SYSTEM) is not the file being logged:
+                    // counting it made a Found request vanish once the found file was indexed (user, 2026-11-26).
+                    ->whereRaw("ISNULL(UPPER(file_tracker.file_request_type), '') <> 'SYSTEM'")
                     ->when($tracker->id, fn ($w) => $w->where('file_tracker.id', '<>', $tracker->id));
             })
             ->exists();
@@ -1092,7 +1118,8 @@ class SecretariatFileLogService
             // Unit and In-Unit / In Transit, set on sends since 2026-11-01 (CR 30102026 item 34).
             'to_unit'     => $entry['receiving_unit_name'] ?? null,
             // The department that unit is in, for the Mails tab's collapsing rows.
-            'to_department' => !empty($entry['receiving_unit_name'])
+            // Also for an In-Unit move with no unit (offices of one department), so it collapses too (user, 2026-11-26).
+            'to_department' => !empty($entry['receiving_unit_name']) || ($entry['movement_category'] ?? null) === FileMovementUnits::IN_UNIT
                 ? ($entry['receiving_department'] ?? $this->officeDepartment($entry['receiving_office_code'] ?? $entry['office_code'] ?? null))
                 : null,
             'category'    => $entry['movement_category'] ?? null,
@@ -1779,7 +1806,7 @@ class SecretariatFileLogService
     private function composeNotes(array $data, ?string $fromName): ?string
     {
         // An office beats a department alone; a typed "Other" beats both.
-        $fromName = $this->clean($data['from_office_other'] ?? null) ?: $fromName
+        $fromName = ($data['from_external_name'] ?? null) ?: $this->clean($data['from_office_other'] ?? null) ?: $fromName
             ?: ($this->clean($data['from_department'] ?? null) ? $this->clean($data['from_department']) . ' (department)' : null);
         $parts = array_filter([
             $fromName ? "From: {$fromName}" : null,
@@ -1837,6 +1864,17 @@ class SecretariatFileLogService
         $sender = implode(' — ', array_filter([$type, $this->clean($data['sender'] ?? null), $person]));
 
         return $sender !== '' ? 'Sender: ' . $sender : null;
+    }
+
+    /** "KAMMA (KNUPDA) · Department of Urban Planning · Urban Design"; an MDA is its name alone. */
+    private function externalLabel(array $office): string
+    {
+        $parts = array_values(array_filter(explode(' · ', (string) $office['department']), fn ($p) => $p !== 'External' && $p !== 'Other MDAs'));
+        if (!$parts || end($parts) !== $office['name']) {
+            $parts[] = $office['name'];
+        }
+
+        return implode(' · ', $parts);
     }
 
     private function officeOrNull(string $code): ?array

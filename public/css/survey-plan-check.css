@@ -118,6 +118,8 @@
 .spc .spc-toc .sw-pt { border-radius: 50%; background: var(--c); border: 2px solid #fff; box-shadow: 0 0 0 1px #cbd5e1; }
 .spc .spc-toc .sw-line { height: 3px; background: var(--c); }
 .spc .spc-toc .sw-poly { border: 2px solid var(--c); border-radius: 2px; background: color-mix(in srgb, var(--c) 18%, transparent); }
+/* A standalone table (New > Table, 2026-11-27): a small grid. */
+.spc .spc-toc .sw-tbl, .spc-cat .sw-tbl { border: 1.5px solid var(--c); border-radius: 2px; background: linear-gradient(var(--c), var(--c)) 0 4px / 100% 1px no-repeat, linear-gradient(var(--c), var(--c)) 0 8px / 100% 1px no-repeat, linear-gradient(var(--c), var(--c)) 5px 0 / 1px 100% no-repeat, #fff; }
 /* Text (Map Annotations): a white A on a coloured tile, so it reads as the layer's symbol, not part of its name (user, 2026-11-24). */
 .spc .spc-toc .sw-txt { background: var(--c); color: #fff; border-radius: 3px; font: 700 11px/14px Georgia, 'Times New Roman', serif; text-align: center; }
 .spc .spc-toc .sw-txt::before { content: 'A'; }
@@ -160,7 +162,7 @@
 .spc[data-mode="upload"] .spc-map-watermark { position: absolute; right: 12px; bottom: 34px; z-index: 6; color: #dc2626; background: rgba(255,255,255,.82); border: 1px solid rgba(220,38,38,.3); border-radius: 6px; padding: 3px 7px; font: 700 11px/1.2 system-ui, sans-serif; letter-spacing: .08em; pointer-events: none; user-select: none; }
 .spc .spc-drawinfo { position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); z-index: 5; background: rgba(15,23,42,.88); color: #fff; font-size: 12px; padding: 7px 12px; border-radius: 8px; max-width: calc(100% - 24px); text-align: center; }
 .spc .spc-fullstats { position: absolute; left: 12px; bottom: 34px; z-index: 5; background: rgba(15,23,42,.88); color: #fff; font-size: 12px; padding: 8px 12px; border-radius: 10px; display: none; gap: 2px; }
-.spc .spc-mapbox.full { position: fixed; inset: 0; z-index: 3000; border-radius: 0; border: 0; grid-template-rows: auto auto minmax(0, 1fr); }
+.spc .spc-mapbox.full { position: fixed; inset: 0; z-index: 3000; border-radius: 0; border: 0; grid-template-rows: auto auto auto minmax(0, 1fr); }
 .spc .spc-mapbox.full .spc-mapbody { height: auto; min-height: 0; }
 .spc .spc-mapbox.full .spc-fullstats:not(:empty) { display: grid; }
 .spc .maplibregl-popup-content { font: 12px/1.4 system-ui, sans-serif; color: #1d2320; }
@@ -482,6 +484,15 @@ body.spc-noscroll { overflow: hidden; }
 /* ---------- Layers panel, ArcMap style (Recording 5, 2026-11-16) ---------- */
 .spc .spc-toc .toc-hbtns { display: inline-flex; gap: 4px; }
 .spc .spc-toc .toc-tip { margin: 4px 0 2px; font-size: 11px; color: #94a3b8; }
+/* List By Drawing Order / Source / Visibility / Selection + Options (Kunle, 2026-11-27, ArcMap's ToC buttons). */
+.spc .spc-toc .toc-lists { display: flex; align-items: center; gap: 2px; padding: 5px 0 3px; }
+.spc .spc-toc .toc-lists button { width: 28px; height: 26px; border: 1px solid transparent; border-radius: 5px; background: none; color: #475569; cursor: pointer; font-size: 13px; }
+.spc .spc-toc .toc-lists button:hover { background: #f1f5f9; border-color: #cbd5e1; }
+.spc .spc-toc .toc-lists button.on { background: #dbeafe; border-color: #93c5fd; color: #1d4ed8; }
+.spc .spc-toc .toc-lists .sep { width: 1px; height: 18px; background: #cbd5e1; margin: 0 4px; }
+.spc .spc-toc .tg-list > .tg-h .tg-name { font-weight: 700; font-size: 12px; overflow-wrap: anywhere; }
+.spc .spc-toc .toc-selectable { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: #475569; white-space: nowrap; margin-left: 4px; }
+.spc .spc-toc .toc-selcount { font-size: 11px; font-weight: 700; color: #0e7490; background: #ecfeff; border-radius: 9px; padding: 1px 7px; white-space: nowrap; }
 .spc .spc-toc .tg { border-bottom: 1px solid #e2e8f0; padding: 3px 0; }
 .spc .spc-toc .tg-h { display: flex; align-items: center; gap: 2px; padding: 3px 0; cursor: grab; }
 .spc .spc-toc .tg-fixed .tg-h { cursor: default; }
@@ -515,7 +526,7 @@ body.spc-noscroll { overflow: hidden; }
 .spc .spc-toc .tl-menu { flex: none; width: 24px; height: 24px; border: 0; background: none; color: #64748b; cursor: pointer; border-radius: 6px; opacity: .55; }
 .spc .spc-toc .tl:hover .tl-menu, .spc .spc-toc .tg-h:hover .tl-menu, .spc .spc-toc .tl-menu:focus-visible { opacity: 1; }
 .spc .spc-toc .tl-menu:hover { background: #e2e8f0; color: #0f172a; }
-.spc-ctx { position: fixed; z-index: 3100; min-width: 230px; max-width: 300px; padding: 5px; border: 1px solid #d1d5db; border-radius: 10px; background: #fff; box-shadow: 0 14px 34px rgba(15,23,42,.22); font: 13px/1.3 system-ui, sans-serif; color: #1f2937; }
+.spc-ctx { position: fixed; z-index: 4100; min-width: 230px; max-width: 300px; padding: 5px; border: 1px solid #d1d5db; border-radius: 10px; background: #fff; box-shadow: 0 14px 34px rgba(15,23,42,.22); font: 13px/1.3 system-ui, sans-serif; color: #1f2937; }
 .spc-ctx .hd { padding: 6px 10px 4px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #64748b; overflow-wrap: anywhere; }
 .spc-ctx .sep { height: 1px; margin: 4px 6px; background: #e5e7eb; }
 .spc-ctx button { display: grid; grid-template-columns: 20px 1fr; align-items: center; column-gap: 8px; width: 100%; padding: 7px 10px; border: 0; background: none; text-align: left; font: inherit; color: inherit; border-radius: 7px; cursor: pointer; }
@@ -801,6 +812,42 @@ body.spc-noscroll { overflow: hidden; }
 .spc-lo-props label.lo-chk { display: flex; align-items: center; gap: 8px; font-weight: 500; }
 .spc-lo-props input[type=number], .spc-lo-props input[type=text], .spc-lo-props textarea { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; font-weight: 400; }
 .spc-lo-props input[type=color] { width: 54px; height: 30px; padding: 0; border: 1px solid #cbd5e1; border-radius: 6px; }
+/* Data Driven Pages toolbar, Set Up Data Driven Pages and Data Frame Properties (Kunle, 2026-11-25). */
+.spc .spc-toctools .ddp-box { display: inline-flex; align-items: center; margin: 0 2px; }
+.spc .spc-toctools .ddp-box input { width: 150px; height: 26px; padding: 0 6px; border: 1px solid #c9d0d8; border-right: 0; border-radius: 3px 0 0 3px; font-size: 12px; background: #fff; color: #0f172a; }
+.spc .spc-toctools .ddp-box input:disabled { background: #f1f5f9; color: #94a3b8; }
+.spc .spc-toctools .ddp-box button { height: 26px; width: 20px; border: 1px solid #c9d0d8; border-radius: 0 3px 3px 0; background: #fff; color: #334155; cursor: pointer; }
+.spc .spc-toctools .ddp-box button:disabled { color: #cbd5e1; cursor: default; }
+.ddp-pane { display: grid; gap: 10px; }
+.ddp-pane label.lo-chk, .spc-fl-b label.lo-chk { display: flex !important; align-items: center; gap: 8px; font-weight: 500; }
+.ddp-what { margin: 0; padding: 8px 10px; border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 6px; font-size: 12.5px; line-height: 1.45; color: #1e3a8a; }
+.ddp-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.ddp-pane fieldset, .spc-fl-b fieldset.ddp-sub { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px 10px; margin: 0; display: grid; gap: 8px; min-width: 0; }
+.ddp-pane fieldset legend, .spc-fl-b fieldset.ddp-sub legend { font-size: 12.5px; font-weight: 700; color: #334155; padding: 0 4px; }
+.ddp-pane fieldset.off legend, .ddp-pane fieldset.off label { color: #94a3b8; }
+.ddp-pane .ddp-ind { margin-left: 24px; }
+.df-crs { border: 1px solid #cbd5e1; border-radius: 4px; max-height: 170px; overflow: auto; font-size: 13px; }
+.df-crs .hd { padding: 4px 8px; font-weight: 700; color: #334155; background: #f8fafc; }
+.df-crs [data-c] { padding: 4px 8px 4px 26px; cursor: pointer; }
+.df-crs [data-c]:hover { background: #f1f5f9; }
+.df-crs [data-c].on { background: #1d4ed8; color: #fff; }
+.ddp-pane textarea[data-crsinfo] { font: 12px ui-monospace, Consolas, monospace; border: 1px solid #cbd5e1; border-radius: 4px; padding: 6px 8px; background: #f8fafc; resize: vertical; }
+.ddp-prog .bar { height: 10px; border-radius: 5px; background: #e2e8f0; overflow: hidden; }
+.ddp-prog .bar span { display: block; height: 100%; width: 0; background: #1d4ed8; transition: width .2s; }
+.ddp-prog [data-ptext] { font-size: 12.5px; color: #334155; margin-top: 4px; }
+.ddp-list tr.on td { background: #dbeafe; }
 @media (min-width: 701px) {
   .spc .spc-mapbody.withside .spc-layout { grid-row: 1; grid-column: -2; }
 }
+/* Data Catalog and the Versioning toolbar greyed out unless Super Admin (2026-11-29). */
+.spc #spc-catalogBtn:disabled, .spc #spc-verTb .mb:disabled, .spc #spc-tools .mb:disabled { opacity: .4; cursor: not-allowed; background: transparent; }
+.spc #spc-verTb.spc-off .tb-lbl, .spc #spc-verTb.spc-off #spc-verCur { opacity: .5; }
+
+/* Status strip above the map (user, 2026-11-30: "the black ones ... are blocking the charting ... the entire map"):
+   the drawing hint and the cursor's X / Y sit here, outside the map, instead of floating over it. */
+.spc .spc-mapstatus { display: flex; align-items: center; gap: 12px; min-height: 28px; padding: 3px 10px; background: #1e293b; color: #e2e8f0; border-top: 1px solid rgba(255,255,255,.08); font-size: 12px; }
+.spc .spc-mapstatus .spc-drawinfo { position: static; transform: none; z-index: auto; flex: 1 1 auto; min-width: 0; max-width: none; padding: 0; background: none; border-radius: 0; text-align: left; color: #fde68a; font-weight: 600; }
+.spc .spc-mapstatus .spc-xy { position: static; transform: none; z-index: auto; margin-left: auto; flex: 0 1 auto; max-width: 100%; padding: 0; background: none; border-radius: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 700px) { .spc .spc-mapstatus { flex-wrap: wrap; } .spc .spc-mapstatus .spc-xy { font-size: 11px; } }
+/* A feature's card on the map stays inside the map (2026-11-30: with the attribute table open it ran under the table). */
+.spc .spc-map .maplibregl-popup-content { overflow: auto; }

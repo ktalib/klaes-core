@@ -337,12 +337,57 @@ class DigitalFileRequestController extends Controller
             return response()->json($this->scannedFolderFiles($fileNo));
         }
 
+        // Quick Search asks for the Correspondence File too (with_correspondence=1) and shows it apart from the
+        // Main File, as View Scanned File on the Indexed Files table does (user, 2026-11-27). The mobile and DFR
+        // callers don't send the flag and get the EDMS pages only, as before.
+        if ($request->boolean('with_correspondence')) {
+            $files = $files->merge($this->correspondenceFolderFiles($fileNo));
+        }
+
         return response()->json([
             'available' => $files->isNotEmpty(),
             'count'     => $files->count(),
             'source'    => 'File Digital Library',
             'files'     => $files->values(),
         ]);
+    }
+
+    /**
+     * The Correspondence File (Cadastral_* folders) pages of a file, each tagged category "Correspondence File".
+     * Empty when it has none or the folder lookup fails.
+     */
+    private function correspondenceFolderFiles(string $fileNo): array
+    {
+        $scans = app(\App\Services\Scanning\ScanPresenceService::class);
+        try {
+            $check = $scans->check($fileNo);
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Digital files: correspondence folder lookup failed', ['file_no' => $fileNo, 'error' => $e->getMessage()]);
+
+            return [];
+        }
+
+        $files = [];
+        foreach ($check['sources'] ?? [] as $s) {
+            if (empty($s['is_correspondence']) || empty($s['token']) || ($s['pages'] ?? 0) <= 0) {
+                continue;
+            }
+            $resolved = $scans->resolveToken($s['token']);
+            if (! $resolved) {
+                continue;
+            }
+            foreach ($scans->pageFiles($resolved[1], 2000) as $f) {
+                $files[] = [
+                    'name'     => 'Correspondence File · ' . $f,
+                    'ext'      => strtolower(pathinfo($f, PATHINFO_EXTENSION)),
+                    'url'      => route('scan-check.page', ['t' => $s['token'], 'f' => $f]),
+                    'category' => \App\Services\Scanning\ScanPresenceService::CORRESPONDENCE_LABEL,
+                    'folder'   => $s['folder'] ?? null,
+                ];
+            }
+        }
+
+        return $files;
     }
 
     /**
@@ -387,6 +432,7 @@ class DigitalFileRequestController extends Controller
                     'ext'      => strtolower(pathinfo($f, PATHINFO_EXTENSION)),
                     'url'      => route('scan-check.page', ['t' => $s['token'], 'f' => $f]),
                     'category' => ! empty($s['is_correspondence']) ? 'Correspondence File' : $s['label'],
+                    'folder'   => $s['folder'] ?? null,
                 ]);
             }
         }

@@ -87,7 +87,7 @@
       } catch (err) { msg('Could not read the file: ' + err.message, 'bad'); }
       e.target.value = '';
     });
-    $('geoSample').onclick = async () => {
+    const loadSample = async () => {
       msg('Loading the sample…');
       try {
         const res = await fetch(SAMPLE_URL);
@@ -95,6 +95,7 @@
         await readTiff(await res.arrayBuffer(), SAMPLE.label);
       } catch (err) { msg('Could not load the sample: ' + err.message, 'bad'); }
     };
+    $('geoSample').onclick = loadSample;
     async function readImage(url, name, dpi) {
       const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('not an image')); i.src = url; });
       const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext('2d').drawImage(img, 0, 0);
@@ -286,6 +287,8 @@
       toast('This plan is outside Kano: the map is opened up while it is on, and closes back to Kano when it is removed.');
     }
     function closeBounds() { const m = map(); if (m && savedBounds) { m.setMaxBounds(savedBounds); savedBounds = null; } }
+    // The scan placed now (2026-11-29): a KADCA building is saved with it (its picture and four corners, as moved).
+    window.SPC_SCAN_PLACED = () => PLACED && PLACED.canvas ? { corners: PLACED.corners.map(c => [c[0], c[1]]), canvas: PLACED.canvas, name: PLACED.name } : null;
     function place(code, T) {
       const ll = code === '4326' ? (x, y) => [x, y] : (x, y) => toLL(code, x, y);
       const corners = [[0, 0], [SRC.w, 0], [SRC.w, SRC.h], [0, SRC.h]].map(([c, r]) => ll(...apply(T, c, r)));
@@ -447,6 +450,10 @@
     }
 
     renderPts(); showMethod();
+    // The Cadastral (e-Charting) map opens with the GeoTIFF on it, as Load sample places it, in place of the Kano imagery
+    // (user, 2026-11-29: "the raster file is the GeoTIFF images ... the one ... load sample ... should display default for
+    // e-charting, not the imagery"). Remove takes it off for the visit.
+    if ((root.dataset.flArea || '') === 'cadastral') loadSample();
   }
 
   if (window.SPC_SCAN_API) start(window.SPC_SCAN_API);

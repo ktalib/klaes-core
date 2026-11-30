@@ -128,7 +128,7 @@ class PlotSubdivisionController extends Controller
             // MAX_PLOTS is a deliberate hard ceiling, not a guess at what the form can carry.
             // Raised from 600 to 1000 (2026-09-28) so a large industrial layout can be
             // captured in one application, then to 2000 (2026-10-05).
-            'num_plots' => 'required|integer|min:1|max:' . self::MAX_PLOTS,
+            'num_plots' => 'required|integer|min:2|max:' . self::MAX_PLOTS,
             'plot_no' => 'nullable|string|max:100',
             'house_no' => 'nullable|string|max:100',
             'street_name' => 'nullable|string|max:255',
@@ -155,6 +155,7 @@ class PlotSubdivisionController extends Controller
             'means_of_id'        => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
             'tax_clearance'      => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
         ], [
+            'num_plots.min' => 'A subdivision must have at least 2 plots.',
             'num_plots.max' => 'A subdivision can hold at most ' . self::MAX_PLOTS . ' plots. Split a larger layout across more than one application.',
             'plot_sizes.max' => 'A subdivision can hold at most ' . self::MAX_PLOTS . ' plots.',
         ]);
@@ -399,7 +400,7 @@ class PlotSubdivisionController extends Controller
             'file_no' => 'required|string|max:100',
             'file_title' => 'required|string|max:500',
             'applicant_name' => 'nullable|string|max:255',
-            'num_plots' => 'required|integer|min:1|max:' . self::MAX_PLOTS,
+            'num_plots' => 'required|integer|min:2|max:' . self::MAX_PLOTS,
             'plot_no' => 'nullable|string|max:100',
             'house_no' => 'nullable|string|max:100',
             'street_name' => 'nullable|string|max:255',
@@ -417,6 +418,7 @@ class PlotSubdivisionController extends Controller
             'means_of_id'        => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
             'tax_clearance'      => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
         ], [
+            'num_plots.min' => 'A subdivision must have at least 2 plots.',
             'num_plots.max' => 'A subdivision can hold at most ' . self::MAX_PLOTS . ' plots. Split a larger layout across more than one application.',
             'plot_sizes.max' => 'A subdivision can hold at most ' . self::MAX_PLOTS . ' plots.',
         ]);

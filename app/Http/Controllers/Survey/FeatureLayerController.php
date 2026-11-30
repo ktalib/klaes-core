@@ -29,6 +29,155 @@ class FeatureLayerController extends Controller
 {
     private const MAX_FEATURES = 5000;
 
+    /**
+     * A layer with more shapes than this is read by area (2026-11-29: the general e-Charting layer starts with the 41,180
+     * Kano GIS parcels): the layer list sends it without shapes (by_area, feature_count) and the maps ask for the shapes in
+     * their view (area()). Its responses never carry every shape.
+     */
+    public const AREA_MIN = 3000;
+    public const AREA_MAX = 4000;   // shapes sent for one view at most
+    protected array $countMemo = [];
+
+    protected function featureCount(Layer $l): int
+    {
+        return $this->countMemo[$l->id] ??= Feature::where('survey_feature_layer_id', $l->id)->count();
+    }
+
+    protected function isByArea(Layer $l): bool
+    {
+        return ! $l->isTable() && ! $l->isPlotting() && Feature::bboxInstalled() && $this->featureCount($l) > self::AREA_MIN;
+    }
+
+    /**
+     * OBJECTIDs within the layer (2026-11-30, survey_layer_features.oid): the row id stays the internal key, the maps show
+     * oid. PlotID / FromPointID / ToPointID hold row ids; _ko gives the OBJECTIDs they name, for showing.
+     */
+    protected array $oidMemo = [];
+    protected array $partMemo = [];
+
+    protected function oidsOf(?Layer $l): array
+    {
+        if (! $l) return [];
+
+        return $this->oidMemo[$l->id] ??= Feature::withTrashed()->where('survey_feature_layer_id', $l->id)->whereNotNull('oid')->pluck('oid', 'id')->map(fn ($x) => (int) $x)->all();
+    }
+
+    protected function keyOids(Layer $l, array $vals): array
+    {
+        if (! Feature::oidInstalled() || ! in_array($l->plotting_role, ['points', 'lines'], true)) return [];
+        $out = [];
+        foreach (['PlotID' => 'polygon', 'FromPointID' => 'points', 'ToPointID' => 'points'] as $k => $role) {
+            $v = $vals[$k] ?? null;
+            if (! is_numeric($v) || (int) $v <= 0) continue;
+            $ref = $this->partMemo[$l->parent_id . ':' . $role] ??= Layer::query()->where('parent_id', $l->parent_id)->where('plotting_role', $role)->first();
+            if (($o = $this->oidsOf($ref)[(int) $v] ?? null) !== null) $out[$k] = $o;
+        }
+
+        return $out;
+    }
+
+    /** The layer's shapes for a response: all of them, or none for a layer read by area. */
+    protected function featuresFor(Layer $l)
+    {
+        return $this->isByArea($l) ? collect() : $l->features()->orderBy('id')->get();
+    }
+
+    /**
+     * The shapes of a layer read by area in a box (bbox = west,south,east,north): those whose box meets it, at most
+     * AREA_MAX (truncated says so), plus any shape saved in bulk without a box yet.
+     */
+    public function area(Request $r, Layer $layer)
+    {
+        $this->abortUnlessVisible($layer);
+        abort_unless($this->privilegeAllows($layer, 'select'), 403);
+        $b = array_map('floatval', explode(',', (string) $r->query('bbox', '')));
+        abort_unless(count($b) === 4 && $b[0] <= $b[2] && $b[1] <= $b[3] && abs($b[0]) <= 180 && abs($b[2]) <= 180 && abs($b[1]) <= 90 && abs($b[3]) <= 90, 422, 'bbox is west,south,east,north.');
+        $q = Feature::where('survey_feature_layer_id', $layer->id)
+            ->where(fn ($w) => $w->whereNull('bbox_w')->orWhere(fn ($x) => $x->where('bbox_e', '>=', $b[0])->where('bbox_w', '<=', $b[2])->where('bbox_n', '>=', $b[1])->where('bbox_s', '<=', $b[3])));
+        $rows = $q->orderBy('id')->limit(self::AREA_MAX + 1)->get();
+
+        return response()->json(['features' => ['type' => 'FeatureCollection', 'features' => $rows->take(self::AREA_MAX)->map(fn ($f) => $this->featureJson($f, $layer))->values()],
+            'truncated' => $rows->count() > self::AREA_MAX, 'feature_count' => $this->featureCount($layer)]);
+    }
+
+    /** The plots on one UTM sheet of an e-Charting layer (SheetID, indexed as rel_sheet_id), for Sheet Directory › Select its plots. */
+    public function sheetPlots(Request $r, Layer $layer)
+    {
+        abort_unless($layer->isCharting() && ($poly = $layer->part('polygon')), 404);
+        $this->abortUnlessVisible($poly);
+        abort_unless($this->privilegeAllows($poly, 'select'), 403);
+        $sheet = (int) $r->query('sheet');
+        abort_unless($sheet > 0 && DB::connection('sqlsrv')->table('metric_sheets')->where('id', $sheet)->exists(), 404, 'No such sheet.');
+        $rows = Feature::where('survey_feature_layer_id', $poly->id)->where('rel_sheet_id', $sheet)->orderBy('id')->limit(self::AREA_MAX + 1)->get();
+
+        return response()->json(['layer' => $poly->id, 'features' => ['type' => 'FeatureCollection', 'features' => $rows->take(self::AREA_MAX)->map(fn ($f) => $this->featureJson($f, $poly))->values()],
+            'truncated' => $rows->count() > self::AREA_MAX]);
+    }
+
+    /**
+     * Control beacons with their coordinates (e-Charting plot form, user 2026-11-29: Beacon Control Name from its lookup,
+     * X / Y backfilled): single beacons of the Beacon Register and the Control Point Register with a valid X (six-digit
+     * Easting) and Y (seven-digit Northing). ?q= any part of the name; at most 50.
+     */
+    public function controlBeacons(Request $r)
+    {
+        abort_if($this->portal(), 404);
+        $q = mb_substr(trim(preg_replace('/\s+/u', ' ', (string) $r->query('q', ''))), 0, 40);
+        $like = '%' . str_replace(['[', '%', '_'], ['[[]', '[%]', '[_]'], $q) . '%';
+        $db = DB::connection('sqlsrv');
+        $part = fn (string $table, string $kind) => $db->table($table)->whereNull('deleted_at')
+            ->whereBetween('coord_x', [100000, 999999.9999])->whereBetween('coord_y', [1000000, 1999999.9999])
+            ->where(fn ($w) => $w->whereNull('beacon_to')->orWhereColumn('beacon_to', 'beacon_from'))
+            ->when($q !== '', fn ($w) => $w->where('beacon_from', 'like', $like))
+            ->selectRaw("LTRIM(RTRIM(beacon_from)) AS name, coord_x AS x, coord_y AS y, coord_z AS z, ? AS kind, id", [$kind]);
+        $rows = $db->query()->fromSub($part('survey_control_point_register', 'Control Point Register')->unionAll($part('survey_beacon_register', 'Beacon Register')), 'b')
+            ->orderByRaw('CASE WHEN name = ? THEN 0 WHEN name LIKE ? THEN 1 ELSE 2 END', [$q, str_replace('%', '', $like) . '%'])->orderBy('name')->limit(50)->get();
+        $seen = [];
+
+        return response()->json(['results' => $rows->filter(function ($b) use (&$seen) {
+            $k = mb_strtolower($b->name);
+            if ($b->name === '' || isset($seen[$k])) return false;   // a beacon in both registers: the Control Point Register's
+
+            return $seen[$k] = true;
+        })->map(fn ($b) => ['name' => $b->name, 'x' => round((float) $b->x, 3), 'y' => round((float) $b->y, 3), 'z' => is_numeric($b->z) ? round((float) $b->z, 3) : null, 'kind' => $b->kind])->values()]);
+    }
+
+    /**
+     * e-Charting plot card (user, 2026-11-29): a land (MLS) file chosen fills in its KANGIS and New KANGIS file numbers.
+     * KANGIS: the KANGIS Registry records holding the land file as their Related File No. (KangisBlockIndexing), then the
+     * land file's own index (kangis_file_no, KANGIS numbers in its related_fileno). New KANGIS: the land file's own
+     * new_kangis_file_no or a KN number in its related_fileno, then its KANGIS records'. A block land file can list several.
+     * READ ONLY.
+     */
+    public function fileLinks(Request $r)
+    {
+        abort_if($this->portal(), 404);
+        $mls = mb_substr(trim((string) $r->query('file', '')), 0, 100);
+        $kangis = $new = [];
+        if ($mls === '') return response()->json(['file' => '', 'kangis' => [], 'new_kangis' => []]);
+        $add = function (array &$list, $v) { $v = trim((string) $v); if ($v !== '' && ! in_array(mb_strtoupper($v), array_map('mb_strtoupper', $list), true)) $list[] = $v; };
+        $isK = fn ($v) => (bool) preg_match('/^(KNML|MLKN|KNGP|MNKL)\s*\d/i', trim((string) $v));
+        $isNk = fn ($v) => (bool) preg_match('/^KN\s?\d/i', trim((string) $v));
+        $kb = app(\App\Services\FileIndexing\KangisBlockIndexing::class);
+        $db = DB::connection('sqlsrv');
+
+        foreach ($kb->kangisFilesFor($mls) as $k) if ($isK($k)) $add($kangis, $k);
+        $land = $db->select("SELECT kangis_file_no, new_kangis_file_no, related_fileno FROM file_indexings WITH (NOLOCK)
+            WHERE file_number = ? AND ISNULL(is_deleted, 0) = 0 AND ISNULL(general_registry, '') <> ?", [$mls, $kb::REGISTRY]);
+        foreach ($land as $row) {
+            if ($isK($row->kangis_file_no)) $add($kangis, $row->kangis_file_no);
+            if ($isNk($row->new_kangis_file_no)) $add($new, $row->new_kangis_file_no);
+            foreach ($kb::landFilesFrom($row->related_fileno) as $v) { if ($isK($v)) $add($kangis, $v); elseif ($isNk($v)) $add($new, $v); }
+        }
+        if ($kangis) {
+            $marks = implode(',', array_fill(0, count($kangis), '?'));
+            foreach ($db->select("SELECT new_kangis_file_no FROM file_indexings WITH (NOLOCK) WHERE file_number IN ($marks) AND ISNULL(is_deleted, 0) = 0", $kangis) as $row)
+                if ($isNk($row->new_kangis_file_no)) $add($new, $row->new_kangis_file_no);
+        }
+
+        return response()->json(['file' => $mls, 'kangis' => $kangis, 'new_kangis' => $new]);
+    }
+
     public function __construct(protected PlottingLayers $plotting)
     {
     }
@@ -80,9 +229,12 @@ class FeatureLayerController extends Controller
     }
 
     /** Saves run as they are for staff; the portal saves without the staff created_by / updated_by stamp. */
+    /** Set by abortIfVersioned() when a Super Admin edits a versioned layer on DEFAULT: the note for DEFAULT's history. */
+    protected ?string $onDefault = null;
+
     protected function quietly(callable $fn)
     {
-        return $fn();
+        return $this->onDefault !== null ? app(\App\Services\Survey\Gdb\DefaultEdits::class)->run(Auth::user(), $this->onDefault, $fn) : $fn();
     }
 
     protected function abortUnlessVisible(Layer $l): void
@@ -98,10 +250,193 @@ class FeatureLayerController extends Controller
     public function index()
     {
         $u = Auth::user();
-        $layers = $this->visible(Layer::query())->orderBy('name')->get();
-        $feats = Feature::whereIn('survey_feature_layer_id', $layers->pluck('id'))->orderBy('id')->limit(self::MAX_FEATURES * 4)->get()->groupBy('survey_feature_layer_id');
+        $layers = $this->visible(Layer::query())->orderBy('name')->get()->filter(fn (Layer $l) => $this->privilegeAllows($l, 'select'))->values();
+        // Large layers are read by area (AREA_MIN): counted here, their shapes left out of this list.
+        $this->countMemo = Feature::whereIn('survey_feature_layer_id', $layers->pluck('id'))->groupBy('survey_feature_layer_id')
+            ->selectRaw('survey_feature_layer_id, COUNT(*) AS n')->pluck('n', 'survey_feature_layer_id')->map(fn ($n) => (int) $n)->all()
+            + $layers->pluck('id')->mapWithKeys(fn ($id) => [$id => 0])->all();
+        $whole = $layers->reject(fn (Layer $l) => $this->isByArea($l))->pluck('id');
+        $feats = Feature::whereIn('survey_feature_layer_id', $whole)->orderBy('id')->limit(self::MAX_FEATURES * 4)->get()->groupBy('survey_feature_layer_id');
+        $out = $layers->map(fn (Layer $l) => $this->layerJson($l, $u, $feats->get($l->id, collect())))->values()->all();
 
-        return response()->json(['layers' => $layers->map(fn (Layer $l) => $this->layerJson($l, $u, $feats->get($l->id, collect())))->values()]);
+        // Change Version (2026-11-27): a layer registered as versioned shows as the chosen version sees it.
+        $vs = $this->versions();
+        // Historical versions (2026-11-27): DEFAULT as at a marker or a moment, read only.
+        if ($vs && (ctype_digit((string) request()->query('historical')) || request()->filled('moment'))) {
+            $h = $vs->historical(ctype_digit((string) request()->query('historical')) ? (int) request()->query('historical') : null, request()->query('moment'));
+            $dflt = $vs->find(\App\Services\Survey\Gdb\Versions::DEFAULT_ID);
+            foreach ($out as $i => $lj) {
+                if ($lj['versioned'] && empty($lj['by_area'])) {
+                    $out[$i]['features']['features'] = array_map(fn ($f) => $this->versionFeatureJson($dflt, $layers->firstWhere('id', $lj['id']), $f[0], $f[1], $u, true),
+                        array_map(null, array_keys($r = $vs->readDefault((int) $lj['id'], $h['state'])), array_values($r)));
+                }
+            }
+
+            return response()->json(['layers' => $out, 'historical' => $h, 'plotting_fields' => app(\App\Services\Survey\PlottingFieldDefaults::class)->definitions(), 'charting_fields' => $this->chartingFields(), 'charting_sheets' => $this->chartingSheets(), 'planning_fields' => $this->planningFields(), 'building_fields' => $this->planningFields(Layer::BUILDING)]);
+        }
+        $v = $vs && ctype_digit((string) request()->query('version')) ? $vs->find((int) request()->query('version')) : null;
+        if ($v && $vs->canSee($v, $u) && (int) $v->id !== \App\Services\Survey\Gdb\Versions::DEFAULT_ID) {
+            $byId = $layers->keyBy('id');
+            // A large layer stays read by area (2026-11-29: the 41,264 e-Charting plots in a version made a 39 MB list and
+            // ran the web server out of memory, so no layer loaded at all).
+            foreach ($out as $i => $lj) {
+                if ($lj['versioned'] && empty($lj['by_area'])) {
+                    $out[$i]['features']['features'] = $this->versionFeatures($v, $byId[$lj['id']]);
+                }
+            }
+            $vs->touch($v, $u, request()->is('api/desktop/*') ? 'desktop' : 'web');   // a portal surveyor: sg:<account>
+        }
+
+        return response()->json(['layers' => $out, 'plotting_fields' => app(\App\Services\Survey\PlottingFieldDefaults::class)->definitions(), 'charting_fields' => $this->chartingFields(), 'charting_sheets' => $this->chartingSheets(), 'planning_fields' => $this->planningFields(), 'building_fields' => $this->planningFields(Layer::BUILDING)]);
+    }
+
+    /** The versioning service, or null before KLAES_GDB has its tables. */
+    /** e-Charting layers' default fields (KLAES staff only; none on the portal). */
+    protected function chartingFields(): ?array
+    {
+        return ! $this->portal() && \App\Services\Survey\PlottingFieldDefaults::kindsInstalled()
+            ? app(\App\Services\Survey\PlottingFieldDefaults::class)->definitions(Layer::CHARTING) : null;
+    }
+
+    /**
+     * Charting layer (Physical Planning) / Building layer (KADCA) fields (Configurable Entries, kind planning / building),
+     * KLAES only; null before their migrations.
+     */
+    protected function planningFields(string $kind = Layer::PLANNING): ?array
+    {
+        if ($this->portal() || ! \App\Services\Survey\PlottingFieldDefaults::planningInstalled()) return null;
+        // Not offered until its migration has seeded its rows in Configurable Entries.
+        static $seeded = [];
+        $seeded[$kind] ??= DB::connection('sqlsrv')->table('survey_plotting_fields')->where('kind', $kind)->exists();
+
+        return $seeded[$kind] ? (app(\App\Services\Survey\PlottingFieldDefaults::class)->definitions($kind)['polygon'] ?? []) : null;
+    }
+
+    /**
+     * What KLAES fills from the shape (2026-11-29). A Charting layer (Physical Planning): Area / Perimeter. A Building
+     * layer (KADCA): Footprint Area, the PlotID of the general plotting layer's plot it sits in (refused outside one), and
+     * the corners of the building site plan sent with it (the picture itself is stored as its image field).
+     */
+    protected function measured(Layer $layer, ?array $geometry, array $values, ?Request $r = null): array
+    {
+        $kind = $layer->templateKind();
+        if (! $kind) return $values;
+        $names = array_column((array) ($layer->fields ?: []), 'name');
+        $set = function ($k, $v) use (&$values, $names) { if (in_array($k, $names, true)) $values[$k] = $v; };
+        if ($geometry && ($m = \App\Services\Survey\PolygonMeasures::of($geometry))) {
+            if ($kind === Layer::PLANNING) foreach ($m as $k => $v) $set($k, $v);
+            else $set('footprint_sqm', $m['area_sqm']);
+        }
+        if ($kind !== Layer::BUILDING) return $values;
+        if ($geometry) $set('PlotID', app(\App\Services\Survey\BuildingPlots::class)->plotFor($geometry));
+        if ($r && $r->hasFile('files.site_plan')) {
+            $c = $r->input('site_plan_corners');
+            $c = is_string($c) ? json_decode($c, true) : $c;
+            $ok = is_array($c) && count($c) === 4 && collect($c)->every(fn ($q) => is_array($q) && count($q) === 2 && is_numeric($q[0]) && is_numeric($q[1])
+                && abs((float) $q[0]) <= 180 && abs((float) $q[1]) <= 90);
+            if (! $ok) throw ValidationException::withMessages(['site_plan' => 'The site plan came without its four corners: place it on the map again.']);
+            $set('site_plan_corners', json_encode(array_map(fn ($q) => [round((float) $q[0], 8), round((float) $q[1], 8)], array_values($c))));
+        } elseif (array_key_exists('site_plan', $values) && $values['site_plan'] === null) {
+            $set('site_plan_corners', null);   // the picture removed: its corners go too
+        }
+
+        return $values;
+    }
+
+    /** The UTM / Intelligent Sheets an e-Charting plot is charted on (metric_sheets): [{id, label}]. */
+    protected function chartingSheets(): ?array
+    {
+        if ($this->portal() || ! \App\Services\CadastralDept\MetricSheets::installed()) return null;
+
+        return DB::connection('sqlsrv')->table('metric_sheets')->where('is_active', 1)->orderBy('id')->get(['id', 'label'])
+            ->map(fn ($r) => ['id' => (int) $r->id, 'label' => $r->label])->all();
+    }
+
+    protected function versions(): ?\App\Services\Survey\Gdb\Versions
+    {
+        static $ok = null;
+        try {
+            $ok ??= \Illuminate\Support\Facades\Schema::connection('gdb')->hasTable('gdb_registered');
+        } catch (\Throwable $e) {
+            $ok = false;
+        }
+
+        return $ok ? app(\App\Services\Survey\Gdb\Versions::class) : null;
+    }
+
+    /** A layer's features as a version sees them, as the maps' GeoJSON (a feature made in the version has a negative id). */
+    protected function versionFeatures(object $v, Layer $l): array
+    {
+        $u = Auth::user();
+        $out = [];
+        foreach ($this->versions()->read($v, (int) $l->id) as $key => $f) {
+            $out[] = $this->versionFeatureJson($v, $l, $key, $f, $u);
+        }
+
+        return $out;
+    }
+
+    protected function versionFeatureJson(object $v, Layer $l, string $key, array $f, $u, bool $historical = false): array
+    {
+        $id = \App\Services\Survey\Gdb\Versions::keyToId($key);
+        $vals = (array) ($f['v'] ?? []);
+        // A picture as the version holds it (2026-11-27): one uploaded in the version is served from there.
+        $desktop = request()->is('api/desktop/*');
+        foreach ((array) $l->fields as $fd) {
+            if ($fd['type'] === 'image' && ! empty($vals[$fd['name']]) && is_string($vals[$fd['name']]) && str_starts_with($vals[$fd['name']], 'app/')) {
+                $vals[$fd['name']] = ! $historical && (int) $v->id !== \App\Services\Survey\Gdb\Versions::DEFAULT_ID
+                    ? route($desktop ? 'desktop.gdb.versions.attachment' : 'survey-module.survey-plans.gdb.versions.attachment', [$v->id, $id, $fd['name'], 'layer' => $l->id])
+                    : ($id > 0 ? route($this->attachmentRoute(), [$id, $fd['name']]) : null);
+            }
+        }
+
+        return ['type' => 'Feature', 'id' => $id, 'geometry' => $l->isTable() ? null : $f['g'],
+            'properties' => $vals + ['_fid' => $id, '_oid' => $id > 0 ? ($this->oidsOf($l)[$id] ?? null) : null, '_layer' => $l->id, '_by' => $f['by'] ?? null, '_at' => $f['at'] ?? null, '_version' => (int) $v->id,
+                '_mine' => ! $historical && (((int) ($f['uid'] ?? 0) === (int) optional($u)->id) || $this->canManageLayer($l))]
+                + (($ko = $this->keyOids($l, (array) ($f['v'] ?? []))) ? ['_ko' => $ko] : []) + ($historical ? ['_historical' => true] : [])];
+    }
+
+    /** Manage > Enable Editor Tracking / Privileges (2026-11-27), or null before KLAES_GDB has their tables. */
+    protected function manage(): ?\App\Services\Survey\Gdb\LayerManage
+    {
+        return \App\Services\Survey\Gdb\LayerManage::installed() ? app(\App\Services\Survey\Gdb\LayerManage::class) : null;
+    }
+
+    /** Privileges: a feature class with any granted is open only to those listed (and its maker / a Super Admin). */
+    protected function privilegeAllows(Layer $l, string $op): bool
+    {
+        $m = $this->manage();
+        if (! $m || $this->portal()) return true;
+        $id = \App\Services\Survey\Gdb\LayerManage::ownerId($l);
+        if (! $m->restricted($id)) return true;
+        $owner = $id === (int) $l->id ? $l : (Layer::find($id) ?? $l);
+
+        return $this->canManageLayer($owner) || $m->has($id, Auth::id(), $op);
+    }
+
+    protected function abortUnlessPrivilege(Layer $l, string $op): void
+    {
+        abort_unless($this->privilegeAllows($l, $op), 403, "You have no {$op} privilege on {$l->name}: ask its maker or a Super Admin (Manage > Privileges).");
+    }
+
+    /** Editor tracking: the values with created_* / last_edited_* filled when the layer has it on. */
+    protected function tracked(Layer $l, array $values, ?array $old): array
+    {
+        return $this->manage()?->stamp($l, $values, $old, Auth::user()) ?? $values;
+    }
+
+    /** A layer registered as versioned is edited only in a version (the maps send those edits to the version routes). */
+    protected function abortIfVersioned(Layer $l): void
+    {
+        if ($this->versions()?->isRegistered((int) $l->id)) {
+            // A Super Admin works on DEFAULT itself (user, 2026-11-30): the writes below (quietly) are kept in DEFAULT's history.
+            if (\App\Services\Survey\Gdb\DefaultEdits::allowed(Auth::user(), (bool) $this->portal())) {
+                $this->onDefault = "Super Admin edit on DEFAULT in {$l->name}";
+
+                return;
+            }
+            throw ValidationException::withMessages(['layer' => "{$l->name} is registered as versioned: Change Version to your own version to edit it (a Super Admin posts it to DEFAULT)."]);
+        }
     }
 
     public function store(Request $r)
@@ -109,8 +444,8 @@ class FeatureLayerController extends Controller
         $data = $this->validatedLayer($r);
         $place = $data['place'];
         unset($data['place']);
-        if ($data['geometry_type'] === Layer::PLOTTING) {
-            $p = $this->quietly(fn () => $this->plotting->create($data['name'], $data['alias'], $data['color'], Auth::user(), $data['parts_fields'], $this->ownerStamp(true) + $place, $this->byName()));
+        if (in_array($data['geometry_type'], Layer::KINDS, true)) {
+            $p = $this->quietly(fn () => $this->plotting->create($data['name'], $data['alias'], $data['color'], Auth::user(), $data['parts_fields'], $this->ownerStamp(true) + $place, $this->byName(), $data['geometry_type']));
 
             return response()->json(['layer' => $this->layerJson($p, Auth::user(), collect()),
                 'parts' => $p->parts()->get()->map(fn (Layer $l) => $this->layerJson($l, Auth::user(), collect()))->values()], 201);
@@ -118,8 +453,72 @@ class FeatureLayerController extends Controller
         unset($data['parts_fields']);
         $l = $this->quietly(fn () => Layer::create($data + $this->ownerStamp(true) + $place + ['created_by_name' => $this->byName()]));
         Log::info('Survey feature layer created', ['layer' => $l->id, 'name' => $l->name, 'by' => Auth::id(), 'portal' => $this->portal()?->id] + $place);
+        // Made in a feature dataset registered as versioned: registered with it (Kunle, 2026-11-28).
+        if (! $this->portal()) {
+            $this->versions()?->autoRegister($l, Auth::user());
+        }
 
         return response()->json(['layer' => $this->layerJson($l, Auth::user(), collect())], 201);
+    }
+
+    /**
+     * Data Catalog > KLAES > Import > Feature Class (2026-11-27, ArcCatalog's Import / Export To Geodatabase): a layer
+     * read on the map (a Shapefile, File Geodatabase class, GeoJSON, KML or a Database Connection class) is made into a
+     * new KLAES feature class with its shapes. The layer is made as Create Feature makes it; each shape's values are
+     * checked against the fields (a value that does not fit is left blank and counted). Multi-part shapes are split.
+     */
+    public function import(Request $r)
+    {
+        abort_if($this->portal(), 404);
+        $r->validate(['features' => 'present|array|max:' . self::IMPORT_MAX, 'features.*.geometry' => 'required|array', 'features.*.properties' => 'nullable|array']);
+        abort_if(in_array($r->input('geometry_type'), [Layer::PLOTTING, Layer::TABLE], true), 422, 'Import makes a point, line or polygon feature class.');
+        $made = $this->store($r)->getData(true)['layer'] ?? null;
+        $layer = Layer::findOrFail((int) $made['id']);
+        $fields = collect((array) $layer->fields)->keyBy('name');
+        $blank = 0;
+        $skipped = 0;
+        $rows = [];
+        foreach ((array) $r->input('features', []) as $f) {
+            $parts = $this->singleParts($f['geometry'] ?? null, $layer->geometry_type);
+            if (! $parts) { $skipped++; continue; }
+            $vals = [];
+            foreach ($fields as $name => $fd) {
+                if ($fd['type'] === 'image') continue;
+                [$v, $err] = $this->plotting->value($fd, ($f['properties'] ?? [])[$name] ?? null);
+                if ($err) $blank++;
+                $vals[$name] = $err ? null : $v;
+            }
+            foreach ($parts as $g) $rows[] = [$g, $this->tracked($layer, $vals, null)];
+        }
+        // In chunks (SQL Server takes 2,100 parameters a statement): thousands of shapes in seconds, not minutes.
+        $by = $this->byName();
+        $now = now();
+        DB::connection('sqlsrv')->transaction(function () use ($rows, $layer, $by, $now) {
+            foreach (array_chunk($rows, 200) as $ch) {
+                // Their OBJECTIDs: the layer's next numbers (2026-11-30).
+                $oids = Feature::oidInstalled() ? Feature::nextOids($layer->id, count($ch)) : [];
+                DB::connection('sqlsrv')->table('survey_layer_features')->insert(array_map(fn ($x, $i) => ['survey_feature_layer_id' => $layer->id,
+                    'geometry' => json_encode($x[0]), 'attribute_values' => json_encode($x[1]), 'created_by_name' => $by,
+                    'created_by' => Auth::id(), 'updated_by' => Auth::id(), 'created_at' => $now, 'updated_at' => $now] + ($oids ? ['oid' => $oids[$i]] : []), $ch, array_keys($ch)));
+            }
+        });
+        Log::info('Survey feature class imported', ['layer' => $layer->id, 'name' => $layer->name, 'shapes' => count($rows), 'skipped' => $skipped, 'blank_values' => $blank, 'by' => Auth::id()]);
+
+        return response()->json(['layer' => $this->layerJson($layer->fresh(), Auth::user(), $this->featuresFor($layer)),
+            'imported' => count($rows), 'skipped' => $skipped, 'blank_values' => $blank], 201);
+    }
+
+    public const IMPORT_MAX = 20000;
+
+    /** A shape as single-part geometries of the layer's type (a MultiPolygon's polygons, ...), each checked. */
+    protected function singleParts($g, string $type): array
+    {
+        if (! is_array($g)) return [];
+        $multi = ['point' => 'MultiPoint', 'line' => 'MultiLineString', 'polygon' => 'MultiPolygon'][$type] ?? null;
+        $one = ['point' => 'Point', 'line' => 'LineString', 'polygon' => 'Polygon'][$type] ?? null;
+        $list = ($g['type'] ?? null) === $multi ? array_map(fn ($c) => ['type' => $one, 'coordinates' => $c], (array) ($g['coordinates'] ?? [])) : [$g];
+
+        return array_values(array_filter(array_map(fn ($x) => $this->plotting->geometry($x, $type), $list)));
     }
 
     public function update(Request $r, Layer $layer)
@@ -130,11 +529,14 @@ class FeatureLayerController extends Controller
         unset($data['place']);   // where a layer is kept is set when it is made
         if ($layer->isPlotting()) {
             $this->quietly(fn () => $this->plotting->rename($layer, $data['name'], $data['alias'], $data['color'], $data['parts_fields']));
+            if ($r->has('is_general') && ! $this->portal() && optional(Auth::user())->isSuperAdmin()) {
+                $this->plotting->setGeneral($layer, $r->boolean('is_general'));
+            }
             Log::info('Survey plotting layer changed', ['layer' => $layer->id, 'by' => Auth::id(), 'after' => $data]);
             $layer = $layer->fresh();
 
             return response()->json(['layer' => $this->layerJson($layer, Auth::user(), collect()),
-                'parts' => $layer->parts()->get()->map(fn (Layer $l) => $this->layerJson($l, Auth::user(), $l->features()->orderBy('id')->get()))->values()]);
+                'parts' => $layer->parts()->get()->map(fn (Layer $l) => $this->layerJson($l, Auth::user(), $this->featuresFor($l)))->values()]);
         }
         if ($data['geometry_type'] !== $layer->geometry_type && $layer->features()->exists()) {
             throw ValidationException::withMessages(['geometry_type' => 'The layer already has shapes, so its type cannot change.']);
@@ -144,7 +546,7 @@ class FeatureLayerController extends Controller
         $this->quietly(fn () => $layer->update($data));
         Log::info('Survey feature layer changed', ['layer' => $layer->id, 'by' => Auth::id(), 'portal' => $this->portal()?->id, 'before' => $before, 'after' => $data]);
 
-        return response()->json(['layer' => $this->layerJson($layer->fresh(), Auth::user(), $layer->features()->orderBy('id')->get())]);
+        return response()->json(['layer' => $this->layerJson($layer->fresh(), Auth::user(), $this->featuresFor($layer))]);
     }
 
     /**
@@ -174,7 +576,7 @@ class FeatureLayerController extends Controller
         }
         // A plotting layer kept on this computer (Kunle, 2026-11-23): its Points, Lines and Polygon in one file, as
         // three Shapefiles in the zip or three layers inside one File Geodatabase (the portal too, with its own lists).
-        if ($r->input('geometry_type') === Layer::PLOTTING) {
+        if (in_array($r->input('geometry_type'), Layer::KINDS, true)) {
             return $this->exportPlotting($r, $export, $lists);
         }
         if ($r->input('kind') === 'geodatabase') {
@@ -185,7 +587,7 @@ class FeatureLayerController extends Controller
             'epsg'            => ['required', 'string', 'max:10'],
             'name'            => ['required', 'string', 'max:60', 'regex:/^[A-Za-z][A-Za-z0-9 _-]*$/'],
             'gdb'             => ['nullable', 'string', 'max:60', 'regex:/^[A-Za-z][A-Za-z0-9 _-]*$/'],
-            'geometry_type'   => ['required', Rule::in(array_keys(Layer::GEOMETRY_TYPES))],
+            'geometry_type'   => ['required', Rule::in(array_merge(array_keys(Layer::GEOMETRY_TYPES), [Layer::TABLE]))],
             'fields'          => ['present', 'array', 'max:100'],
             'fields.*.name'   => ['required', 'string', 'max:30', 'regex:/^[A-Za-z][A-Za-z0-9_]*$/'],
             'fields.*.type'   => ['required', Rule::in(array_keys(Layer::FIELD_TYPES))],
@@ -226,15 +628,18 @@ class FeatureLayerController extends Controller
             'epsg'                     => ['required', 'string', 'max:10'],
             'name'                     => ['required', 'string', 'max:52', 'regex:/^[A-Za-z][A-Za-z0-9 _-]*$/'],
             'gdb'                      => ['nullable', 'string', 'max:60', 'regex:/^[A-Za-z][A-Za-z0-9 _-]*$/'],
-            'layers'                   => ['required', 'array', 'size:3'],
+            'layers'                   => ['required', 'array', 'min:3', 'max:4'],   // + an e-Charting layer's Plan table
             'layers.*.name'            => ['required', 'string', 'max:60', 'regex:/^[A-Za-z][A-Za-z0-9 _-]*$/'],
-            'layers.*.geometry_type'   => ['required', Rule::in(array_keys(Layer::GEOMETRY_TYPES))],
+            'layers.*.geometry_type'   => ['required', Rule::in([...array_keys(Layer::GEOMETRY_TYPES), Layer::TABLE])],
             'layers.*.fields'          => ['present', 'array', 'max:100'],
             'layers.*.fields.*.name'   => ['required', 'string', 'max:30', 'regex:/^[A-Za-z][A-Za-z0-9_]*$/'],
             'layers.*.fields.*.type'   => ['required', Rule::in(array_keys(Layer::FIELD_TYPES))],
             'layers.*.fields.*.alias'  => ['nullable', 'string', 'max:60'],
             'layers.*.fields.*.domain' => ['nullable', 'array'],
             'layers.*.features'        => ['nullable', 'array'],
+            // A plotting / e-Charting part (2026-11-29): its role and group give the .gdb its relationship classes.
+            'layers.*.role'            => ['nullable', Rule::in(['points', 'lines', 'polygon', Layer::PLAN_ROLE])],
+            'layers.*.group'           => ['nullable', 'string', 'max:60'],
             'into'                     => ['nullable', 'array', 'max:2000'],
             'feature_dataset'          => ['nullable', 'string', 'max:60', 'regex:/^[A-Za-z][A-Za-z0-9_]*$/'],
             'into.*.path'              => ['required', 'string', 'max:120'],
@@ -245,8 +650,9 @@ class FeatureLayerController extends Controller
             'gdb.regex'                  => 'The Geodatabase name starts with a letter and has letters, numbers, spaces, _ or - only.',
             'layers.*.fields.*.name.regex' => 'A field name starts with a letter and has letters, numbers or _ only (no spaces).',
         ]);
-        if (collect($data['layers'])->pluck('geometry_type')->sort()->values()->all() !== ['line', 'point', 'polygon']) {
-            return response()->json(['message' => 'A plotting layer is one Points, one Lines and one Polygon layer.'], 422);
+        $shapes = collect($data['layers'])->reject(fn ($l) => ($l['role'] ?? null) === Layer::PLAN_ROLE && $l['geometry_type'] === Layer::TABLE);
+        if ($shapes->pluck('geometry_type')->sort()->values()->all() !== ['line', 'point', 'polygon'] || count($data['layers']) - $shapes->count() > 1) {
+            return response()->json(['message' => 'A plotting layer is one Points, one Lines and one Polygon layer (and an e-Charting layer its Plan table).'], 422);
         }
         $layers = array_map(fn ($l) => $l + ['fields' => array_map(fn ($f) => ['name' => $f['name'], 'type' => $f['type'], 'alias' => $f['alias'] ?? null, 'domain' => $f['domain'] ?? null, 'default' => $f['default'] ?? null], $l['fields'])],
             $data['layers']);
@@ -276,7 +682,7 @@ class FeatureLayerController extends Controller
             'gdb'                      => ['required', 'string', 'max:60', 'regex:/^[A-Za-z][A-Za-z0-9 _-]*$/'],
             'layers'                   => ['required', 'array', 'min:1', 'max:200'],
             'layers.*.name'            => ['required', 'string', 'max:60', 'regex:/^[A-Za-z][A-Za-z0-9 _-]*$/'],
-            'layers.*.geometry_type'   => ['required', Rule::in(array_keys(Layer::GEOMETRY_TYPES))],
+            'layers.*.geometry_type'   => ['required', Rule::in(array_merge(array_keys(Layer::GEOMETRY_TYPES), [Layer::TABLE]))],
             'layers.*.feature_dataset' => ['nullable', 'string', 'max:60', 'regex:/^[A-Za-z][A-Za-z0-9_]*$/'],
             'layers.*.fields'          => ['present', 'array', 'max:100'],
             'layers.*.fields.*.name'   => ['required', 'string', 'max:30', 'regex:/^[A-Za-z][A-Za-z0-9_]*$/'],
@@ -285,6 +691,9 @@ class FeatureLayerController extends Controller
             'layers.*.fields.*.domain' => ['nullable', 'array'],
             'layers.*.subtypes'        => ['nullable', 'array'],
             'layers.*.features'        => ['nullable', 'array'],
+            // A plotting / e-Charting part (2026-11-29): its role and group give the .gdb its relationship classes.
+            'layers.*.role'            => ['nullable', Rule::in(['points', 'lines', 'polygon'])],
+            'layers.*.group'           => ['nullable', 'string', 'max:60'],
         ]);
         $names = array_map(fn ($l) => mb_strtolower($l['name']), $data['layers']);
         if (count($names) !== count(array_unique($names))) {
@@ -302,7 +711,8 @@ class FeatureLayerController extends Controller
             return response()->json(['message' => $e->getMessage()], 500);
         }
 
-        return $this->exportResponse($zip, Str::slug($data['gdb'], '_') . '-geodatabase.zip', 'zip');
+        // A replica (2026-11-27) may be written straight into the folder chosen on the computer (as=files).
+        return $this->exportResponse($zip, Str::slug($data['gdb'], '_') . '-geodatabase.zip', $r->input('as') === 'files' ? 'files' : 'zip');
     }
 
     /**
@@ -377,7 +787,7 @@ class FeatureLayerController extends Controller
         Log::info('Survey feature layer representation saved', ['layer' => $layer->id, 'by' => Auth::id(), 'portal' => $this->portal()?->id, 'rules' => $rep ? count($rep['rules']) : 0]);
         $layer = $layer->fresh();
 
-        return response()->json(['layer' => $this->layerJson($layer, Auth::user(), $layer->features()->orderBy('id')->get())]);
+        return response()->json(['layer' => $this->layerJson($layer, Auth::user(), $this->featuresFor($layer))]);
     }
 
     /** Give features a rule (all, a list of ids, or those whose field equals a value). */
@@ -403,7 +813,7 @@ class FeatureLayerController extends Controller
             }
         });
 
-        return response()->json(['changed' => $n, 'layer' => $this->layerJson($layer->fresh(), Auth::user(), $layer->features()->orderBy('id')->get())]);
+        return response()->json(['changed' => $n, 'layer' => $this->layerJson($layer->fresh(), Auth::user(), $this->featuresFor($layer))]);
     }
 
     /** The representation checked: known symbol layer types, numbers in range, colours as #rrggbb. */
@@ -466,8 +876,10 @@ class FeatureLayerController extends Controller
     {
         $this->abortUnlessVisible($layer);
         abort_if($layer->isPlotting(), 422, 'Draw into its Points, Lines or Polygon layer.');
+        $this->abortIfVersioned($layer);
+        $this->abortUnlessPrivilege($layer, 'insert');
         $geometry = $this->validatedGeometry($r, $layer);
-        $values = $this->validatedValues($r, $layer, []);
+        $values = $this->measured($layer, $geometry, $this->tracked($layer, $this->validatedValues($r, $layer, []), null), $r);
         $plan = $r->filled('plan') && ctype_digit((string) $r->input('plan')) && Plan::whereKey((int) $r->input('plan'))->exists() ? (int) $r->input('plan') : null;
         if ($this->portal()) $plan = null;   // a portal shape is not tied to a KLAES plan from here
         $f = $this->quietly(fn () => Feature::create([
@@ -487,12 +899,24 @@ class FeatureLayerController extends Controller
         abort_unless($layer->isPlotting(), 404);
         $this->abortUnlessVisible($layer);
         $v = $this->plotting->validated($layer, $r->input('plotting'));
+        // Editor Tracking on (2026-11-29, e-Charting): each new point, line and plot carries who made it and when.
+        foreach (['points', 'lines'] as $role) foreach ($v[$role] as $i => $row) $v[$role][$i]['values'] = $this->tracked($v['parts'][$role], $row['values'], null);
+        if ($v['polygon']) $v['polygon']['values'] = $this->tracked($v['parts']['polygon'], $v['polygon']['values'], null);
         // On the portal the plotting is linked to a plan when it is submitted, not from here.
         $plan = ! $this->portal() && $r->filled('plan') && ctype_digit((string) $r->input('plan')) && Plan::whereKey((int) $r->input('plan'))->exists() ? (int) $r->input('plan') : null;
-        $res = $this->quietly(fn () => $this->plotting->save($v, $plan, Auth::user(), $this->ownerStamp(false), $this->byName()));
+        $this->abortUnlessPrivilege($layer, 'insert');
+        // A plotting layer registered as versioned (2026-11-27) is plotted into the version chosen on the map.
+        $res = $this->quietly(fn () => $this->plotting->saveAny($v, $plan, Auth::user(), $r->input('version'), $this->ownerStamp(false), $this->byName()));
+        $vs = $this->versions();
+        $ver = $vs && $vs->isRegistered((int) $layer->id) && ctype_digit((string) $r->input('version')) ? $vs->find((int) $r->input('version')) : null;
 
         return response()->json(['result' => $res, 'parts' => $layer->parts()->get()
-            ->map(fn (Layer $l) => $this->layerJson($l, Auth::user(), $l->features()->orderBy('id')->get()))->values()]);
+            ->map(function (Layer $l) use ($ver) {
+                $j = $this->layerJson($l, Auth::user(), $this->featuresFor($l));
+                if ($ver) $j['features']['features'] = $this->versionFeatures($ver, $l);
+
+                return $j;
+            })->values()]);
     }
 
     /** Change a shape's attribute values (and, when sent, its geometry). */
@@ -500,25 +924,136 @@ class FeatureLayerController extends Controller
     {
         $layer = $feature->layer()->firstOrFail();
         $this->abortUnlessVisible($layer);
-        $values = $this->validatedValues($r, $layer, (array) $feature->attribute_values);
+        $this->abortIfVersioned($layer);
+        $this->abortUnlessPrivilege($layer, 'update');
+        $values = $this->tracked($layer, $this->validatedValues($r, $layer, (array) $feature->attribute_values), (array) $feature->attribute_values);
         $before = $feature->attribute_values;
-        $feature->attribute_values = $values;
-        if ($r->has('geometry')) $feature->geometry = $this->validatedGeometry($r, $layer);
-        $this->quietly(fn () => $feature->save());
+        // A point of a plotting / e-Charting layer moved (2026-11-29): its copies, lines and plots follow.
+        $fabric = $r->has('geometry') ? app(\App\Services\Survey\PlotFabricEdits::class)->partsOf($feature) : null;
+        if ($fabric) {
+            $g = $this->validatedGeometry($r, $layer);
+            $this->quietly(fn () => app(\App\Services\Survey\PlotFabricEdits::class)->move($feature, $g, $values));
+        } else {
+            $g = $r->has('geometry') ? $this->validatedGeometry($r, $layer) : null;
+            $values = $this->measured($layer, $g, $values, $r);   // a new shape: worked out again; values only: kept
+            if ($g) $feature->geometry = $g;
+            $feature->attribute_values = $values;
+            $this->quietly(fn () => $feature->save());
+        }
         Log::info('Survey layer feature changed', ['feature' => $feature->id, 'by' => Auth::id(), 'before' => $before, 'after' => $values]);
 
-        return response()->json(['feature' => $this->featureJson($feature, $layer)]);
+        return response()->json(['feature' => $this->featureJson($feature->fresh(), $layer)] + ($fabric ? ['parts' => $this->fabricPartsJson($fabric)] : []));
+    }
+
+    /**
+     * Field Calculator / Calculate Geometry (attribute table, phase 3, 2026-11-27): several features' values at once.
+     * Only the fields sent change; each is checked against its type, length and domain as a single edit is.
+     */
+    public function bulkFeatures(Request $r, Layer $layer)
+    {
+        $this->abortUnlessVisible($layer);
+        abort_if($layer->isPlotting(), 422, 'Calculate in its Points, Lines or Polygon layer.');
+        $this->abortIfVersioned($layer);
+        $this->abortUnlessPrivilege($layer, 'update');
+        $updates = $this->bulkInput($r);
+        $rows = Feature::where('survey_feature_layer_id', $layer->id)->whereIn('id', array_map(fn ($u) => (int) $u['fid'], $updates))->get()->keyBy('id');
+        $out = [];
+        DB::connection('sqlsrv')->transaction(function () use ($updates, $rows, $layer, &$out) {
+            foreach ($updates as $u) {
+                $f = $rows[(int) $u['fid']] ?? null;
+                if (! $f) throw ValidationException::withMessages(['feature' => "Feature {$u['fid']} is not in {$layer->name}."]);
+                $old = (array) ($f->attribute_values ?: []);
+                $f->attribute_values = $this->tracked($layer, $this->checkedValues($layer, (array) $u['values'], $old), $old);
+                $this->quietly(fn () => $f->save());
+                $out[] = $this->featureJson($f, $layer);
+            }
+        });
+        Log::info('Survey layer features calculated', ['layer' => $layer->id, 'count' => count($out), 'fields' => array_keys((array) ($updates[0]['values'] ?? [])), 'by' => Auth::id()]);
+
+        return response()->json(['features' => $out]);
+    }
+
+    /**
+     * Attribute table > column > Delete Field (phase 3): the field leaves the layer; its values stay in the records, as
+     * when a field is removed in Properties > Fields. The plotting layers' own fields, the subtype field and the editor
+     * tracking fields (while tracking is on) cannot go.
+     */
+    public function deleteField(Layer $layer, string $field)
+    {
+        $this->abortUnlessVisible($layer);
+        abort_unless($this->canManageLayer($layer), 403, 'Only the person who made this layer (or a Super Admin) can delete its fields.');
+        abort_if($layer->isPlotting(), 422, 'Delete the field in its Points, Lines or Polygon layer.');
+        $fields = (array) ($layer->fields ?: []);
+        $i = collect($fields)->search(fn ($f) => strcasecmp($f['name'], $field) === 0);
+        if ($i === false) throw ValidationException::withMessages(['field' => "{$layer->name} has no field {$field}."]);
+        $name = $fields[$i]['name'];
+        // The plotting layer's own fields and the default fields set in Configurable Entries are locked (2026-11-27).
+        $locked = $layer->plotting_role ? app(\App\Services\Survey\PlottingFieldDefaults::class)->lockedNames($layer->plotting_role) : [];
+        if (in_array($name, $locked, true)) throw ValidationException::withMessages(['field' => "{$name} is one of the plotting layer's default fields (set in Configurable Entries): it cannot be deleted here."]);
+        if ((((array) ($layer->subtypes ?: []))['field'] ?? null) === $name) throw ValidationException::withMessages(['field' => "{$name} holds the subtypes: remove the subtypes first."]);
+        if ($this->manage()?->tracking((int) $layer->id) && in_array($name, array_column(\App\Services\Survey\Gdb\LayerManage::TRACKING_FIELDS, 'name'), true)) {
+            throw ValidationException::withMessages(['field' => "{$name} is an editor tracking field: disable editor tracking first."]);
+        }
+        array_splice($fields, $i, 1);
+        $layer->fields = array_values($fields);
+        $this->quietly(fn () => $layer->save());
+        Log::info('Survey feature layer field deleted', ['layer' => $layer->id, 'field' => $name, 'by' => Auth::id()]);
+
+        return response()->json(['layer' => $this->layerJson($layer->fresh(), Auth::user(), $this->featuresFor($layer))]);
+    }
+
+    protected function bulkInput(Request $r): array
+    {
+        $r->validate(['updates' => 'required|array|min:1|max:2000', 'updates.*.fid' => 'required|integer', 'updates.*.values' => 'present|array']);
+
+        return array_values((array) $r->input('updates'));
+    }
+
+    /** The old values with only the fields sent changed, each checked (pictures cannot be calculated). */
+    protected function checkedValues(Layer $layer, array $in, array $old): array
+    {
+        $out = $old;
+        $errors = [];
+        $fields = collect($this->effectiveFields($layer, $in + $old, false))->keyBy('name');
+        foreach ($in as $name => $raw) {
+            $f = $fields[$name] ?? null;
+            if (! $f) { $errors["values.$name"] = "$name is not a field of {$layer->name}."; continue; }
+            if ($f['type'] === 'image') { $errors["values.$name"] = "$name is a picture field: it cannot be calculated."; continue; }
+            [$val, $err] = $this->plotting->value($f, $raw);
+            if ($err) $errors["values.$name"] = $err;
+            else $out[$name] = $val;
+        }
+        if ($errors) throw ValidationException::withMessages($errors);
+
+        return $out;
     }
 
     public function destroyFeature(Feature $feature)
     {
         $layer = $feature->layer()->firstOrFail();
         $this->abortUnlessVisible($layer);
+        $this->abortIfVersioned($layer);
+        $this->abortUnlessPrivilege($layer, 'delete');
         abort_unless($this->isMine($feature, $layer), 403, 'Only the person who drew this shape, the layer\'s owner or a Super Admin can delete it.');
-        $this->quietly(fn () => $feature->delete());
+        // A corner of a plotting / e-Charting layer (2026-11-29): it leaves every plot that has it; the two lines there
+        // become one; refused below three corners.
+        $edits = app(\App\Services\Survey\PlotFabricEdits::class);
+        $fabric = $edits->partsOf($feature);
+        // A plot (2026-11-29): its own corner points and lines go with it.
+        $plotParts = $fabric ? null : $edits->plotPartsOf($feature);
+        $gone = null;
+        if ($fabric) $this->quietly(fn () => $edits->delete($feature));
+        elseif ($plotParts) { $gone = $this->quietly(fn () => $edits->deletePlot($feature)); $fabric = $plotParts; }
+        else $this->quietly(fn () => $feature->delete());
         Log::info('Survey layer feature deleted (soft)', ['feature' => $feature->id, 'layer' => $layer->id, 'by' => Auth::id()]);
 
-        return response()->json(['ok' => true]);
+        return response()->json(['ok' => true] + ($fabric ? ['parts' => $this->fabricPartsJson($fabric)] : []) + ($gone ? ['with' => $gone] : []));
+    }
+
+    /** A plotting layer's Points, Lines and Polygon with their shapes, for the map to redraw after a point changed. */
+    protected function fabricPartsJson(array $parts): array
+    {
+        return array_values(array_map(fn (Layer $l) => $this->layerJson($l, Auth::user(), $this->featuresFor($l)), $parts));
     }
 
     /** An image attribute's file. */
@@ -539,8 +1074,9 @@ class FeatureLayerController extends Controller
         $data = $r->validate([
             'name'            => ['required', 'string', 'max:60', 'regex:/^[A-Za-z][A-Za-z0-9 _-]*$/'],
             'alias'           => 'nullable|string|max:120',
-            'geometry_type'   => ['required', Rule::in(array_merge(array_keys(Layer::GEOMETRY_TYPES), [Layer::PLOTTING]))],
+            'geometry_type'   => ['required', Rule::in(array_merge(array_keys(Layer::GEOMETRY_TYPES), [Layer::PLOTTING, Layer::CHARTING, Layer::TABLE], Layer::TEMPLATE_KINDS))],
             'color'           => ['nullable', 'regex:/^#[0-9a-fA-F]{6}$/'],
+            'made_by'         => ['nullable', Rule::in([Layer::BUFFER])],   // a polygon layer made by the Buffer tool (2026-11-30)
             'fields'          => 'present|array|max:60',
             'fields.*.name'   => ['required', 'string', 'max:30', 'regex:/^[A-Za-z][A-Za-z0-9_]*$/'],
             'fields.*.alias'  => 'nullable|string|max:60',
@@ -580,7 +1116,7 @@ class FeatureLayerController extends Controller
             'name.regex'          => 'The layer name starts with a letter and has letters, numbers, spaces, _ or - only.',
             'fields.*.name.regex' => 'A field name starts with a letter and has letters, numbers or _ only (no spaces).',
             'fields.*.name.required' => 'Every field needs a name.',
-            'geometry_type.in'    => 'Choose Point, Line, Polygon or Plotting layer.',
+            'geometry_type.in'    => 'Choose Point, Line, Polygon, Plotting layer, e-Charting layer, Charting layer (Physical Planning), Building layer (KADCA) or Table.',
             'geodatabase.regex'   => 'The Geodatabase name starts with a letter and has letters, numbers, spaces, _ or - only.',
             'feature_dataset.regex' => 'A feature dataset name starts with a letter and has letters, numbers or _ only (no spaces).',
         ]);
@@ -601,19 +1137,41 @@ class FeatureLayerController extends Controller
             $data['name'] = $layer->name;
             $data['geometry_type'] = $layer->geometry_type;
         }
-        if ($layer && ! $layer->isPlotting() && $data['geometry_type'] === Layer::PLOTTING) {
+        $kinds = Layer::KINDS;
+        if ($layer && ! $layer->isPlotting() && in_array($data['geometry_type'], $kinds, true)) {
             throw ValidationException::withMessages(['geometry_type' => 'A layer cannot become a plotting layer.']);
         }
-        if ($layer ? $layer->isPlotting() : $data['geometry_type'] === Layer::PLOTTING) {
-            // A plotting layer has no fields of its own: its Points, Lines and Polygon layers do.
-            $data['geometry_type'] = Layer::PLOTTING;
+        // e-Charting (Kunle, 2026-11-28): one general layer for the departments, KLAES staff only; greyed out on the portal.
+        if (! $layer && $data['geometry_type'] === Layer::CHARTING) {
+            if ($this->portal()) throw ValidationException::withMessages(['geometry_type' => 'e-Charting is done in KLAES only.']);
+            if (! \App\Services\Survey\PlottingFieldDefaults::kindsInstalled()) throw ValidationException::withMessages(['geometry_type' => 'e-Charting layers are not installed yet.']);
+        }
+        // Charting layer (Physical Planning) (2026-11-29): a polygon layer with its own field template, KLAES only.
+        // Building layer (KADCA) (2026-11-29): the same, with the PlotID of the plot each outline sits in.
+        $tkName = fn ($k) => $k === Layer::BUILDING ? 'Building layer (KADCA)' : 'Charting layer (Physical Planning)';
+        $tk = $layer ? $layer->templateKind() : (in_array($data['geometry_type'], Layer::TEMPLATE_KINDS, true) ? $data['geometry_type'] : null);
+        if (! $layer && $tk) {
+            if ($this->portal()) throw ValidationException::withMessages(['geometry_type' => 'A ' . $tkName($tk) . ' is made in KLAES only.']);
+            if (! $this->planningFields($tk)) throw ValidationException::withMessages(['geometry_type' => $tkName($tk) . 's are not installed yet.']);
+        }
+        if ($layer && in_array($data['geometry_type'], Layer::TEMPLATE_KINDS, true) && $data['geometry_type'] !== $tk) {
+            throw ValidationException::withMessages(['geometry_type' => 'A layer cannot become a ' . $tkName($data['geometry_type']) . '.']);
+        }
+        if ($tk) $data['geometry_type'] = 'polygon';
+        // A table stays a table, and a feature class never becomes one (New > Table makes them).
+        if ($layer && ($layer->isTable() !== ($data['geometry_type'] === Layer::TABLE))) {
+            throw ValidationException::withMessages(['geometry_type' => $layer->isTable() ? 'A table stays a table.' : 'A feature class cannot become a table.']);
+        }
+        if ($layer ? $layer->isPlotting() : in_array($data['geometry_type'], $kinds, true)) {
+            // A plotting (or e-Charting) layer has no fields of its own: its Points, Lines and Polygon layers do.
+            $data['geometry_type'] = $layer ? $layer->geometry_type : $data['geometry_type'];
             $data['fields'] = [];
             if (mb_strlen(trim($data['name'])) > 52) throw ValidationException::withMessages(['name' => 'A plotting layer name has at most 52 characters.']);
         }
         $name = trim(preg_replace('/\s+/', ' ', $data['name']));
         $taken = $this->sameOwner(Layer::query())->whereRaw('LOWER(name) = ?', [mb_strtolower($name)])->when($layer, fn ($q) => $q->whereKeyNot($layer->id))->exists();
         if ($taken) throw ValidationException::withMessages(['name' => "There is already a layer called {$name}."]);
-        if ($data['geometry_type'] === Layer::PLOTTING) {
+        if (in_array($data['geometry_type'], $kinds, true)) {
             // Its three layers are called "<name> Points", "<name> Lines" and "<name> Polygon".
             $own = $layer ? $layer->parts()->pluck('id')->all() : [];
             foreach (Layer::PLOTTING_ROLES as $def) {
@@ -637,22 +1195,27 @@ class FeatureLayerController extends Controller
                 }
             }
         }
-        $fields = $this->cleanFields($data['fields'], 'fields', $layer?->plotting_role);
+        $fields = $this->cleanFields($data['fields'], 'fields', $tk ? 'polygon' : $layer?->plotting_role, (array) ($layer?->fields ?: []), $tk ?: ($layer?->plotting_role ? $layer->kind() : null));
         // A plotting layer: each of its three attribute tables (on create, a table not sent is its defaults; on change,
         // a table not sent stays as it is).
         $parts = null;
-        if ($data['geometry_type'] === Layer::PLOTTING) {
+        if (in_array($data['geometry_type'], $kinds, true)) {
             $parts = [];
-            foreach (array_keys(Layer::PLOTTING_ROLES) as $role) {
+            // An e-Charting layer's Plan table too (Kunle: "if they want to add an attribute to that plan table, where will they see it?").
+            $roles = array_keys(Layer::PLOTTING_ROLES);
+            if ($data['geometry_type'] === Layer::CHARTING) array_unshift($roles, Layer::PLAN_ROLE);
+            foreach ($roles as $role) {
                 $given = $data['parts_fields'][$role] ?? null;
-                if ($given !== null) $parts[$role] = $this->cleanFields($given, "parts_fields.$role", $role);
-                elseif (! $layer) $parts[$role] = array_merge(Layer::PLOTTING_ROLES[$role]['fields'], Layer::PLOTTING_EXTRA[$role] ?? []);
+                if ($given !== null) $parts[$role] = $this->cleanFields($given, "parts_fields.$role", $role, (array) ($layer?->part($role)?->fields ?: []), $data['geometry_type']);
+                elseif (! $layer) $parts[$role] = app(\App\Services\Survey\PlottingFieldDefaults::class)->forNewLayer($role, $data['geometry_type']);   // Configurable Entries (2026-11-27)
             }
         }
 
         $out = ['name' => $name, 'alias' => trim((string) ($data['alias'] ?? '')) ?: null, 'geometry_type' => $data['geometry_type'],
-            'fields' => $fields, 'color' => $data['color'] ?? ($layer->color ?? '#7c3aed'), 'parts_fields' => $parts, 'place' => $place];
-        if (Layer::subtypesInstalled() && $data['geometry_type'] !== Layer::PLOTTING && ! $layer?->plotting_role) {
+            'fields' => $fields, 'color' => $data['color'] ?? ($layer->color ?? '#7c3aed'), 'parts_fields' => $parts, 'place' => $place]
+            + (! $layer && $tk ? ['layer_kind' => $tk] : [])
+            + (! $layer && ! $tk && ($data['made_by'] ?? null) === Layer::BUFFER && $data['geometry_type'] === 'polygon' && Layer::layerKindInstalled() ? ['layer_kind' => Layer::BUFFER] : []);
+        if (Layer::subtypesInstalled() && ! in_array($data['geometry_type'], $kinds, true) && ! $layer?->plotting_role) {
             $out['subtypes'] = $this->cleanSubtypes($r->input('subtypes'), $fields);
         }
 
@@ -723,7 +1286,7 @@ class FeatureLayerController extends Controller
      * An attribute table definition, tidied: each name once, alias defaulting to the name, length within the type's
      * limit. For a plotting layer's Points / Lines / Polygon, the fields the plotting fills in must stay, with their type.
      */
-    private function cleanFields(array $list, string $key, ?string $role): array
+    private function cleanFields(array $list, string $key, ?string $role, array $current = [], ?string $kind = null): array
     {
         $fields = [];
         $seen = [];
@@ -751,13 +1314,10 @@ class FeatureLayerController extends Controller
             }
             $fields[] = $field;
         }
+        // A plotting layer's part (2026-11-27): the fields the plotting fills in and the default fields set in Configurable
+        // Entries are locked: they are put back as configured whatever was sent; the person's own fields follow.
         if ($role) {
-            foreach (Layer::PLOTTING_ROLES[$role]['fields'] as $def) {
-                $f = $seen[$def['name']] ?? null;
-                if (! $f || $f['type'] !== $def['type']) {
-                    throw ValidationException::withMessages([$key => Layer::PLOTTING_ROLES[$role]['suffix'] . ": {$def['alias']} ({$def['name']}) is filled in from the plotting, so it stays, as " . Layer::FIELD_TYPES[$def['type']]['label'] . '.']);
-                }
-            }
+            return app(\App\Services\Survey\PlottingFieldDefaults::class)->enforce($role, $fields, $current, $kind);
         }
 
         return $fields;
@@ -822,8 +1382,9 @@ class FeatureLayerController extends Controller
         return ['name' => $name ?: 'Drop-down values', 'kind' => 'coded', 'values' => $clean];
     }
 
-    private function validatedGeometry(Request $r, Layer $layer): array
+    protected function validatedGeometry(Request $r, Layer $layer): array
     {
+        if ($layer->isTable()) return Layer::EMPTY_GEOMETRY;   // a table's row has no shape
         $g = $this->plotting->geometry($r->input('geometry'), $layer->geometry_type);
         if (! $g) throw ValidationException::withMessages(['geometry' => 'The shape is not a ' . strtolower(Layer::GEOMETRY_TYPES[$layer->geometry_type] ?? 'shape') . '.']);
 
@@ -856,6 +1417,8 @@ class FeatureLayerController extends Controller
                 }
                 continue;
             }
+            // A Plot Fabric key (2026-11-28) is filled by KLAES: whatever is sent, it keeps what it had.
+            if (! empty($f['key'])) { $out[$name] = $old[$name] ?? null; continue; }
             [$val, $err] = $this->plotting->value($f, $in[$name] ?? null);
             if ($err) $errors["values.$name"] = $err;
             else $out[$name] = $val;
@@ -922,11 +1485,26 @@ class FeatureLayerController extends Controller
             'portal' => ($l->portal_account_id ?? null) ? true : false,
             'id' => $l->id, 'name' => $l->name, 'alias' => $l->alias, 'geometry_type' => $l->geometry_type, 'color' => $l->color,
             'parent_id' => $l->parent_id, 'plotting_role' => $l->plotting_role,
+            'layer_kind' => $l->templateKind(),   // 'planning': Charting layer (Physical Planning)
+            'is_buffer' => $l->isBuffer(),   // made by the Buffer tool: listed under My saved buffers (2026-11-30)
+            'gis_plots' => Layer::layerKindInstalled() && ($l->layer_kind ?? null) === Layer::GIS_PLOTS,   // the Kano GIS plots' own layer (2026-11-30)
+            // Read by area (2026-11-29): no shapes here; the map asks area() for those in its view.
+            'by_area' => $this->isByArea($l), 'feature_count' => $this->featureCount($l),
+            // The general plotting / e-Charting layer (Kunle, 2026-11-29); a Super Admin on KLAES sets it.
+            'is_general' => (bool) ($l->is_general ?? false),
+            // Made by the signed-in user: the web map shows only these and the general layers (Kunle, 2026-11-29).
+            'mine' => ! ($l->portal_account_id ?? null) && (int) $l->created_by === (int) Auth::id(),
+            'can_set_general' => ! $this->portal() && $l->isPlotting() && Layer::generalInstalled() && (bool) optional(Auth::user())->isSuperAdmin(),
             'geodatabase' => $l->geodatabase ?? null, 'feature_dataset' => $l->feature_dataset ?? null,
             'fields' => $this->fieldsJson((array) ($l->fields ?: [])), 'created_by_name' => $l->created_by_name, 'can_manage' => $this->canManageLayer($l),
             'subtypes' => $this->subtypesJson($l),
             'representation' => Layer::representationInstalled() ? ($l->representation ?: null) : null,
             'display' => Layer::displayInstalled() ? ($l->display ?: null) : null,
+            'versioned' => $this->versions()?->isRegistered((int) $l->id) ?? false,   // Register As Versioned (2026-11-27)
+            // Manage (2026-11-27): editor tracking fields are filled by KLAES; privileges restrict the class.
+            'editor_tracking' => $this->manage()?->tracking((int) $l->id) ?? false,
+            'restricted' => $this->manage()?->restricted(\App\Services\Survey\Gdb\LayerManage::ownerId($l)) ?? false,
+            'can_insert' => $this->privilegeAllows($l, 'insert'), 'can_update' => $this->privilegeAllows($l, 'update'), 'can_delete' => $this->privilegeAllows($l, 'delete'),
             'features' => ['type' => 'FeatureCollection', 'features' => $features->take(self::MAX_FEATURES)->map(fn ($f) => $this->featureJson($f, $l))->values()],
         ];
     }
@@ -977,8 +1555,8 @@ class FeatureLayerController extends Controller
             }
         }
 
-        return ['type' => 'Feature', 'id' => $f->id, 'geometry' => $f->geometry,
-            'properties' => $vals + ['_fid' => $f->id, '_layer' => $l->id, '_by' => $f->created_by_name, '_at' => $f->created_at?->format('d M Y H:i'),
-                '_mine' => $this->isMine($f, $l)]];
+        return ['type' => 'Feature', 'id' => $f->id, 'geometry' => $l->isTable() ? null : $f->geometry,
+            'properties' => $vals + ['_fid' => $f->id, '_oid' => $f->oid ?? null, '_layer' => $l->id, '_by' => $f->created_by_name, '_at' => $f->created_at?->format('d M Y H:i'),
+                '_mine' => $this->isMine($f, $l)] + (($ko = $this->keyOids($l, (array) ($f->attribute_values ?: []))) ? ['_ko' => $ko] : [])];
     }
 }

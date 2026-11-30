@@ -9,6 +9,9 @@
      $spcSearchUrl: the beacon search route. $spcPrefill: ['sys' => '26392', 'ref' => [...], 'others' => [[...]], 'note' => html] or null. --}}
 @php
   $spcMode = $spcMode ?? 'upload';
+  // Which department's map (?url): cadastral and cadastral-charting (1st Charting's map tab) are both Cadastral e-Charting.
+  $spcUrl = (string) request('url');
+  $spcArea = str_starts_with($spcUrl, 'cadastral') ? 'cadastral' : (in_array($spcUrl, ['pp', 'kamma', 'kadca'], true) ? $spcUrl : null);
   $spcPrefill = $spcPrefill ?? null;
   // After a failed upload, the entered system and reference come back.
   if ($spcMode === 'upload' && ! $spcPrefill && (old('coord_system') || old('beacons'))) {
@@ -48,12 +51,22 @@
         ? route('surveyor-portal.survey-plans.gis-tables', ['layer' => '__LAYER__'])
         : route('survey-module.survey-plans.gis-tables', ['layer' => '__LAYER__']);
 @endphp
-<div class="spc @if ($spcReview) spc-review @endif" id="spc" @if ($spcFlUrl) data-fl="{{ $spcFlUrl }}" data-fl-plan="{{ $spcFlPortal ? '' : $spcFlPlan }}" @if ($spcFlPortal) data-fl-portal="1" @endif @endif data-review="{{ $spcReview ? '1' : '0' }}" @if ($spcFlPlan !== '' && ! $spcFlPortal && \App\Models\Survey\SurveyPlanLayout::installed()) data-layout="{{ route('survey-module.survey-plans.layout', $spcFlPlan) }}" @endif data-gdb-catalog="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog') : route('survey-module.survey-plans.gdb-catalog') }}" data-gdb-read="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog.read') : route('survey-module.survey-plans.gdb-catalog.read') }}" data-csrf="{{ csrf_token() }}" data-column-picker="off" data-mode="{{ $spcMode }}" data-search="{{ $spcSearchUrl }}" data-gis="{{ $spcGisUrl }}" data-gis-table="{{ $spcGisTableUrl }}"data-gis-full="{{ request()->routeIs('surveyor-portal.*') ? '0' : '1' }}" data-prefill='@json($spcPrefill)'>
+<div class="spc @if ($spcReview) spc-review @endif" id="spc" @if ($spcFlUrl) data-fl="{{ $spcFlUrl }}" data-fl-plan="{{ $spcFlPortal ? '' : $spcFlPlan }}" @if ($spcFlPortal) data-fl-portal="1" @endif @endif data-review="{{ $spcReview ? '1' : '0' }}" @if ($spcFlPlan !== '' && ! $spcFlPortal && \App\Models\Survey\SurveyPlanLayout::installed()) data-layout="{{ route('survey-module.survey-plans.layout', $spcFlPlan) }}" @endif data-gdb-catalog="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog') : route('survey-module.survey-plans.gdb-catalog') }}" data-gdb-read="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog.read') : route('survey-module.survey-plans.gdb-catalog.read') }}" @if (! request()->routeIs('surveyor-portal.*') && \Illuminate\Support\Facades\Route::has('survey-module.survey-plans.gdb.connections.index')) data-gdb-conn="{{ route('survey-module.survey-plans.gdb.connections.index') }}" @endif @if (request()->routeIs('surveyor-portal.*') && \Illuminate\Support\Facades\Route::has('surveyor-portal.survey-plans.gdb.versions.index')) data-gdb-ver="{{ preg_replace('#/versions$#', '', route('surveyor-portal.survey-plans.gdb.versions.index')) }}" @endif @if (! request()->routeIs('surveyor-portal.*') && auth()->user() && method_exists(auth()->user(), 'isSuperAdmin') && auth()->user()->isSuperAdmin()) data-gis-admin="1" @endif @if (! empty($spcPp) || request('url') === 'pp') data-pp="1" @endif @if ($spcArea) data-fl-area="{{ $spcArea }}" @endif data-csrf="{{ csrf_token() }}" @if (! request()->routeIs('surveyor-portal.*') && auth()->user()) data-me="{{ auth()->user()->username ?? auth()->user()->name }}" @endif data-column-picker="off" data-mode="{{ $spcMode }}" data-search="{{ $spcSearchUrl }}" data-gis="{{ $spcGisUrl }}" data-gis-table="{{ $spcGisTableUrl }}"data-gis-full="{{ request()->routeIs('surveyor-portal.*') ? '0' : '1' }}" data-prefill='@json($spcPrefill)'>
   {{-- Coloured top bar with Refresh and Reset, as on the FC commissioning card (user, 2026-11-15).
        Refresh reloads the Beacon Register and redraws, keeping what is typed; Reset clears what was entered. --}}
   <div class="spc-topbar">
     <div class="spc-topbar-t"><span class="spc-topbar-ic"><i class="fas fa-map-location-dot"></i></span>
-      <div><b>{{ $spcDigital ? 'Digital Plotting' : 'Survey Plan Check' }}</b><small>{{ $spcDigital ? 'Plot the plan: beacons by X / Y or by bearing and distance' : ($spcReview ? 'The plan on the map, as the surveyor sent it' : 'Coordinates, beacons and the plan on the map') }}</small></div></div>
+      @php
+        // The banner follows the sidebar entry that opened the map (2026-11-29).
+        $spcBanner = match (request('url')) {
+            'cadastral', 'cadastral-charting' => ['e-Charting', 'Choose the plan, then draw the plot (or its sides) on the map'],
+            'pp' => ['Digital Map · Physical Planning', 'Draw the plot: its sides and area show, then its details'],
+            'kamma' => ['Digital Map · KAMMA', 'Draw the plot: its sides and area show, then its details'],
+            'kadca' => ['Digital Map · KADCA', 'Place the building site plan, then draw the buildings inside their plots'],
+            default => null,
+        };
+      @endphp
+      <div><b>{{ $spcDigital ? ($spcBanner[0] ?? 'Digital Plotting') : 'Survey Plan Check' }}</b><small>{{ $spcDigital ? ($spcBanner[1] ?? 'Plot the plan: beacons by X / Y or by bearing and distance') : ($spcReview ? 'The plan on the map, as the surveyor sent it' : 'Coordinates, beacons and the plan on the map') }}</small></div></div>
     <span class="spc-topbar-msg" id="spc-topMsg" hidden></span>
     <div class="spc-topbar-btns">
       <button type="button" class="spc-top-btn reset" id="spc-resetBtn" title="Clear everything entered on this card and start again"><i class="fas fa-eraser"></i> Reset</button>
@@ -164,7 +177,14 @@
 
   {{-- Other Beacons (3) before the Map (4) (user, 2026-11-13): the plot shows right under the lines being typed. --}}
   <div class="spc-sv-sec">
-  @if ($spcDigital)
+  @if ($spcArea === 'cadastral')
+    {{-- Cadastral charts on the map (user, 2026-11-29): "e-CHARTING", no X / Y or bearing and distance entry. The
+         entry stays in the page, hidden, because the card's script reads it. --}}
+    <div class="spc-group"><span class="n">{{ $spcN['beacons'] }}</span><span>e-Charting</span><span class="aside" id="spc-data-note">Loading the Beacon Register…</span></div>
+    <p class="spc-note">Choose the plan, then draw the plot on the map (Polygon, or its sides with Line, on the Features toolbar): its corner points, lines and keys are made for you.</p>
+    <div id="spc-chartAnchor"></div>
+    <div hidden style="display:none">
+  @elseif ($spcDigital)
     <div class="spc-group"><span class="n">{{ $spcN['beacons'] }}</span><span>Beacons (in order of the traverse) <span class="spc-req">*</span></span><span class="aside" id="spc-data-note">Loading the Beacon Register…</span></div>
     <p class="spc-note">Point 1 (X1) is the reference: pick it from the Beacon Register or type its X / Y. Then the next beacons in order, by X / Y or by bearing and distance. At least three.</p>
   @else
@@ -231,6 +251,9 @@
     </details>
   </div>
   <div class="spc-stats" id="spc-svStats" hidden></div>
+  @if ($spcArea === 'cadastral')
+    </div>
+  @endif
   </div>
   </div></div>
 
@@ -250,7 +273,7 @@
         <button type="button" class="mb" id="spc-btn-street" title="Street map" aria-label="Street map"><i class="fas fa-road"></i></button>
         <button type="button" class="mb active" id="spc-btn-satellite" title="Satellite imagery" aria-label="Satellite imagery"><i class="fas fa-satellite"></i></button>
         <span class="sep" aria-hidden="true"></span>
-        <label class="mb tg" title="Basemap on/off (off = plain georeferenced backdrop)"><input type="checkbox" id="spc-baseOn" checked><i class="fas fa-earth-africa"></i><span class="sr">Basemap</span></label>
+        <label class="mb tg" title="Basemap on/off (off = plain georeferenced backdrop)"><input type="checkbox" id="spc-baseOn" @checked($spcArea !== 'cadastral')><i class="fas fa-earth-africa"></i><span class="sr">Basemap</span></label>
         <label class="mb tg" title="Coordinate grid in the chosen system"><input type="checkbox" id="spc-gridOn"><i class="fas fa-border-all"></i><span class="sr">Grid</span></label>
         <span class="sep" aria-hidden="true"></span>
         <button type="button" class="mb" id="spc-mapFit" title="Full extent: zoom to the beacons" aria-label="Full extent"><i class="fas fa-expand"></i></button>
@@ -317,6 +340,53 @@
         <button type="button" class="mb" id="spc-loExport" title="Export the page: PNG or PDF" aria-haspopup="menu"><i class="fas fa-file-export"></i><span class="tb-txt">Export</span><i class="fas fa-caret-down" style="font-size:10px"></i></button>
         <span class="lo-status" id="spc-loStatus" aria-live="polite"></span>
       </div>
+      {{-- Data Driven Pages toolbar, as ArcMap's (Kunle, 2026-11-25): Setup, Refresh, the page list, the arrows, the page
+           box (Show Name / Show Page) and Page Text. Shown in Data View and Layout View (user, 2026-11-26); Page Text is
+           Layout View only. Drawn by survey-plan-check.js. --}}
+      <div class="tb" id="spc-ddpTb" role="group" aria-label="Data Driven Pages">
+        <span class="grip" aria-hidden="true"></span>
+        <span class="tb-lbl" aria-hidden="true">Data Driven Pages</span>
+        <button type="button" class="mb" id="spc-ddpSetup" title="Data Driven Page Setup: the index layer, name, sort and extent" aria-label="Data Driven Page Setup"><i class="fas fa-file-lines"></i></button>
+        <button type="button" class="mb" id="spc-ddpRefresh" title="Refresh Data Driven Pages: read the index layer again" aria-label="Refresh Data Driven Pages"><i class="fas fa-rotate"></i></button>
+        <button type="button" class="mb" id="spc-ddpTable" title="The pages: a list to go to one" aria-label="List of pages"><i class="fas fa-table-list"></i></button>
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" class="mb" id="spc-ddpFirst" title="First page" aria-label="First page"><i class="fas fa-backward-step"></i></button>
+        <button type="button" class="mb" id="spc-ddpPrev" title="Previous page" aria-label="Previous page"><i class="fas fa-caret-left"></i></button>
+        <span class="ddp-box" id="spc-ddpBox"><input type="text" id="spc-ddpPage" title="The page: type its name (or its number) and press Enter" aria-label="Page"><button type="button" id="spc-ddpShow" title="Show Name / Show Page" aria-label="Show name or page number" aria-haspopup="menu"><i class="fas fa-caret-down"></i></button></span>
+        <button type="button" class="mb" id="spc-ddpNext" title="Next page" aria-label="Next page"><i class="fas fa-caret-right"></i></button>
+        <button type="button" class="mb" id="spc-ddpLast" title="Last page" aria-label="Last page"><i class="fas fa-forward-step"></i></button>
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" class="mb" id="spc-ddpText" title="Page Text: the page's number, name or a value on the layout" aria-haspopup="menu"><span class="tb-txt">Page Text</span><i class="fas fa-caret-down" style="font-size:10px"></i></button>
+        <span class="lo-status" id="spc-ddpCount" aria-live="polite"></span>
+      </div>
+      @if (\Illuminate\Support\Facades\Route::has(request()->routeIs('surveyor-portal.*') ? 'surveyor-portal.survey-plans.gdb.versions.index' : 'survey-module.survey-plans.gdb.versions.index'))
+      {{-- Versioning toolbar, as ArcMap's (Kunle, 2026-11-27): Version Manager, Create New Version, Refresh, Change Version,
+           Reconcile, Post, Conflicts, Version Changes. KLAES staff, and the portal for its company's layers (2026-11-27;
+           replicas there too since 2026-11-27). Drawn by survey-plan-check.js. --}}
+      <div class="tb" id="spc-verTb" role="group" aria-label="Versioning">
+        <span class="grip" aria-hidden="true"></span>
+        <span class="tb-lbl" aria-hidden="true">Versioning</span>
+        <button type="button" class="mb" id="spc-verManager" title="Version Manager: create, rename, delete versions and change their properties" aria-label="Version Manager"><i class="fas fa-sitemap"></i></button>
+        <button type="button" class="mb" id="spc-verNew" title="Create New Version: a child of the current version, identical to it when made" aria-label="Create New Version"><i class="fas fa-code-branch"></i></button>
+        <button type="button" class="mb" id="spc-verRefresh" title="Refresh: read the versioned layers again, to see changes reconciled and posted" aria-label="Refresh versions"><i class="fas fa-rotate"></i></button>
+        <button type="button" class="mb" id="spc-verChange" title="Change Version: work in another version" aria-label="Change Version"><i class="fas fa-right-left"></i></button>
+        <span class="lo-status" id="spc-verCur" aria-live="polite" title="The version the versioned layers show"></span>
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" class="mb" id="spc-verReconcile" title="Reconcile: pull the parent version's changes into this version" aria-label="Reconcile"><i class="fas fa-code-merge"></i></button>
+        <button type="button" class="mb" id="spc-verPost" title="Post: push this version's changes into its parent (Super Admin; reconcile first)" aria-label="Post"><i class="fas fa-upload"></i></button>
+        <button type="button" class="mb" id="spc-verConflicts" title="Conflicts: features edited in both versions, and which one stands" aria-label="Conflicts"><i class="fas fa-triangle-exclamation"></i></button>
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" class="mb" id="spc-verChanges" title="Version Changes: what this version changed against its parent" aria-label="Version Changes"><i class="fas fa-list-check"></i></button>
+        {{-- Distributed Geodatabase (phase 4, 2026-11-27): a two-way replica in a File Geodatabase, edited away from KLAES.
+             On the portal too (2026-11-27): a surveyor's own replicas. --}}
+        @if (! request()->routeIs('surveyor-portal.*') || \Illuminate\Support\Facades\Route::has('surveyor-portal.survey-plans.gdb.replicas.index'))
+        <span class="sep" aria-hidden="true"></span>
+        <button type="button" class="mb" id="spc-repCreate" title="Create Replica: copy versioned feature classes into a File Geodatabase to edit away from KLAES" aria-label="Create Replica"><i class="fas fa-clone"></i></button>
+        <button type="button" class="mb" id="spc-repSync" title="Synchronize Changes: send the replica's edits back (and bring in others' posted work)" aria-label="Synchronize Changes"><i class="fas fa-cloud-arrow-up"></i></button>
+        <button type="button" class="mb" id="spc-repManage" title="Manage Replicas" aria-label="Manage Replicas"><i class="fas fa-boxes-stacked"></i></button>
+        @endif
+      </div>
+      @endif
       {{-- Data View (the map) and Layout View (the page, for export), as ArcMap's two views (user, 2026-11-25). --}}
       <div class="spc-viewtabs" role="tablist" aria-label="View">
         <button type="button" role="tab" id="spc-viewData" aria-selected="true" title="Data View: the map"><i class="fas fa-globe"></i> Data View</button>
@@ -348,6 +418,9 @@
       <span class="gridtag" id="spc-gridtag"></span>
       <button type="button" class="full" id="spc-mapFull" title="Full screen"><i class="fas fa-up-right-and-down-left-from-center"></i> <span>Full screen</span></button>
     </div>
+    {{-- Status strip above the map (user, 2026-11-30: the black drawing hint and X / Y bar blocked the charting): the hint
+         on the left, the cursor's X / Y on the right, never over the map. --}}
+    <div class="spc-mapstatus" id="spc-mapStatus"><div class="spc-drawinfo" id="spc-drawinfo" hidden></div></div>
     <div class="spc-mapbody" id="spc-mapbody">
     <aside class="spc-toc" id="spc-toc" aria-label="Layers"><div id="spc-tocTree"></div>
       {{-- Map tools sit in the Layers panel, after Base layers (user, 2026-11-16: "the tools should be after Base layers
@@ -357,7 +430,6 @@
       @if ($spcMode === 'upload')
         <span class="spc-map-watermark" aria-hidden="true">Dev-SDK4.3-Demo</span>
       @endif
-      <div class="spc-drawinfo" id="spc-drawinfo" hidden></div>
       <div class="spc-fullstats" id="spc-fullStats"></div>
     </div>
     <aside class="spc-side" id="spc-side" aria-label="Entry beside the map"><div class="spc-side-h"><i class="fas fa-table-columns"></i> Entry <button type="button" id="spc-sideClose">Back under the map</button></div></aside>

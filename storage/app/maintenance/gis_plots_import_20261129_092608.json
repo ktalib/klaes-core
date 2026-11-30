@@ -1,0 +1,24 @@
+{
+    "layer": 990066,
+    "by": "Kano GIS import",
+    "stats": {
+        "parcels": 41180,
+        "already": 0,
+        "plots": 41264,
+        "split": 83,
+        "collections": 35,
+        "blanked": 260
+    },
+    "skipped_fids": [
+        16447,
+        20485,
+        20487
+    ],
+    "blank_by_field": {
+        "townshipX": 133,
+        "townshipY": 103,
+        "beaconControlX": 16,
+        "beaconControlY": 8
+    },
+    "at": "2026-11-29 09:25:15"
+}

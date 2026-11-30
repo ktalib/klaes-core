@@ -97,6 +97,7 @@ class SurveyPlanController extends Controller
             $layer = \App\Models\Survey\SurveyFeatureLayer::findOrFail((int) $r->input('plotting_layer'));
             $ours = $layer->portal_account_id && ($me->company_id ? (int) $layer->portal_company_id === (int) $me->company_id
                 : (int) $layer->portal_account_id === (int) $me->id && ! $layer->portal_company_id);
+            $ours = $ours || in_array((int) $layer->id, \App\Models\Survey\SurveyFeatureLayer::generalPlottingIds(), true);   // the general plotting layer (2026-11-29)
             abort_unless($ours, 404);
             $plotting = app(\App\Services\Survey\PlottingLayers::class)->validated($layer, $r->input('plotting_layer_data'));
         }
@@ -111,7 +112,8 @@ class SurveyPlanController extends Controller
                 $company = $me->company_id ? trim((string) \Illuminate\Support\Facades\DB::connection('sqlsrv')->table('survey_companies')->where('id', $me->company_id)->value('name')) : '';
                 $by = mb_substr(trim($me->holder_name ?: $me->name) . ($company !== '' ? " ($company)" : '') . ' · KN-MLPP-SG', 0, 255);
                 $res = \Illuminate\Database\Eloquent\Model::withoutEvents(fn () => app(\App\Services\Survey\PlottingLayers::class)
-                    ->save($plotting, $plan->id, null, ['portal_account_id' => $me->id, 'created_by' => null, 'updated_by' => null], $by));
+                    // A plotting layer registered as versioned (2026-11-27) goes into the version chosen on the map.
+                    ->saveAny($plotting, $plan->id, $me, $r->input('gdb_version'), ['portal_account_id' => $me->id, 'created_by' => null, 'updated_by' => null], $by));
                 $also = " The plotting is in {$plotting['parent']->name}: {$res['points']} new beacon(s), {$res['lines']} new line(s)"
                     . ($res['polygon'] === 'added' ? ', the plot' : ($res['polygon'] === 'kept' ? ', the plot (already there)' : '')) . '.';
             } catch (\Throwable $e) {
@@ -167,7 +169,7 @@ class SurveyPlanController extends Controller
     {
         $r->validate(['gdb' => 'required|file|max:' . (\App\Services\Survey\GdbCatalog::MAX_MB * 1024)], ['gdb.max' => 'The geodatabase zip can be at most ' . \App\Services\Survey\GdbCatalog::MAX_MB . ' MB.']);
         try {
-            return response()->json($catalog->open($r->file('gdb')));
+            return response()->json($catalog->open($r->file('gdb'), $r->boolean('tables')));   // tables: replica Synchronize
         } catch (\InvalidArgumentException|\RuntimeException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }

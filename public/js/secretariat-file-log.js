@@ -77,6 +77,8 @@ window.secretariatFileLog = function (config) {
         sender: '', sender_type: '', sender_mda: '', sender_lga: '', sender_dept: '', document_kind: '', kind_other: '',
         sender_person: '', sender_name: '', sender_rank: '', sender_rank_other: '',
         from_department: '', send_to_office: '', reference: '', from_office: '', notes: '',
+        // Received from: Internal (a Ministry department) or External (body, then department) (user, 2026-11-26).
+        from_kind: 'internal', from_ext_body: '', from_ext_department: '',
         indexQ: '', indexOpen: false, related_file_number: '',
         // Related files that move with it (user, 2026-11-19).
         related: [], relatedLoading: false, relatedPicked: [],
@@ -124,6 +126,9 @@ window.secretariatFileLog = function (config) {
         nice,
         office: '',
         officeLocked: false,
+        // Change office pop-up: which kind of office first ('' = the four cards), and the office to go back to on close.
+        officeBody: '',
+        officeBefore: '',
         mode: 'in',
         // Always on: a scanned file is received straight away (no toggle on the page).
         autoReceive: true,
@@ -140,7 +145,11 @@ window.secretariatFileLog = function (config) {
         filter: '',
         // The departments and units opened on the collapsing rows.
         openGroups: {},
-        movementAsk: { ...blankMovement(), open: false, mode: 'in', step: 'choose', label: '', proceed: null },
+        movementAsk: { ...blankMovement(), open: false, mode: 'in', step: 'choose', label: '', proceed: null, ext_body: '', ext_department: '', ext_office: '' },
+        // The External office picked on the card, put on the Send form it opens.
+        externalPick: null,
+        // The External office a file came back from, picked on the Receive card.
+        externalFrom: null,
         listsLoading: false,
         autoRefresh: false,
         autoRefreshSeconds: AUTO_REFRESH_SECONDS,
@@ -299,7 +308,56 @@ window.secretariatFileLog = function (config) {
 
         officeName(code) {
             const o = this.offices.find(i => i.office_code === code);
-            return o ? o.office_name.trim() + ' (' + o.office_code + ')' : code;
+            return o ? this.officeLabel(o) : code;
+        },
+        // "Name (CODE)"; External offices show the name only (user, 2026-11-26: their EXT… codes are internal).
+        officeLabel(o) {
+            return o.is_external ? o.office_name.trim() : o.office_name.trim() + ' (' + o.office_code + ')';
+        },
+
+        // Change office (user, 2026-11-26): MLPP, KAMMA (KNUPDA), KADCA (KNUPDA) or Other MDAs first, then the office.
+        officeBodyOf(o) {
+            return o && o.is_external ? this.externalParts(o).body : 'MLPP';
+        },
+        officeBodyLabel(key) {
+            return key === 'MLPP' ? 'Ministry of Land and Physical Planning (MLPP)' : key;
+        },
+        officeBodies() {
+            const look = {
+                'MLPP': { hint: 'Ministry departments', color: '#4338ca', border: '#a5b4fc' },
+                'KAMMA (KNUPDA)': { hint: 'KAMMA departments and units', color: '#7e22ce', border: '#d8b4fe' },
+                'KADCA (KNUPDA)': { hint: 'KADCA departments and units', color: '#0f766e', border: '#5eead4' },
+                'Other MDAs': { hint: 'Other Kano State MDAs', color: '#b45309', border: '#fcd34d' },
+            };
+            // The External cards only; Internal (MLPP) is its own card.
+            const keys = [...new Set(this.offices.map(o => this.officeBodyOf(o)))].filter(k => k !== 'MLPP');
+            return keys.map(key => ({ key, label: this.officeBodyLabel(key), count: this.offices.filter(o => this.officeBodyOf(o) === key).length,
+                ...(look[key] || { hint: 'Offices', color: '#374151', border: '#d1d5db' }) }));
+        },
+        officeInBody(code, body) {
+            return this.officeBodyOf(this.offices.find(o => o.office_code === code)) === body;
+        },
+        // The groups of one kind; External groups are labelled by their department only.
+        officeGroupsFor(body) {
+            return this.officeGroups()
+                .filter(g => g.items.length && this.officeBodyOf(g.items[0]) === body)
+                .map(g => ({ ...g, label: g.items[0].is_external ? (this.externalParts(g.items[0]).department || body) : g.department }));
+        },
+        pickOfficeBody(key) {
+            this.officeBody = key;
+            if (!this.officeInBody(this.office, key)) this.office = '';
+        },
+        changeOffice() {
+            this.officeBefore = this.office;
+            this.officeBody = '';
+            this.officeLocked = false;
+            this.$nextTick(() => window.lucide && window.lucide.createIcons());
+        },
+        cancelOfficeChange() {
+            if (!this.officeBefore) return;
+            this.office = this.officeBefore;
+            this.officeBody = '';
+            this.officeLocked = true;
         },
 
         lockOffice() {
@@ -511,7 +569,8 @@ window.secretariatFileLog = function (config) {
         },
         buildTopRows() {
             const rows = this.visibleRows();
-            const groupOf = (r) => (r.to_unit && r.to_department && !r.elsewhere ? r.to_department : null);
+            // Sent to a unit, or In-Unit between offices of one department with no unit (2026-11-26).
+            const groupOf = (r) => ((r.to_unit || r.category === 'in_unit') && r.to_department && !r.elsewhere ? r.to_department : null);
             const groups = {};
             rows.forEach((r) => {
                 const d = groupOf(r);
@@ -546,9 +605,15 @@ window.secretariatFileLog = function (config) {
                 items.push({ dept: true, key, groupKey: key, sn, department: r.department, open, all: r.rows, rows: [] });
                 if (!open) return;
                 const units = new Map();
-                r.rows.forEach((f) => units.set(f.to_unit, [...(units.get(f.to_unit) || []), f]));
-                [...units.entries()].forEach(([name, files], u) => {
-                    const unitSn = sn + '.' + (u + 1);
+                r.rows.forEach((f) => units.set(f.to_unit || '', [...(units.get(f.to_unit || '') || []), f]));
+                let u = 0;
+                [...units.entries()].forEach(([name, files]) => {
+                    // No unit (office to office inside the department): the files sit straight under the department.
+                    if (!name) {
+                        files.forEach((f) => items.push({ key: f.row_key || f.id, sn: sn + '.' + (++u), rows: [f] }));
+                        return;
+                    }
+                    const unitSn = sn + '.' + (++u);
                     if (files.length < 2) {
                         items.push({ key: files[0].row_key || files[0].id, sn: unitSn, rows: files });
                         return;
@@ -564,8 +629,9 @@ window.secretariatFileLog = function (config) {
             this.openGroups = { ...this.openGroups, [item.groupKey]: !this.openGroups[item.groupKey] };
         },
         groupUnits(item) {
-            const units = [...new Set(item.all.map(r => r.to_unit))];
-            return units.join(', ');
+            const units = [...new Set(item.all.map(r => r.to_unit).filter(Boolean))];
+            const plain = item.all.filter(r => !r.to_unit).length;
+            return [units.join(', '), plain ? plain + ' In-Unit (office to office)' : ''].filter(Boolean).join(' · ');
         },
         goToPage(n) {
             this.page = Math.min(Math.max(1, n), this.pageCount());
@@ -1167,7 +1233,61 @@ window.secretariatFileLog = function (config) {
         // The card on a row's or a file's Send / Receive button (user, 2026-11-04): Department,
         // or In-Unit with a unit of the user's own department. Then it goes on with that file.
         askMovement(mode, label, proceed) {
-            this.movementAsk = { ...blankMovement(), open: true, mode, step: 'choose', label, proceed };
+            this.externalPick = null;
+            this.externalFrom = null;
+            this.movementAsk = { ...blankMovement(), open: true, mode, step: 'choose', label, proceed, ext_body: '', ext_department: '', ext_office: '' };
+        },
+        // External (user, 2026-11-26): KAMMA (KNUPDA), KADCA (KNUPDA) by department and unit, then the other
+        // MDAs. They are offices rows (is_external) grouped "External · <body> · <department>"; the pick
+        // goes on to the usual Send form with that office as the next office. Send on one file only.
+        isExternalOffice(code) {
+            const o = code && this.offices.find(i => i.office_code === code);
+            return !!(o && o.is_external);
+        },
+        externalParts(o) {
+            const p = String(o.department || '').split(' · ');
+            return { body: p[1] || 'Other', department: p[2] || '' };
+        },
+        externalBodies() {
+            return [...new Set(this.offices.filter(o => o.is_external).map(o => this.externalParts(o).body))];
+        },
+        externalDepartments(body) {
+            return [...new Set(this.offices.filter(o => o.is_external && this.externalParts(o).body === body)
+                .map(o => this.externalParts(o).department).filter(Boolean))];
+        },
+        externalOffices(body, department) {
+            return this.offices.filter(o => {
+                if (!o.is_external) return false;
+                const p = this.externalParts(o);
+                return p.body === body && p.department === (department || '');
+            });
+        },
+        // Send and Receive of one file (not Batch), once External offices exist (user, 2026-11-26).
+        showExternalChoice() {
+            const a = this.movementAsk;
+            return !a.batch && this.offices.some(o => o.is_external);
+        },
+        movementPrompt() {
+            const a = this.movementAsk;
+            if (a.step === 'external') return a.mode === 'in' ? 'Where outside the Ministry did it come from?' : 'Choose where outside the Ministry it goes.';
+            if (a.step === 'in_unit') return 'Choose the unit.';
+            if (a.step === 'choose' && this.showExternalChoice()) return 'Internal or External?';
+            return 'Department or In-Unit?';
+        },
+        chooseExternal() {
+            Object.assign(this.movementAsk, { step: 'external', ext_body: '', ext_department: '', ext_office: '' });
+        },
+        externalValid() {
+            const a = this.movementAsk;
+            return !!a.ext_office && this.externalOffices(a.ext_body, a.ext_department).some(o => o.office_code === a.ext_office);
+        },
+        confirmExternal() {
+            if (!this.externalValid()) return;
+            // Send: the next office on the Send form. Receive: where it came back from (from_external).
+            if (this.movementAsk.mode === 'in') this.externalFrom = this.movementAsk.ext_office;
+            else this.externalPick = this.movementAsk.ext_office;
+            this.movementAsk.open = false;
+            this.movementAsk.proceed(null);
         },
         chooseDepartment() {
             this.movementAsk.open = false;
@@ -1206,6 +1326,12 @@ window.secretariatFileLog = function (config) {
             if (t && t.unit && t.last_status === 'pending_acceptance') return this.receiveProfile();
             this.askMovement('in', d && (d.file.file_number || d.file.file_title), (unit) => this.receiveProfile(unit));
         },
+        // Once: the External office picked on the Receive card goes with this receipt only.
+        takeExternalFrom() {
+            const code = this.externalFrom;
+            this.externalFrom = null;
+            return code ? { from_external: code } : {};
+        },
         // An In-Unit receipt carries the unit chosen on the card.
         receiveUnitFields(unit) {
             if (!unit) return {};
@@ -1232,7 +1358,8 @@ window.secretariatFileLog = function (config) {
         },
         // The officer is optional on an In-Unit send; "Other" must still be typed.
         officerOk(s) {
-            return s.in_unit && s.receiving_officer_id !== 'other' ? true : chosen(s.receiving_officer_id, s.officer_other);
+            // Optional on an In-Unit send and to an External office (no KLAES staff there); "Other" must still be typed.
+            return (s.in_unit || this.isExternalOffice(s.to_office || s.send_to_office)) && s.receiving_officer_id !== 'other' ? true : chosen(s.receiving_officer_id, s.officer_other);
         },
         unitChosen(s) {
             return !!s.to_department && (s.unit_id === 'other' ? String(s.unit_other || '').trim() !== '' : !!s.unit_id);
@@ -1257,8 +1384,24 @@ window.secretariatFileLog = function (config) {
         },
 
         // KLAES departments, as the offices table groups them.
+        // Ministry departments only; External groups are picked through Internal / External (2026-11-26).
         departments() {
-            return this.officeGroups().map(g => g.department);
+            return this.officeGroups().filter(g => !(g.items[0] && g.items[0].is_external)).map(g => g.department);
+        },
+        // Received from on the manual log: switching Internal / External clears what was picked.
+        setFromKind(kind) {
+            if (this.manual.from_kind === kind) return;
+            Object.assign(this.manual, { from_kind: kind, from_ext_body: '', from_ext_department: '', from_department: '', from_office: '', from_other: '', unit_id: '', unit_other: '' });
+        },
+        // External: the body (and its department) give the offices group, as the offices table names it.
+        fromExternalChanged() {
+            const m = this.manual;
+            const hasDepts = m.from_ext_body && this.externalDepartments(m.from_ext_body).length > 0;
+            const any = this.offices.find(o => o.is_external && this.externalParts(o).body === m.from_ext_body
+                && (!hasDepts || this.externalParts(o).department === m.from_ext_department));
+            m.from_department = any && (!hasDepts || m.from_ext_department) ? any.department : '';
+            m.from_office = '';
+            m.from_other = '';
         },
         // Offices other than mine, narrowed to one department when one is chosen.
         officesIn(dept) {
@@ -1692,6 +1835,7 @@ window.secretariatFileLog = function (config) {
                 file_title: d.file.file_title,
                 received_via: viaScan ? 'scan' : 'manual',
                 ...this.receiveUnitFields(unit),
+                ...this.takeExternalFrom(),
                 ...(rel.related.length ? { related: rel.related } : {}),
             }, null, { purpose: this.historyMeta().request_purpose_name, label: d.file.file_number || d.file.file_title, shownRelated: rel.shown });
         },
@@ -1707,6 +1851,7 @@ window.secretariatFileLog = function (config) {
                 file_title: row.file_title,
                 received_via: 'manual',
                 ...this.receiveUnitFields(unit),
+                ...this.takeExternalFrom(),
                 ...(rel.related.length ? { related: rel.related } : {}),
             }, null, { purpose: row.purpose, officer: row.to_officer, label: row.file_number || row.file_title, shownRelated: rel.shown });
         },
@@ -1715,7 +1860,10 @@ window.secretariatFileLog = function (config) {
         // files, so before receiving, any related file not held here is offered to log in with it (as on Log a file
         // manually). Ones already on their way here start ticked. Resolves to { related, shown }, or null when
         // cancelled; no related files (or a failed lookup) means receive the file alone.
-        async askRelatedReceive(fileNumber) {
+        // 2026-11-26 (user: "not seeing where to enter the related file" on the table's Receive): the pop-up now
+        // opens for every file, with Add related file (as on Log a file manually), even when none is recorded.
+        // `ticked` carries the ticks across an Add related file round trip.
+        async askRelatedReceive(fileNumber, ticked = null) {
             const none = { related: [], shown: [] };
             if (!fileNumber || !window.Swal) return none;
             let files = [];
@@ -1725,26 +1873,87 @@ window.secretariatFileLog = function (config) {
             } catch (e) {
                 return none;
             }
-            if (!files.length) return none;
+            const key = (n) => String(n || '').toUpperCase();
+            const isTicked = (f) => (ticked ? ticked.includes(key(f.file_number)) : !!f.coming_here);
 
             const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
             const rows = files.map((f, i) => '<label style="display:flex;gap:8px;align-items:flex-start;text-align:left;padding:6px 0;border-bottom:1px solid #f1f5f9;cursor:pointer;">'
-                + '<input type="checkbox" class="rel-pick" data-i="' + i + '"' + (f.coming_here ? ' checked' : '') + ' style="margin-top:3px;">'
+                + '<input type="checkbox" class="rel-pick" data-i="' + i + '"' + (isTicked(f) ? ' checked' : '') + ' style="margin-top:3px;">'
                 + '<span><strong>' + esc(f.file_number) + '</strong>' + (f.file_title ? ' — ' + esc(String(f.file_title).toUpperCase()) : '')
                 + '<br><small style="color:' + (f.coming_here ? '#15803d' : '#64748b') + ';">'
                 + esc(f.tracker_id ? 'Now: ' + f.note : 'No tracker yet: one is created here.') + '</small></span></label>').join('');
+            const intro = files.length
+                ? esc(fileNumber) + ' has ' + files.length + ' related file' + (files.length > 1 ? 's' : '')
+                    + ' not at your office. Tick any that came in with it: they are received here in the same movement.'
+                : 'No related files recorded for ' + esc(fileNumber) + '. If a related file came in with it, use Add related file.';
+            const picked = () => Array.from(Swal.getPopup().querySelectorAll('.rel-pick:checked')).map(el => files[+el.dataset.i].file_number);
+            let keep = [];
             const ask = await Swal.fire({
                 title: 'Related files',
-                html: '<p style="font-size:14px;margin-bottom:8px;text-align:left;">' + esc(fileNumber) + ' has ' + files.length + ' related file' + (files.length > 1 ? 's' : '')
-                    + ' not at your office. Tick any that came in with it: they are received here in the same movement.</p>'
-                    + '<div style="max-height:320px;overflow-y:auto;">' + rows + '</div>',
-                showCancelButton: true, confirmButtonText: 'Receive', cancelButtonText: 'Cancel',
-                confirmButtonColor: '#16a34a', reverseButtons: true,
-                preConfirm: () => Array.from(Swal.getPopup().querySelectorAll('.rel-pick:checked')).map(el => files[+el.dataset.i].file_number),
+                html: '<p style="font-size:14px;margin-bottom:8px;text-align:left;">' + intro + '</p>'
+                    + (files.length ? '<div style="max-height:320px;overflow-y:auto;">' + rows + '</div>' : ''),
+                showCancelButton: true, showDenyButton: true,
+                confirmButtonText: files.length ? 'Receive' : 'Receive this file only', denyButtonText: '+ Add related file', cancelButtonText: 'Cancel',
+                confirmButtonColor: '#16a34a', denyButtonColor: '#4f46e5', reverseButtons: true,
+                preConfirm: picked,
+                preDeny: () => { keep = picked().map(key); return true; },
             });
+            if (ask.isDenied) {
+                const added = await this.pickRelatedFile(fileNumber);
+                if (added) keep.push(key(added));
+                return this.askRelatedReceive(fileNumber, keep);
+            }
             if (!ask.isConfirmed) return null;
 
-            return { related: ask.value || [], shown: files.map(f => String(f.file_number).toUpperCase()) };
+            return { related: ask.value || [], shown: files.map(f => key(f.file_number)) };
+        },
+
+        // Add related file from the Receive pop-up: the global selector (Manual Entry only), then saved as on the
+        // Send form. Resolves to the number added, or null when the selector was closed / the save failed.
+        pickRelatedFile(main) {
+            if (!window.GlobalFileNoModal) {
+                this.notify('error', 'The file number selector failed to load. Refresh the page.');
+                return Promise.resolve(null);
+            }
+            return new Promise((resolve) => {
+                let done = false;
+                GlobalFileNoModal.open({
+                    manualOnly: true,
+                    callback: async (data) => {
+                        done = true;
+                        const no = String(data.fileNumber || '').trim();
+                        const saved = no ? await this.postRelatedFile(main, no, String(data.file_title || '').trim()) : null;
+                        resolve(saved ? no : null);
+                    },
+                });
+                // Closed without applying a number: back to the pop-up.
+                $(document).one('fileno-modal:closed', () => { if (!done) resolve(null); });
+            });
+        },
+
+        // Saves a related file (file_movement_related_files); a file that is not indexed is asked for its title.
+        // Resolves to the server's answer, or null when cancelled / refused (the error is shown).
+        async postRelatedFile(main, no, title) {
+            const post = (t) => this.request(this.urls.relatedAdd, { method: 'POST',
+                body: JSON.stringify({ office: this.office, file_number: main, related_file_number: no, file_title: t || null }) });
+            try {
+                try {
+                    return await post(title);
+                } catch (e) {
+                    if (!/enter its file title/i.test(e.message || '')) throw e;
+                    const ask = await Swal.fire({
+                        title: 'File not indexed', input: 'text', inputValue: title || '',
+                        html: '<p style="font-size:14px;"><strong>' + String(no).replace(/[&<>"']/g, '') + '</strong> has not been indexed. Enter its file title.</p>',
+                        inputAttributes: { maxlength: 255 }, showCancelButton: true, confirmButtonText: 'Add related file',
+                        inputValidator: (v) => (String(v || '').trim() ? undefined : 'Enter the file title.'),
+                    });
+                    if (!ask.isConfirmed) return null;
+                    return await post(String(ask.value).trim());
+                }
+            } catch (e) {
+                this.notify('error', e.message);
+                return null;
+            }
         },
 
         // Files logged before the request purpose / receiving officer existed have
@@ -2133,7 +2342,7 @@ window.secretariatFileLog = function (config) {
                 const d = String(o.department || '').toLowerCase();
                 return dept && d && (d === dept || d.includes(dept) || dept.includes(d));
             };
-            const mine = dept ? list.filter(inDept) : [];
+            const mine = dept && !(to && to.is_external) ? list.filter(inDept) : [];
             const rest = list.filter(o => !mine.includes(o));
             const groups = [];
             if (mine.length) groups.push({ label: nice(department) + ' department', items: mine });
@@ -2145,6 +2354,8 @@ window.secretariatFileLog = function (config) {
             const d = this.profile.data;
             if (!d || !d.tracker) return;
             this.send = { ...blankSend(), row: { id: d.tracker.id, file_number: d.file.file_number, file_title: d.file.file_title }, ...(unit ? { in_unit: true, ...unit } : {}) };
+            if (this.externalPick && !unit) this.send.to_office = this.externalPick;
+            this.externalPick = null;
             this.loadRelated(d.file.file_number);
         },
 
@@ -2437,6 +2648,7 @@ window.secretariatFileLog = function (config) {
                 this.runBatch(unit);
             });
             this.movementAsk.many = todo.length > 1;
+            this.movementAsk.batch = true;
         },
         // One file at a time, through the same endpoint a single scan uses; a
         // failure is shown on that file and the rest carry on. unit: the In-Unit

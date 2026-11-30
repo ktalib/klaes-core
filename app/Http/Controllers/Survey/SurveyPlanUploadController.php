@@ -142,7 +142,7 @@ class SurveyPlanUploadController extends Controller
         $also = '';
         if ($plotting) {
             try {
-                $res = app(\App\Services\Survey\PlottingLayers::class)->save($plotting, $plan->id, Auth::user());
+                $res = app(\App\Services\Survey\PlottingLayers::class)->saveAny($plotting, $plan->id, Auth::user(), $r->input('gdb_version'));
                 $also = " The plotting is in {$plotting['parent']->name}: {$res['points']} new beacon(s), {$res['lines']} new line(s)"
                     . ($res['polygon'] === 'added' ? ', the plot' : ($res['polygon'] === 'kept' ? ', the plot (already there)' : '')) . '.';
             } catch (\Throwable $e) {
@@ -685,7 +685,7 @@ class SurveyPlanUploadController extends Controller
     {
         $r->validate(['gdb' => 'required|file|max:' . (\App\Services\Survey\GdbCatalog::MAX_MB * 1024)], ['gdb.max' => 'The geodatabase zip can be at most ' . \App\Services\Survey\GdbCatalog::MAX_MB . ' MB.']);
         try {
-            return response()->json($catalog->open($r->file('gdb')));
+            return response()->json($catalog->open($r->file('gdb'), $r->boolean('tables')));   // tables: replica Synchronize
         } catch (\InvalidArgumentException|\RuntimeException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }

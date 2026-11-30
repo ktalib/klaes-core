@@ -12,15 +12,17 @@ class SurveyGknRegisterFile extends SurveyModel
 
     protected $casts = ['moves' => 'array', 'received_at' => 'date', 'sent_at' => 'datetime'];
 
-    /** Where a registered file goes (user, 2026-11-21). */
+    /** Where a registered file goes (user, 2026-11-21; SG and DSG added 2026-11-25, Kunle). */
     public const UNITS = [
         'gkn'          => 'GKN (remains here)',
         'compensation' => 'Compensation',
         'ev'           => 'Examination/Verification',
         'gis'          => 'Geo-informatics',
+        'sg'           => 'SG',
+        'dsg'          => 'DSG',
     ];
 
-    public const UNIT_COLOURS = ['gkn' => 'blue', 'compensation' => 'amber', 'ev' => 'purple', 'gis' => 'green'];
+    public const UNIT_COLOURS = ['gkn' => 'blue', 'compensation' => 'amber', 'ev' => 'purple', 'gis' => 'green', 'sg' => 'red', 'dsg' => 'pink'];
 
     public const OTHER = 'Other';
 
@@ -35,7 +37,7 @@ class SurveyGknRegisterFile extends SurveyModel
     public static function sourceChoices(): array
     {
         return \Illuminate\Support\Facades\Cache::remember('survey.gkn_register.sources', 600, fn () => \Illuminate\Support\Facades\DB::connection('sqlsrv')
-            ->table('offices')->whereNotNull('department')->distinct()->orderBy('department')->pluck('department')
+            ->table('offices')->where('is_external', 0)->whereNotNull('department')->distinct()->orderBy('department')->pluck('department')
             ->map(fn ($d) => trim((string) $d))->filter()->unique(fn ($d) => mb_strtolower($d))->values()->all());
     }
 

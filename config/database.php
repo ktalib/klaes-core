@@ -70,6 +70,20 @@ return [
             'prefix' => '',
         ],
 
+        // Survey geodatabase (database connections, versions; docs/plans/SURVEY_SDE_VERSIONING_PLAN.md, 2026-11-27):
+        // its own database on the same SQL Server and login as 'sqlsrv'. Backed up with klas (scripts/db_backup).
+        // In tests it is read-only like 'sqlsrv' (the guard in tests/CreatesApplication.php is per driver).
+        'gdb' => [
+            'driver' => 'sqlsrv',
+            'host' => env('DB_SQLSRV_HOST', 'your_sql_server'),
+            'port' => env('DB_SQLSRV_PORT', '1433'),
+            'database' => env('DB_GDB_DATABASE', 'KLAES_GDB'),
+            'username' => env('DB_SQLSRV_USERNAME', 'sqlserver_user'),
+            'password' => env('DB_SQLSRV_PASSWORD', 'sqlserver_password'),
+            'charset' => 'utf8',
+            'prefix' => '',
+        ],
+
     ],
     /*
     |--------------------------------------------------------------------------

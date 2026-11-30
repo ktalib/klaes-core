@@ -352,12 +352,9 @@
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
                     <div class="md:col-span-1">
                         <label class="block text-xs font-bold text-slate-600 uppercase mb-2">File No <span class="text-red-500">*</span></label>
-                        <div class="flex gap-2">
-                            <input type="text" name="file_no" id="file_no" readonly class="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-bold font-mono">
-                            <button type="button" onclick="openFileSelector()" class="p-2.5 bg-blue-50 text-blue-600 rounded-xl border border-blue-100 hover:bg-blue-100 transition">
-                                <i data-lucide="search" class="w-4 h-4"></i>
-                            </button>
-                        </div>
+                        {{-- Land files only, from a dropdown (user, 2026-11-25), not the global selector. --}}
+                        <input type="hidden" name="file_no" id="file_no">
+                        <select id="file_no_select" class="w-full"></select>
                     </div>
                     <div class="md:col-span-1">
                         <label class="block text-xs font-bold text-slate-600 uppercase mb-2">File Title <span class="text-red-500">*</span></label>
@@ -370,7 +367,7 @@
 
                     <div>
                         <label class="block text-xs font-bold text-slate-600 uppercase mb-2">No. of Plots <span class="text-red-500">*</span></label>
-                        <input type="number" name="num_plots" id="num_plots" min="1" max="{{ \App\Http\Controllers\Deeds\ParcelUpdate\PlotSubdivisionController::MAX_PLOTS }}" oninput="scheduleGenerateFragments()" class="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-sm">
+                        <input type="number" name="num_plots" id="num_plots" min="2" value="2" max="{{ \App\Http\Controllers\Deeds\ParcelUpdate\PlotSubdivisionController::MAX_PLOTS }}" oninput="scheduleGenerateFragments()" class="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-sm">
                     </div>
 
 
@@ -644,6 +641,7 @@
 
 @section('footer-scripts')
 @include('components.searchable-select2')
+@include('deeds.parcel_update.partials.land_file_select_script')
 <script src="{{ asset('js/global-fileno-modal.js') }}"></script>
 <script>
     let currentLocationStep = 1;
@@ -702,7 +700,7 @@
             if (btn) btn.innerText = 'Submit';
             if (progressTitle) progressTitle.innerText = 'Saving subdivision';
             if (notice) notice.classList.add('hidden');
-            if (numInput) numInput.min = 1;
+            if (numInput) numInput.min = 2;
             return;
         }
 
@@ -726,7 +724,7 @@
     function openCreateModal() {
         editingId = null;
         lockedPlots = 0;
-        minPlots = 1;
+        minPlots = 2;
         setModalMode(false);
 
         document.getElementById('create-form').reset();
@@ -747,7 +745,11 @@
         
         // Clear site plan preview
         clearSitePlan();
-        
+
+        // A subdivision has at least 2 plots, so the form opens with 2 (user, 2026-11-25).
+        setLandFileSelect(document.getElementById('file_no_select'), '');
+        generateFragments();
+
         document.getElementById('create-modal').classList.remove('hidden');
     }
 
@@ -1244,10 +1246,23 @@
             areaText(parseFloat(total.toFixed(4))) + ' · ' + hectares(total);
     }
 
-    function openFileSelector() {
-        if (window.GlobalFileNoModal) {
-            GlobalFileNoModal.open({
-                callback: function(data) {
+    // Mother file: land files only, from the dropdown (user, 2026-11-25). Same backfill
+    // the global selector fed.
+    // A new pick (or clearing it) drops the previous file's details first (standard 5).
+    function clearMotherFile() {
+        ['file_no', 'file_title', 'applicant_name', 'loc_plot_no', 'loc_house_no'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+        });
+        ['loc_street_name', 'loc_district', 'loc_lga'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) { el.value = ''; if (window.jQuery) jQuery(el).trigger('change.select2'); }
+        });
+        if (typeof updateLocationPreview === 'function') updateLocationPreview(1);
+    }
+
+    function applyMotherFile(data) {
+        clearMotherFile();
                     if (data.fileNumber) {
                         document.getElementById('file_no').value = data.fileNumber;
                         if (data.record) {
@@ -1275,8 +1290,9 @@
                         }
                     }
                 }
-            });
-        }
+
+    function openFileSelector() {
+        $('#file_no_select').select2('open');
     }
 
     function extractDistrictFromLocation(record) {
@@ -1374,12 +1390,13 @@
             {{-- A draft with nothing minted may still be corrected downward. Anything
                  else is the schedule a memo has been written on, so it is a floor. --}}
             minPlots = (data.status === 'pending' && lockedPlots === 0)
-                ? 1
-                : Math.max(lockedPlots, plots.length, 1);
+                ? 2
+                : Math.max(lockedPlots, plots.length, 2);
 
             setModalMode(true, data);
 
             document.getElementById('file_no').value = data.file_no || '';
+            setLandFileSelect(document.getElementById('file_no_select'), data.file_no || '');
             document.getElementById('file_title').value = data.file_title || '';
             document.getElementById('applicant_name').value = data.applicant_name || '';
 
@@ -2117,6 +2134,7 @@
 
     document.addEventListener('DOMContentLoaded', function() {
         if (window.GlobalFileNoModal) GlobalFileNoModal.init();
+        initLandFileSelect(document.getElementById('file_no_select'), applyMotherFile, clearMotherFile);
     });
 
     function docFileChanged(input, btnId) {

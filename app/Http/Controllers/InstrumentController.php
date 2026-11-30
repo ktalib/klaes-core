@@ -2506,19 +2506,34 @@ class InstrumentController extends Controller
             ], 422);
         }
 
+        // Only a TP number joins the list everyone picks from (user, 2026-11-27: "it should be tp no only").
+        // File numbers, land-use codes and other plan types typed under "Other" stay on the record they were
+        // typed for but are not offered as TP numbers. Not an error, so the forms still save.
+        $parts = \App\Models\Survey\SurveyTpNumber::parseLookup($tpNo);
+        if ($parts === null) {
+            return response()->json([
+                'success' => true,
+                'added' => false,
+                'tp_no' => $tpNo,
+                'message' => 'Not a TP number, so it was not added to the TP No. list.',
+            ]);
+        }
+        $listed = \App\Models\Survey\SurveyTpNumber::compose($parts[0], $parts[1]);
+
         $exists = DB::connection('sqlsrv')
             ->table('tp_lookups')
-            ->where('tp_no', $tpNo)
+            ->where('tp_no', $listed)
             ->exists();
 
         if (!$exists) {
             DB::connection('sqlsrv')->table('tp_lookups')->insert([
-                'tp_no' => $tpNo,
+                'tp_no' => $listed,
             ]);
         }
 
         return response()->json([
             'success' => true,
+            'added' => !$exists,
             'tp_no' => $tpNo,
         ]);
     }

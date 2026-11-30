@@ -129,6 +129,16 @@ class BeaconRequestController extends Controller
         return redirect()->route('survey-module.beacon-requests.index')->with('success', "{$done->request_no} was not issued.");
     }
 
+    /** Delete a request that holds no numbers, e.g. one sent twice (user, 2026-11-29). Soft delete; the reason is kept. */
+    public function destroy(Request $r, SurveyBeaconRequest $request)
+    {
+        $this->authorizeSg();
+        $data = $r->validate(['reason' => 'required|string|max:1000'], ['reason.required' => 'Give the reason.']);
+        $done = $this->requests->delete($request, trim($data['reason']));
+
+        return redirect()->back()->with('success', "{$done->request_no} was deleted.");
+    }
+
     public function slip(SurveyBeaconRequest $request)
     {
         $this->authorizeSg();

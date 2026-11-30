@@ -21,7 +21,7 @@
         onclick="brGroupToggle(this, event)" onkeydown="if (event.target === this && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); brGroupToggle(this); }">
         <td style="white-space:nowrap;"><i class="fas fa-chevron-right br-group-icon"></i>{{ $groupNo }}</td>
         <td style="white-space:nowrap;">{{ \App\Models\Survey\SurveyBeaconRegister::LAYOUT_TYPES[request('layout')] ?? '—' }}</td>
-        <td colspan="2" style="white-space:nowrap;"><strong>{{ $group->letters !== '' ? 'Group ' . $group->letters : 'No letters' }}</strong></td>
+        <td colspan="2" style="white-space:nowrap;"><strong>{{ $group->letters !== '' ? $group->letters : 'No letters' }}</strong></td>
         <td style="white-space:nowrap;">
             <strong>{{ $group->lowest === $group->highest ? $group->lowest : $group->lowest . ' to ' . $group->highest }}</strong>
             <span class="br-group-sub">{{ number_format($group->issued) }} {{ (int) $group->issued === 1 ? 'number' : 'numbers' }}</span>

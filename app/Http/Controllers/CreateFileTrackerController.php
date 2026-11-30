@@ -79,14 +79,14 @@ class CreateFileTrackerController extends Controller
         // Fetch data for dropdowns
         $registries = DB::connection('sqlsrv')->table('physical_registries')->where('is_active', 1)->get();
         $departments = DB::connection('sqlsrv')
-            ->table('offices')
+            ->table('offices')->where('is_external', 0)
             ->where('is_active', 1)
             ->whereNotNull('department')
             ->select('department')
             ->distinct()
             ->orderBy('department')
             ->get();
-        $offices = DB::connection('sqlsrv')->table('offices')->where('is_active', 1)->get();
+        $offices = DB::connection('sqlsrv')->table('offices')->where('is_external', 0)->where('is_active', 1)->get();
         $requestPurposes = RequestPurpose::active()->orderBy('name')->get();
         $receivingOfficers = DB::connection('sqlsrv')
             ->table('users')
@@ -131,7 +131,7 @@ class CreateFileTrackerController extends Controller
                     ->value('name');
                 if ($userDepartmentName) {
                     $userDepartmentOffices = DB::connection('sqlsrv')
-                        ->table('offices')
+                        ->table('offices')->where('is_external', 0)
                         ->where('department', $userDepartmentName)
                         ->where('is_active', 1)
                         ->orderBy('office_name')
@@ -1350,6 +1350,9 @@ class CreateFileTrackerController extends Controller
                     ->from('file_tracker')
                     ->whereRaw('UPPER(LTRIM(RTRIM(file_tracker.file_number))) = UPPER(LTRIM(RTRIM(file_search_requests.file_number)))')
                     ->whereColumn('file_tracker.created_at', '>=', 'file_search_requests.responded_at')
+                    // The opening line indexing writes (FileRangeTrackingService, SYSTEM) is not the file being logged:
+                    // counting it made a Found request vanish once the found file was indexed (user, 2026-11-26).
+                    ->whereRaw("ISNULL(UPPER(file_tracker.file_request_type), '') <> 'SYSTEM'")
                     ->when($tracker->id, fn ($w) => $w->where('file_tracker.id', '<>', $tracker->id));
             })
             ->exists();
@@ -2102,6 +2105,21 @@ HTML;
      */
     public function quickSearch()
     {
+        return $this->renderQuickSearch(false);
+    }
+
+    /**
+     * Quick Search - User: the same page for every KLAES-CORE user, with the report,
+     * Search Feedback and File Search History limited to the requests they sent
+     * (requester_user_id). GET /create-file-tracker/quick-search/user
+     */
+    public function quickSearchUser()
+    {
+        return $this->renderQuickSearch(true);
+    }
+
+    private function renderQuickSearch(bool $qsMine)
+    {
         $PageTitle = 'Quick Search & File Location';
         $PageDescription = 'Instantly locate a file and its current status.';
 
@@ -2120,14 +2138,14 @@ HTML;
             });
 
         $offices = DB::connection('sqlsrv')
-            ->table('offices')
+            ->table('offices')->where('is_external', 0)
             ->where('is_active', 1)
             ->select('id', 'office_code', 'office_name', 'department')
             ->orderBy('office_name')
             ->get();
 
         $departments = DB::connection('sqlsrv')
-            ->table('offices')
+            ->table('offices')->where('is_external', 0)
             ->where('is_active', 1)
             ->whereNotNull('department')
             ->select('department')
@@ -2157,7 +2175,7 @@ HTML;
         $requesterDirectors = app(\App\Services\RequesterDirectorService::class)->optionsForDropdown();
 
         return view('create_file_tracker_page.quick_search', compact(
-            'PageTitle', 'PageDescription', 'receivingOfficers', 'offices', 'departments', 'departmentIds', 'registries', 'requestPurposes', 'requesterDirectors'
+            'PageTitle', 'PageDescription', 'receivingOfficers', 'offices', 'departments', 'departmentIds', 'registries', 'requestPurposes', 'requesterDirectors', 'qsMine'
         ));
     }
 
@@ -2512,8 +2530,10 @@ HTML;
 
         // Full SCB Feedback queue — every responded request awaiting front-desk action
         // (not scoped to the current user, so the shared front desk sees them all).
+        // Quick Search - User sends ?mine=1: only the requests this user sent.
         $rows = FileSearchRequest::whereIn('status', [FileSearchRequest::STATUS_FOUND, FileSearchRequest::STATUS_NOT_FOUND])
             ->when($registryKw, fn ($q) => $q->where('registry', 'like', '%' . $registryKw . '%'))
+            ->when($request->boolean('mine'), fn ($q) => $q->where('requester_user_id', Auth::id()))
             ->whereNull('front_desk_acted_at')
             // A "Found" request is done once the file is logged in response to it: i.e. a
             // tracker for the same file was created at/after the request was responded to.
@@ -2524,11 +2544,17 @@ HTML;
                         $sub->select(DB::raw(1))
                             ->from('file_tracker')
                             ->whereRaw('UPPER(LTRIM(RTRIM(file_tracker.file_number))) = UPPER(LTRIM(RTRIM(file_search_requests.file_number)))')
-                            ->whereColumn('file_tracker.created_at', '>=', 'file_search_requests.responded_at');
+                            ->whereColumn('file_tracker.created_at', '>=', 'file_search_requests.responded_at')
+                            // The opening line indexing writes (FileRangeTrackingService, SYSTEM) is not the file being logged:
+                            // counting it made a Found request vanish once the found file was indexed (user, 2026-11-26).
+                            ->whereRaw("ISNULL(UPPER(file_tracker.file_request_type), '') <> 'SYSTEM'");
                     });
             })
             ->orderByDesc('responded_at')
-            ->limit(50)
+            // Every waiting request, not the newest 50: the table pages (20 a page) and searches these rows in
+            // the browser, so a found file logged days later still shows with its Log File button (user,
+            // 2026-11-26). The cap stays only as a guard against a runaway queue.
+            ->limit(5000)
             ->get();
 
         // Blind request marked "Found for Indexing" should automatically flip to
@@ -2713,8 +2739,13 @@ HTML;
         // Optionally scope the whole log + report to a single registry
         // (?url=kangis|sltr|cadastral|…) so each registry sees only its own files.
         $registryKw = $this->registryKeywordForModule($request->get('url'));
-        $registryScope = function ($q) use ($registryKw) {
+        // Quick Search - User sends ?mine=1: the list, chips and report tiles (Requests Today
+        // included) count only the requests this user sent. Folded into $registryScope so
+        // every query below picks it up.
+        $mineOnly = $request->boolean('mine');
+        $registryScope = function ($q) use ($registryKw, $mineOnly) {
             if ($registryKw) { $q->where('registry', 'like', '%' . $registryKw . '%'); }
+            if ($mineOnly)   { $q->where('requester_user_id', Auth::id()); }
         };
 
         // "Missing" = a NOT_FOUND on a blind / not-indexed file (the file has no

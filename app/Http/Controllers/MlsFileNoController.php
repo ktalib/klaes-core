@@ -5069,6 +5069,11 @@ class MlsFileNoController extends Controller
         if ($fileNo === '') {
             return 'Select the existing file number to extend.';
         }
+        // Only a land file is extended (user, 2026-11-25: MLKN 1852 was picked instead of its
+        // land file CON-COM-2018-45).
+        if (!$this->isLandFile($fileNo)) {
+            return "{$fileNo} is not a land file. An extension is commissioned on the land file only, never a KANGIS, SLTR or ST file.";
+        }
 
         $app = null;
         if (!empty($appId)) {
@@ -5085,6 +5090,70 @@ class MlsFileNoController extends Controller
 
         return $app ? null
             : "{$fileNo} has no approved Plot Extension application. Capture and approve the extension under Parcel Update > Plot Extension first.";
+    }
+
+    /**
+     * A land (MLS) file: not a KANGIS / SLTR / ST / SIT / DCIV number, and, when indexed, indexed in the
+     * Lands Registry. A commissioned land file not yet indexed counts as a land file.
+     */
+    private function isLandFile(string $fileNo): bool
+    {
+        $fileNo = trim($fileNo);
+        if ($fileNo === '' || \App\Support\FileNumberLandUse::isKangisNumber($fileNo)
+            || preg_match('/^(KN|MNKL|GKN|ST|SLTR|SLRT|SIT|DCIV|LPCC)[\s\-]*\d|^(ST|SLTR|SLRT|SIT)-/i', $fileNo)) {
+            return false;
+        }
+
+        $registries = DB::connection('sqlsrv')->table('file_indexings')
+            ->whereRaw('UPPER(LTRIM(RTRIM(file_number))) = ?', [mb_strtoupper($fileNo)])
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->pluck('general_registry');
+        if ($registries->isEmpty()) {
+            return true;
+        }
+
+        return $registries->contains(fn ($r) => preg_match('/^LANDS?\s+REGISTRY$/i', trim((string) $r)) || trim((string) $r) === '');
+    }
+
+    /**
+     * Extension dropdown (Land FC): land files that have an approved Plot Extension application,
+     * searchable by file number, applicant or plot. Select2 format.
+     */
+    public function extensionLandFiles(Request $request)
+    {
+        $term = mb_strtoupper(trim((string) $request->query('q', '')));
+
+        $apps = PlotExtensionApplication::query()
+            ->where('status', PlotExtensionApplication::STATUS_APPROVED)
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->when($term !== '', fn ($q) => $q->where(fn ($w) => $w
+                ->whereRaw('UPPER(file_no) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(applicant_name) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(plot_no) LIKE ?', ["%{$term}%"])))
+            ->orderByDesc('created_at')
+            ->limit(200)
+            ->get(['id', 'file_no', 'applicant_name', 'plot_no', 'district', 'lga']);
+
+        $results = [];
+        foreach ($apps as $app) {
+            $fileNo = trim((string) $app->file_no);
+            if ($fileNo === '' || isset($results[strtoupper($fileNo)]) || !$this->isLandFile($fileNo)) {
+                continue;
+            }
+            $detail = implode(' · ', array_filter([
+                trim((string) $app->applicant_name),
+                $app->plot_no ? 'Plot ' . trim((string) $app->plot_no) : null,
+                trim((string) $app->district),
+                trim((string) $app->lga),
+            ]));
+            $results[strtoupper($fileNo)] = [
+                'id' => $fileNo,
+                'text' => $fileNo . ($detail !== '' ? ' — ' . $detail : ''),
+                'app_id' => $app->id,
+            ];
+        }
+
+        return response()->json(['results' => array_values($results)]);
     }
 
     public function commissioningProgress(string $token)

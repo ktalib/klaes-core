@@ -41,8 +41,8 @@ class GdbCatalog
         }
     }
 
-    /** @return array{token:string, name:string, layers:array} */
-    public function open(UploadedFile $zip): array
+    /** @return array{token:string, name:string, layers:array} $tables: standalone tables listed too (geometry null). */
+    public function open(UploadedFile $zip, bool $tables = false): array
     {
         if (! PlanCheckGdb::available()) {
             throw new \RuntimeException('The Geodatabase reader (GDAL) is not installed on this server.');
@@ -93,7 +93,7 @@ class GdbCatalog
             throw new \InvalidArgumentException('No .gdb folder was found in that zip. Zip the whole .gdb folder.');
         }
 
-        $out = $this->run(['list', $dir . DIRECTORY_SEPARATOR . 'g.gdb'], 120);
+        $out = $this->run(array_merge(['list', $dir . DIRECTORY_SEPARATOR . 'g.gdb'], $tables ? ['--tables'] : []), 120);
         $list = json_decode($out, true);
         if (! is_array($list['layers'] ?? null)) {
             File::deleteDirectory($dir);

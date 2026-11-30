@@ -105,6 +105,10 @@ class ConfigurableEntriesController extends Controller
         'map-types' => ['label' => 'Map Types', 'icon' => 'map-pin', 'accent' => '#0e7490', 'tint' => '#ecfeff', 'route' => 'sdi.admin.map-types.index', 'group' => 'survey'],
         // Survey settings (CR 30102026, 2026-10-31): sharing ratios, Classmark, land rates, beacon prefixes.
         'survey-settings' => ['label' => 'Survey', 'icon' => 'compass', 'accent' => '#be185d', 'tint' => '#fdf2f8', 'group' => 'survey'],
+        // Plotting layer default fields (user, 2026-11-27): what every plotting layer's Points / Lines / Polygon carry.
+        'plotting-fields' => ['label' => 'Plotting Layer Fields', 'icon' => 'layers', 'accent' => '#be185d', 'tint' => '#fdf2f8', 'group' => 'survey'],
+        // Survey map versions (user, 2026-11-27): who may create geodatabase versions (App\Services\Survey\Gdb\VersionPolicy).
+        'survey-versions' => ['label' => 'Survey Versions', 'icon' => 'git-branch', 'accent' => '#1d4ed8', 'tint' => '#eff6ff', 'group' => 'survey'],
         // Survey compensation: the Farm Features catalogue (economic trees + cash crops, 2026-10-25).
         // Was "Economic Tree Rates", a link into Compensation Mgt; since 2026-11-18 it opens here as
         // a tab (farmFeatures() below) and Compensation Mgt is not lit up.
@@ -407,6 +411,8 @@ class ConfigurableEntriesController extends Controller
             'spa-bill-items' => $this->spaBillItemsData(),
             'bill-settings' => $this->billSettingsData($request),
             'survey-settings' => \App\Services\Survey\SurveySettings::tabData(),
+            'plotting-fields' => \App\Services\Survey\PlottingFieldDefaults::tabData(),
+            'survey-versions' => ['versionPolicy' => app(\App\Services\Survey\Gdb\VersionPolicy::class)->tabData()],
             'indexing-pay' => \App\Services\IndexingPay\IndexingPaySettings::tabData(),
         });
     }

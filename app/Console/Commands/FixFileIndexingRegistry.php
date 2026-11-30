@@ -2,8 +2,7 @@
 
 namespace App\Console\Commands;
 
-use App\Models\FileIndexing;
-use App\Services\RegistryDetector;
+use App\Services\FileIndexingRegistryRules;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -55,7 +54,7 @@ class FixFileIndexingRegistry extends Command
     /** @var array<int,array<string,mixed>> */
     protected array $logRows = [];
 
-    public function handle(RegistryDetector $detector): int
+    public function handle(FileIndexingRegistryRules $rules): int
     {
         $apply = (bool) $this->option('apply');
         $chunkSize = max(50, (int) $this->option('chunk'));
@@ -73,13 +72,13 @@ class FixFileIndexingRegistry extends Command
 
         $processed = 0;
 
-        $query->chunkById($chunkSize, function ($rows) use ($detector, $apply, $conn, &$processed, $limit) {
+        $query->chunkById($chunkSize, function ($rows) use ($rules, $apply, $conn, &$processed, $limit) {
             foreach ($rows as $row) {
                 if ($limit > 0 && $processed >= $limit) {
                     return false;
                 }
                 $processed++;
-                $this->auditRow($row, $detector, $apply, $conn);
+                $this->auditRow($row, $rules, $apply, $conn);
             }
             return true;
         });
@@ -92,56 +91,22 @@ class FixFileIndexingRegistry extends Command
         return self::SUCCESS;
     }
 
-    protected function auditRow(object $row, RegistryDetector $detector, bool $apply, $conn): void
+    protected function auditRow(object $row, FileIndexingRegistryRules $rules, bool $apply, $conn): void
     {
-        $candidate = $this->firstNonEmpty([$row->file_number, $row->temp_file_no, $row->mls_file_no]);
-        $detected = $detector->detect($candidate);
+        // Same rules as the FileIndexing model applies on every save (FileIndexingRegistryRules).
+        $result = $rules->corrections($row->file_number, $row->temp_file_no, $row->mls_file_no, $row->registry, $row->general_registry, $row->physical_registry);
 
-        if ($detected['registry'] === null) {
-            $this->counts[$detected['reason']] = ($this->counts[$detected['reason']] ?? 0) + 1;
+        if ($result['reason'] !== 'matched') {
+            $this->counts[$result['reason']] = ($this->counts[$result['reason']] ?? 0) + 1;
             return;
         }
 
-        $registryNumber = $detected['registry'];
-        $generalLabel = FileIndexing::detectRegistryFromFileNumber($candidate);
-
-        $updates = [];
-
-        // registry: always corrected to match the file number, whatever it currently holds.
-        $expectedRegistry = (string) $registryNumber;
-        $currentRegistry = trim((string) $row->registry);
-        if ($currentRegistry !== $expectedRegistry) {
-            $updates['registry'] = $expectedRegistry;
+        $updates = $result['updates'];
+        $candidate = $this->firstNonEmpty([$row->file_number, $row->temp_file_no, $row->mls_file_no]);
+        foreach ($updates as $field => $value) {
             $this->logRows[] = [
-                'id' => $row->id, 'file_number' => $candidate, 'field' => 'registry',
-                'old_value' => $row->registry, 'new_value' => $expectedRegistry,
-            ];
-        }
-
-        // general_registry: like `registry`, this is fully deterministic from the file
-        // number (FileIndexing::detectRegistryFromFileNumber), so — unlike physical_registry
-        // below — always enforce the canonical label. Historical data had every spelling
-        // variant under the sun ("Land Registry", "Land  Registry" w/ double space, and
-        // outright wrong categories like "Cadastral Registry" on RES/COM files) that a
-        // fill-only-when-empty rule would never have touched.
-        $currentGeneral = trim((string) $row->general_registry);
-        if ($generalLabel !== null && $currentGeneral !== $generalLabel) {
-            $updates['general_registry'] = $generalLabel;
-            $this->logRows[] = [
-                'id' => $row->id, 'file_number' => $candidate, 'field' => 'general_registry',
-                'old_value' => $row->general_registry, 'new_value' => $generalLabel,
-            ];
-        }
-
-        // physical_registry: only filled in when currently empty. SIT files map to the
-        // catalog's "SIT Registry" entry; the Lands family (RES/COM/IND/AG and their
-        // RC/CON- variants) maps to "Registry {N} - Land", matching physical_registries.name.
-        if (trim((string) $row->physical_registry) === '') {
-            $physicalLabel = $generalLabel === 'SIT Registry' ? 'SIT Registry' : "Registry {$registryNumber} - Land";
-            $updates['physical_registry'] = $physicalLabel;
-            $this->logRows[] = [
-                'id' => $row->id, 'file_number' => $candidate, 'field' => 'physical_registry',
-                'old_value' => $row->physical_registry, 'new_value' => $physicalLabel,
+                'id' => $row->id, 'file_number' => $candidate, 'field' => $field,
+                'old_value' => $row->{$field}, 'new_value' => $value,
             ];
         }
 

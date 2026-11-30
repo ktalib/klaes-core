@@ -1554,6 +1554,19 @@ class FileIndexingController extends Controller
                     $fcVersionsBefore[$fcId] = $fcVersions->capture(FcRecordVersions::FILE_NUMBER, $fcId);
                 }
 
+                // Registry from the file number (config/file_ranges.php), same rules as the FileIndexing model and
+                // `registry:fix-file-indexings`: this raw update skips the model, and the form's dropdown sends
+                // registries.name "Land  Registry", which re-broke ~730 rows a day after each fix (user 2026-11-25).
+                $registryFix = app(\App\Services\FileIndexingRegistryRules::class)->corrections(
+                    $updatePayload['file_number'] ?? $existingRecord->file_number ?? null,
+                    $updatePayload['temp_file_no'] ?? $existingRecord->temp_file_no ?? null,
+                    $updatePayload['mls_file_no'] ?? $existingRecord->mls_file_no ?? null,
+                    array_key_exists('registry', $updatePayload) ? $updatePayload['registry'] : ($existingRecord->registry ?? null),
+                    array_key_exists('general_registry', $updatePayload) ? $updatePayload['general_registry'] : ($existingRecord->general_registry ?? null),
+                    array_key_exists('physical_registry', $updatePayload) ? $updatePayload['physical_registry'] : ($existingRecord->physical_registry ?? null),
+                );
+                $updatePayload = array_merge($updatePayload, $registryFix['updates']);
+
                 // Update the main file indexing record
                 DB::connection('sqlsrv')->table('file_indexings')
                     ->where('id', $id)

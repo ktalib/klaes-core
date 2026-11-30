@@ -63,7 +63,7 @@ class MobileController extends Controller
      */
     public function dashboard()
     {
-        $offices = Office::where('is_active', true)
+        $offices = Office::where('is_active', true)->where('is_external', 0)
             ->orderBy('office_name')
             ->get(['id', 'office_code', 'office_name', 'office_abbreviation', 'department']);
 

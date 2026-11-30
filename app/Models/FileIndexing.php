@@ -303,6 +303,29 @@ class FileIndexing extends Model
             $model->digit_rank = SltrDigitRank::fromFileNumber($model->file_number);
         });
 
+        // Registry from the file number on every save (config/file_ranges.php, user 2026-11-25), so the nightly
+        // `registry:fix-file-indexings` stops finding the same rows again: the indexing form wrote registries.name
+        // "Land  Registry" and some paths left registry blank. Same rules as the command (FileIndexingRegistryRules).
+        // Only on a new row or when a number/registry field changes, and only fields the model actually loaded, so a
+        // partial select() can never blank-fill over a stored physical_registry.
+        static::saving(function (FileIndexing $model) {
+            $fields = ['file_number', 'temp_file_no', 'mls_file_no', 'registry', 'general_registry', 'physical_registry'];
+            if ($model->exists && ! $model->isDirty($fields)) {
+                return;
+            }
+
+            $attributes = $model->getAttributes();
+            $result = app(\App\Services\FileIndexingRegistryRules::class)->corrections(
+                $model->file_number, $model->temp_file_no, $model->mls_file_no,
+                $model->registry, $model->general_registry, $model->physical_registry
+            );
+            foreach ($result['updates'] as $field => $value) {
+                if (! $model->exists || array_key_exists($field, $attributes)) {
+                    $model->{$field} = $value;
+                }
+            }
+        });
+
         // Gender is required on the indexing form, but the form is not the only way
         // a row gets here: commissioning auto-indexes through FileIndexingService,
         // and batch paths never see a request. Those paths used to write null, which

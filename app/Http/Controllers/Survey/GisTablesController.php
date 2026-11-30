@@ -126,6 +126,44 @@ class GisTablesController extends Controller
     }
 
     /**
+     * Data Driven Pages (Kunle, 2026-11-25: "each of those plots forms a page"): every record of the index layer as a
+     * page, in the Sort Field's order: [fid, name, page number, rotation, scale]. Only the fields asked for are read
+     * (no shapes): the map fetches a page's shape and values when it goes to that page (rows?fids=).
+     */
+    public function pages(Request $request, string $layer)
+    {
+        [$db, $table, $cols] = $this->open($request, $layer);
+        $field = function (string $key) use ($request, $cols) {
+            $v = (string) $request->query($key, '');
+            abort_unless($v === '' || in_array($v, $cols, true), 422, 'Unknown field: ' . $v);
+
+            return $v;
+        };
+        $name = $field('name');
+        $sort = $field('sort');
+        $pageNo = $field('page');
+        $rotation = $field('rotation');
+        $scale = $field('scale');
+        $q = fn ($c) => $c === '' ? 'NULL' : '"' . $c . '"';
+
+        $order = 'fid';
+        if ($sort !== '') {
+            $dir = $request->query('dir') === 'desc' ? 'DESC' : 'ASC';
+            $col = $q($sort);
+            $numeric = $db->query("SELECT COUNT(*) FROM (SELECT $col v FROM \"$table\" WHERE $col IS NOT NULL AND $col <> '' LIMIT 500) WHERE v GLOB '*[^0-9.-]*'")->fetchColumn() == 0;
+            $order = "($col IS NULL OR $col = ''), " . ($numeric ? "CAST($col AS REAL)" : "$col COLLATE NOCASE") . " $dir, fid";   // blanks last
+        } elseif ($request->query('dir') === 'desc') {
+            $order = 'fid DESC';
+        }
+        $rows = $db->query("SELECT fid, {$q($name)}, {$q($pageNo)}, {$q($rotation)}, {$q($scale)} FROM \"$table\" ORDER BY $order")->fetchAll(PDO::FETCH_NUM);
+
+        return response()->json([
+            'total' => count($rows),
+            'rows' => array_map(fn ($r) => [(int) $r[0], $r[1], $r[2], $r[3], $r[4]], $rows),
+        ]);
+    }
+
+    /**
      * Up to 300 records by fid, with their values (in the table's columns) and, unless geom=0, their shapes: what
      * the row menu and Table Options act on (Flash, Zoom To, Identify, Copy, Export / Print of a selection, and the
      * selection drawn on the map).

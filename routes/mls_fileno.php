@@ -38,6 +38,8 @@ Route::prefix('/mls-fileno')->middleware(['auth'])->group(function () {
         ->where('token', '[A-Za-z0-9_-]{8,64}')
         ->name('mls-fileno.commissioning-progress');
     Route::get('/preview-tracking-id', [MlsFileNoController::class, 'previewTrackingId'])->name('mls-fileno.preview-tracking-id');
+    // Extension dropdown: land files with an approved Plot Extension application (never KANGIS).
+    Route::get('/extension-land-files', [MlsFileNoController::class, 'extensionLandFiles'])->name('mls-fileno.extension-land-files');
     // Serial initialization moved to System Admin → Configurable Entries →
     // Serial Initialization (ConfigurableEntriesController::initializeSerial).
     Route::post('/batch-records', [MlsFileNoController::class, 'getBatchRecords'])->name('mls-fileno.batch-records');

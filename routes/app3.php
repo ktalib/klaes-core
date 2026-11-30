@@ -1581,6 +1581,8 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/', [\App\Http\Controllers\PropertySearchController::class, 'index'])->name('index');
         Route::get('/stats', [\App\Http\Controllers\PropertySearchController::class, 'stats'])->name('stats');
         Route::get('/data', [\App\Http\Controllers\PropertySearchController::class, 'data'])->name('data');
+        // TP No. dropdown on the Property Records table (user, 2026-11-27).
+        Route::get('/tp-numbers', [\App\Http\Controllers\PropertySearchController::class, 'tpNumbers'])->name('tp-numbers');
         Route::get('/timeline', [\App\Http\Controllers\PropertySearchController::class, 'timeline'])->name('timeline');
         Route::get('/timeline-count', [\App\Http\Controllers\PropertySearchController::class, 'timelineCount'])->name('timeline-count');
     });

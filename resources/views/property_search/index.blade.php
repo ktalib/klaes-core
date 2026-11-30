@@ -330,6 +330,223 @@
             margin-bottom: 0.5rem;
         }
 
+        /* Search toolbar: general search, Plot No., TP No., Clear and Customize columns on one row. */
+        .ps-toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: flex-end;
+            gap: 0.75rem;
+            padding: 1rem 1rem 0.85rem;
+            border-bottom: 1px solid #e5e7eb;
+            background: #fff;
+        }
+
+        .ps-field {
+            display: flex;
+            flex-direction: column;
+            gap: 0.3rem;
+            width: 180px;
+        }
+
+        .ps-field-grow {
+            flex: 1 1 260px;
+            max-width: 380px;
+            width: auto;
+        }
+
+        .ps-field label {
+            font-size: 0.68rem;
+            font-weight: 600;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            color: #6b7280;
+        }
+
+        .ps-input {
+            display: flex;
+            align-items: center;
+            height: 2.25rem;
+            border: 1px solid #d1d5db;
+            border-radius: 0.5rem;
+            background: #fff;
+            transition: border-color 0.15s, box-shadow 0.15s;
+        }
+
+        .ps-input:focus-within {
+            border-color: #2563eb;
+            box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+        }
+
+        .ps-input.is-active {
+            border-color: #93c5fd;
+            background: #eff6ff;
+        }
+
+        .ps-input svg {
+            width: 1rem;
+            height: 1rem;
+            margin-left: 0.65rem;
+            flex-shrink: 0;
+            fill: none;
+            stroke: #9ca3af;
+            stroke-width: 2;
+            stroke-linecap: round;
+        }
+
+        .ps-input-tag {
+            margin-left: 0.5rem;
+            padding: 0.05rem 0.35rem;
+            border-radius: 0.3rem;
+            background: #f3f4f6;
+            color: #6b7280;
+            font-size: 0.68rem;
+            font-weight: 700;
+            flex-shrink: 0;
+        }
+
+        .ps-input input {
+            flex: 1;
+            min-width: 0;
+            height: 100%;
+            border: 0;
+            outline: 0;
+            background: transparent;
+            padding: 0 0.65rem 0 0.5rem;
+            font-size: 0.875rem;
+            color: #111827;
+        }
+
+        /* TP No. dropdown: the TP numbers on record, searchable; the list is fixed-positioned so the
+           table box's overflow does not clip it. */
+        .ps-field-tp {
+            width: 220px;
+        }
+
+        .ps-combo,
+        .ps-combo input {
+            cursor: pointer;
+        }
+
+        .ps-combo .ps-combo-chevron {
+            margin: 0 0.55rem 0 0;
+            transition: transform 0.15s;
+        }
+
+        .ps-combo[aria-expanded="true"] .ps-combo-chevron {
+            transform: rotate(180deg);
+        }
+
+        .ps-tp-list {
+            position: fixed;
+            z-index: 60;
+            max-height: 320px;
+            overflow-y: auto;
+            margin: 0;
+            padding: 0.25rem;
+            list-style: none;
+            background: #fff;
+            border: 1px solid #d1d5db;
+            border-radius: 0.5rem;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.12);
+        }
+
+        .ps-tp-list[hidden] {
+            display: none;
+        }
+
+        .ps-tp-list li {
+            display: flex;
+            justify-content: space-between;
+            gap: 0.75rem;
+            padding: 0.4rem 0.6rem;
+            border-radius: 0.35rem;
+            font-size: 0.82rem;
+            color: #111827;
+            cursor: pointer;
+        }
+
+        .ps-tp-list li.is-current,
+        .ps-tp-list li:hover {
+            background: #eff6ff;
+        }
+
+        .ps-tp-list li.is-selected {
+            font-weight: 600;
+            color: #1d4ed8;
+        }
+
+        .ps-tp-list li .ps-tp-count {
+            color: #9ca3af;
+            font-size: 0.72rem;
+        }
+
+        .ps-tp-list li.ps-tp-note {
+            color: #6b7280;
+            cursor: default;
+            background: none;
+            font-size: 0.75rem;
+        }
+
+        .ps-clear {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            height: 2.25rem;
+            padding: 0 0.8rem;
+            border: 1px solid #d1d5db;
+            border-radius: 0.5rem;
+            background: #fff;
+            color: #374151;
+            font-size: 0.8rem;
+            font-weight: 600;
+        }
+
+        .ps-clear[hidden] {
+            display: none;
+        }
+
+        .ps-clear:hover {
+            background: #f3f4f6;
+        }
+
+        .ps-clear svg {
+            width: 0.85rem;
+            height: 0.85rem;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 2.5;
+            stroke-linecap: round;
+        }
+
+        .ps-toolbar-end {
+            margin-left: auto;
+            display: flex;
+            align-items: flex-end;
+        }
+
+        .ps-toolbar-end .klaes-columns-toolbar {
+            padding: 0;
+        }
+
+        .ps-toolbar-end .klaes-columns-button {
+            height: 2.25rem;
+            padding: 0 0.9rem;
+            border-radius: 0.5rem;
+            font-size: 0.8rem;
+        }
+
+        @media (max-width: 640px) {
+            .ps-field,
+            .ps-field-grow {
+                flex: 1 1 100%;
+                max-width: none;
+            }
+
+            .ps-toolbar-end {
+                margin-left: 0;
+            }
+        }
+
         .ps-table-wrap .dataTables_info,
         .ps-table-wrap .dataTables_paginate {
             margin-top: 0.75rem;
@@ -420,11 +637,44 @@
             </section>
 
             <div class="ps-table-wrap">
+                <div class="ps-toolbar" role="search">
+                    <div class="ps-field ps-field-grow">
+                        <label for="ps-filter-search">Search records</label>
+                        <div class="ps-input">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                            <input type="search" id="ps-filter-search" autocomplete="off" placeholder="File number, party, type, location...">
+                        </div>
+                    </div>
+                    <div class="ps-field">
+                        <label for="ps-filter-plot-no">Plot No.</label>
+                        <div class="ps-input">
+                            <span class="ps-input-tag">#</span>
+                            <input type="search" id="ps-filter-plot-no" autocomplete="off" placeholder="e.g. 2264">
+                        </div>
+                    </div>
+                    <div class="ps-field ps-field-tp">
+                        <label for="ps-filter-tp-no">TP No.</label>
+                        <div class="ps-input ps-combo" id="ps-tp-combo" aria-expanded="false">
+                            <span class="ps-input-tag">TP</span>
+                            <input type="text" id="ps-filter-tp-no" role="combobox" aria-autocomplete="list" aria-expanded="false"
+                                aria-controls="ps-tp-list" autocomplete="off" placeholder="Select TP No.">
+                            <svg class="ps-combo-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        </div>
+                        <ul id="ps-tp-list" class="ps-tp-list" role="listbox" aria-label="TP numbers" hidden></ul>
+                    </div>
+                    <button type="button" id="ps-filter-clear" class="ps-clear" hidden>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                        Clear
+                    </button>
+                    <div class="ps-toolbar-end" id="ps-toolbar-end"></div>
+                </div>
                 <div class="overflow-x-auto">
                     <table id="property-search-table" class="min-w-full text-sm text-left">
                         <thead>
                             <tr>
                                 <th>File Number</th>
+                                <th>Plot No.</th>
+                                <th>TP No.</th>
                                 <th>Party 1</th>
                                 <th>Party 2</th>
                                 <th>Transaction Type</th>
@@ -437,7 +687,7 @@
                         </thead>
                         <tbody>
                             <tr>
-                                <td colspan="9" class="p-6 text-center text-sm text-gray-500">Loading records...</td>
+                                <td colspan="11" class="p-6 text-center text-sm text-gray-500">Loading records...</td>
                             </tr>
                         </tbody>
                     </table>
@@ -559,15 +809,27 @@
                 }
             };
 
-            $('#property-search-table').DataTable({
+            const plotNoInput = document.getElementById('ps-filter-plot-no');
+            const tpNoInput = document.getElementById('ps-filter-tp-no');
+            // The TP No. chosen from the dropdown (a tp_lookups TP; the server matches its spellings). Typing in the box only narrows the list; the table is
+            // filtered by that TP No. alone once one is picked (user, 2026-11-27).
+            let selectedTp = '';
+
+            const psTable = $('#property-search-table').DataTable({
                 processing: true,
                 serverSide: true,
                 ajax: {
                     url: "{{ route('property-search.data') }}",
+                    data: (d) => {
+                        d.plot_no = plotNoInput.value.trim();
+                        d.tp_no = selectedTp;
+                    },
                 },
                 pageLength: 25,
                 lengthChange: false,
-                order: [[6, 'desc']],
+                // The search box lives in .ps-toolbar with Plot No. / TP No., so DataTables' own is left out.
+                dom: 'rtip',
+                order: [[8, 'desc']],
                 columns: [
                     {
                         data: 'file_number',
@@ -595,6 +857,9 @@
                             `;
                         }
                     },
+                    // Plot No. and TP No. follow the File Number (user, 2026-11-27).
+                    { data: 'plot_no', render: (d) => escapeHtml(d || 'N/A') },
+                    { data: 'tp_no', render: (d) => escapeHtml(d || 'N/A') },
                     { data: 'party_1', createdCell: (td) => td.classList.add('col-party'), render: (d) => `<span title="${escapeHtml(d||'')}">${escapeHtml(d || '-')}</span>` },
                     { data: 'party_2', createdCell: (td) => td.classList.add('col-party'), render: (d) => `<span title="${escapeHtml(d||'')}">${escapeHtml(d || '-')}</span>` },
                     {
@@ -624,6 +889,166 @@
             });
 
             loadStats();
+
+            // Toolbar search (general, Plot No., TP No.): redraw from page 1 shortly after typing stops.
+            const searchInput = document.getElementById('ps-filter-search');
+            const clearButton = document.getElementById('ps-filter-clear');
+            // Typed filters; the TP No. dropdown redraws only when a TP No. is picked or cleared (below).
+            const filterInputs = [searchInput, plotNoInput];
+            const syncFilterState = () => {
+                let any = selectedTp !== '';
+                filterInputs.forEach((input) => {
+                    const active = input.value.trim() !== '';
+                    input.closest('.ps-input').classList.toggle('is-active', active);
+                    any = any || active;
+                });
+                tpNoInput.closest('.ps-input').classList.toggle('is-active', selectedTp !== '');
+                clearButton.hidden = !any;
+            };
+            let filterTimer = null;
+            filterInputs.forEach((input) => {
+                input.addEventListener('input', () => {
+                    syncFilterState();
+                    clearTimeout(filterTimer);
+                    filterTimer = setTimeout(() => psTable.search(searchInput.value.trim()).draw(), 400);
+                });
+                input.addEventListener('keydown', (ev) => {
+                    if (ev.key !== 'Enter') return;
+                    clearTimeout(filterTimer);
+                    psTable.search(searchInput.value.trim()).draw();
+                });
+            });
+            clearButton.addEventListener('click', () => {
+                filterInputs.forEach((input) => { input.value = ''; });
+                selectedTp = '';
+                closeTpList();
+                syncFilterState();
+                clearTimeout(filterTimer);
+                psTable.search('').draw();
+                searchInput.focus();
+            });
+
+            // ── TP No. dropdown ──
+            const tpCombo = document.getElementById('ps-tp-combo');
+            const tpList = document.getElementById('ps-tp-list');
+            let tpOptions = null;       // [{tp, n}] once loaded
+            let tpShown = [];
+            let tpCurrent = -1;
+            const loadTpOptions = async () => {
+                if (tpOptions) return tpOptions;
+                try {
+                    const res = await fetch("{{ route('property-search.tp-numbers') }}", { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' } });
+                    const json = await res.json();
+                    tpOptions = Array.isArray(json?.data) ? json.data : null;
+                } catch (_error) {
+                    tpOptions = null;
+                }
+                return tpOptions;
+            };
+            const placeTpList = () => {
+                const r = tpCombo.getBoundingClientRect();
+                tpList.style.left = `${r.left}px`;
+                tpList.style.top = `${r.bottom + 4}px`;
+                tpList.style.width = `${Math.max(r.width, 260)}px`;
+            };
+            const highlightTp = (i) => {
+                const items = tpList.querySelectorAll('li[data-tp-index]');
+                items.forEach((li) => li.classList.remove('is-current'));
+                tpCurrent = Math.max(-1, Math.min(i, items.length - 1));
+                if (tpCurrent >= 0) {
+                    items[tpCurrent].classList.add('is-current');
+                    items[tpCurrent].scrollIntoView({ block: 'nearest' });
+                }
+            };
+            const renderTpList = async () => {
+                if (!tpOptions) tpList.innerHTML = '<li class="ps-tp-note">Loading TP numbers...</li>';
+                const options = await loadTpOptions();
+                if (!options) {
+                    tpList.innerHTML = '<li class="ps-tp-note">Could not load the TP numbers.</li>';
+                    return;
+                }
+                const typed = tpNoInput.value.trim().toUpperCase();
+                const term = typed === selectedTp.toUpperCase() ? '' : typed;
+                const matches = term ? options.filter((o) => o.tp.toUpperCase().includes(term)) : options;
+                tpShown = matches.slice(0, 300);
+                if (!tpShown.length) {
+                    tpList.innerHTML = '<li class="ps-tp-note">No TP No. matches.</li>';
+                    return;
+                }
+                tpList.innerHTML = tpShown.map((o, i) => `<li role="option" data-tp-index="${i}" class="${o.tp === selectedTp ? 'is-selected' : ''}" aria-selected="${o.tp === selectedTp}">`
+                    + `<span>${escapeHtml(o.tp)}</span><span class="ps-tp-count">${Number(o.n).toLocaleString()}</span></li>`).join('')
+                    + (matches.length > tpShown.length ? `<li class="ps-tp-note">${(matches.length - tpShown.length).toLocaleString()} more: type to narrow the list.</li>` : '');
+                highlightTp(term ? 0 : -1);
+            };
+            const openTpList = () => {
+                placeTpList();
+                tpList.hidden = false;
+                tpCombo.setAttribute('aria-expanded', 'true');
+                tpNoInput.setAttribute('aria-expanded', 'true');
+                renderTpList();
+            };
+            // A function declaration: the Clear button above calls it.
+            function closeTpList() {
+                tpList.hidden = true;
+                tpCombo.setAttribute('aria-expanded', 'false');
+                tpNoInput.setAttribute('aria-expanded', 'false');
+                // Text that is not the chosen TP No. is put back, so the box always shows what filters the table.
+                tpNoInput.value = selectedTp;
+            }
+            const chooseTp = (tp) => {
+                const changed = tp !== selectedTp;
+                selectedTp = tp;
+                closeTpList();
+                syncFilterState();
+                if (changed) psTable.draw();
+            };
+            tpCombo.addEventListener('click', () => { if (tpList.hidden) { openTpList(); tpNoInput.focus(); } });
+            tpNoInput.addEventListener('input', () => {
+                if (tpList.hidden) openTpList(); else renderTpList();
+                // Emptying the box drops the TP No. filter.
+                if (tpNoInput.value.trim() === '' && selectedTp !== '') {
+                    selectedTp = '';
+                    syncFilterState();
+                    psTable.draw();
+                }
+            });
+            tpNoInput.addEventListener('keydown', (ev) => {
+                if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+                    ev.preventDefault();
+                    if (tpList.hidden) { openTpList(); return; }
+                    highlightTp(tpCurrent + (ev.key === 'ArrowDown' ? 1 : -1));
+                } else if (ev.key === 'Enter') {
+                    ev.preventDefault();
+                    if (!tpList.hidden && tpCurrent >= 0 && tpShown[tpCurrent]) chooseTp(tpShown[tpCurrent].tp);
+                } else if (ev.key === 'Escape') {
+                    closeTpList();
+                }
+            });
+            tpList.addEventListener('mousedown', (ev) => {
+                const li = ev.target.closest('li[data-tp-index]');
+                if (!li) return;
+                ev.preventDefault();
+                chooseTp(tpShown[Number(li.dataset.tpIndex)].tp);
+            });
+            document.addEventListener('click', (ev) => {
+                if (!tpList.hidden && !tpCombo.contains(ev.target) && !tpList.contains(ev.target)) closeTpList();
+            });
+            window.addEventListener('resize', () => { if (!tpList.hidden) placeTpList(); });
+            document.addEventListener('scroll', () => { if (!tpList.hidden) placeTpList(); }, true);
+
+            // The shared Customize columns button (public/js/table-columns.js) is placed above the table;
+            // move it to the end of the toolbar so all the table controls sit on one row. That script rebuilds
+            // its button when the table re-initialises, so keep watching and move each new one.
+            const toolbarEnd = document.getElementById('ps-toolbar-end');
+            const tableScroll = document.getElementById('property-search-table').closest('.overflow-x-auto');
+            const adoptColumnsButton = () => {
+                const columnsBar = tableScroll.querySelector(':scope > .klaes-columns-toolbar');
+                if (!columnsBar) return;
+                toolbarEnd.querySelectorAll('.klaes-columns-toolbar').forEach((old) => old.remove());
+                toolbarEnd.appendChild(columnsBar);
+            };
+            adoptColumnsButton();
+            new MutationObserver(adoptColumnsButton).observe(tableScroll, { childList: true });
 
             // Open the timeline card from the file number or its badge.
             document.getElementById('property-search-table').addEventListener('click', (ev) => {

@@ -2287,6 +2287,18 @@ class FileNumberApiController extends Controller
                 });
             }
 
+            // ?land_only=1 — land files only: indexed in the Lands Registry under a land (MLS)
+            // number, never a KANGIS / SLTR / ST / SIT / DCIV number (Parcel Update dropdowns,
+            // user 2026-11-25).
+            if ($request->boolean('land_only')) {
+                $query->whereRaw("UPPER(REPLACE(ISNULL(general_registry, ''), ' ', '')) IN ('LANDSREGISTRY', 'LANDREGISTRY')")
+                    ->whereRaw("LTRIM(RTRIM(ISNULL(file_number, ''))) <> ''")
+                    ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0));
+                foreach (['MLKN%', 'KNML%', 'KNGP%', 'KN[0-9]%', 'KN %', 'KN-%', 'MNKL%', 'GKN%', 'ST-%', 'SLTR%', 'SLRT%', 'SIT%', 'DCIV%', 'LPCC%'] as $notLand) {
+                    $query->whereRaw('UPPER(LTRIM(file_number)) NOT LIKE ?', [$notLand]);
+                }
+            }
+
             // A row with no number in any column is unusable in the dropdown.
             $query->where(function ($q) use ($numberColumns) {
                 foreach ($numberColumns as $col) {

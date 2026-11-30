@@ -2661,18 +2661,24 @@ async function loadFsDigital(fileNo, registry = null) {
       const r = await api(DIG_REGISTRY_URL, { method: 'POST', body: JSON.stringify({ file_no: fileNo, registry }) });
       if (r && r.available && Array.isArray(r.files)) files = r.files;
     }
+    let source = { label: 'File Digital Library', folder: '' };
     if (!files.length) {
-      const d = await api(DIG_DIGITAL_URL, { method: 'POST', body: JSON.stringify({ file_no: fileNo }) });
+      // with_correspondence: the Correspondence File comes too, kept apart below, as on Quick Search web (2026-11-27).
+      const d = await api(DIG_DIGITAL_URL, { method: 'POST', body: JSON.stringify({ file_no: fileNo, with_correspondence: 1 }) });
       files = (d && d.available && Array.isArray(d.files)) ? d.files : [];
+      source = { label: (d && d.source) || 'File Digital Library', folder: (d && d.folder) || '' };
     }
     if (files.length) files = await pruneMissing(files);
     // A new search replaced the result while this loaded: don't show this file's
     // pages on the next file's result.
     if (!box.isConnected) return;
+    digAll = files;
     digFiles = files;
+    digSource = source;
     renderFsDigital();
   } catch (e) {
     if (!box.isConnected) return;
+    digAll = [];
     digFiles = [];
     box.innerHTML = `<div class="dig-empty"><i class="fas fa-exclamation-circle"></i> Could not load the digital file.</div>`;
   }
@@ -2695,29 +2701,54 @@ async function pruneMissing(files) {
 
 const isImgFile = f => DIG_IMG.includes((f.ext || '').toLowerCase());
 
+// A file's Correspondence File (Cadastral folders, same number) is kept apart from the Main File: two cards, each
+// opening its own gallery, as Quick Search web and View Scanned File do (2026-11-27).
+const DIG_CORRESPONDENCE = 'Correspondence File';
+let digAll = [], digSource = { label: 'File Digital Library', folder: '' };
 function renderFsDigital() {
   digStripBuilt = false;
   const box = document.getElementById('fsDigital');
   if (!box) return;
-  if (!digFiles.length) {
+  if (!digAll.length) {
     box.innerHTML = `<div class="dig-empty"><i class="fas fa-folder-open"></i> No digital copy found in the library for this file.</div>`;
     return;
   }
-  const cover = digFiles[0];
-  const n = digFiles.length;
-  const coverInner = isImgFile(cover)
-    ? `<img src="${esc(cover.url)}" alt="cover" loading="lazy" onerror="this.parentNode.innerHTML='<i class=\\'fas fa-images\\'></i>'">`
-    : `<i class="fas fa-file-${cover.ext === 'pdf' ? 'pdf' : 'alt'}"></i>`;
-  box.innerHTML =
-    `<div class="dig-cover" onclick="openDigViewer(0)">
+  const mainFiles = digAll.filter(f => f.category !== DIG_CORRESPONDENCE);
+  const corrFiles = digAll.filter(f => f.category === DIG_CORRESPONDENCE);
+  const pages = n => `${n} page${n > 1 ? 's' : ''}`;
+  const card = (key, files, heading, title, detail, colour) => {
+    const cover = files[0];
+    const coverInner = isImgFile(cover)
+      ? `<img src="${esc(cover.url)}" alt="cover" loading="lazy" onerror="this.parentNode.innerHTML='<i class=\\'fas fa-images\\'></i>'">`
+      : `<i class="fas fa-file-${cover.ext === 'pdf' ? 'pdf' : 'alt'}"></i>`;
+    return `<div class="dig-cover" data-dig-open="${key}" style="border-left:4px solid ${colour};">
        <div class="dig-cover-stack"><div class="dig-cover-page">${coverInner}</div></div>
        <div class="dig-cover-meta">
-         <div class="dig-cover-title"><i class="fas fa-images"></i> File Digital Library</div>
-         <div class="dig-cover-sub">${n} page${n > 1 ? 's' : ''} in the digital library</div>
+         <div style="font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:${colour};">${esc(heading)}</div>
+         <div class="dig-cover-title"><i class="fas fa-images"></i> ${esc(title)}</div>
+         <div class="dig-cover-sub">${detail}</div>
          <div class="dig-cover-cta"><i class="fas fa-expand"></i> Tap to open gallery</div>
        </div>
        <i class="fas fa-chevron-right dig-cover-chev"></i>
      </div>`;
+  };
+  const parts = [];
+  if (mainFiles.length) {
+    const where = digSource.label === 'File Digital Library' ? 'in the digital library' : (digSource.folder ? 'in ' + esc(digSource.folder) : 'scanned');
+    parts.push(card('main', mainFiles, 'Main File', digSource.label, `${pages(mainFiles.length)} ${where}`, '#059669'));
+  } else {
+    parts.push(`<div style="font-size:11px;padding:9px 11px;border-radius:10px;border:1px solid #fcd34d;background:rgba(251,191,36,.12);color:#b45309;">No Main File scan was found for this number. Only the Correspondence File has been scanned.</div>`);
+  }
+  if (corrFiles.length) {
+    const folder = corrFiles[0].folder ? 'in ' + esc(corrFiles[0].folder) : 'scanned';
+    parts.push(card('corr', corrFiles, 'Correspondence File', DIG_CORRESPONDENCE, `${pages(corrFiles.length)} ${folder} · kept apart from the Main File`, '#d97706'));
+  }
+  box.innerHTML = `<div style="display:flex;flex-direction:column;gap:8px;">${parts.join('')}</div>`;
+  box.querySelectorAll('[data-dig-open]').forEach(el => el.addEventListener('click', () => {
+    digFiles = el.dataset.digOpen === 'corr' ? corrFiles : mainFiles;
+    digStripBuilt = false;
+    openDigViewer(0);
+  }));
 }
 
 function openDigViewer(i) {

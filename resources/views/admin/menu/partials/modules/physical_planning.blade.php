@@ -351,6 +351,15 @@
         </div>
       @endif
 
+      {{-- Digital Map (Kunle, first Plot Fabric recording: "extend this digital map for physical planning"; user
+           2026-11-29): the Digital Map in Physical Planning mode, where Create Feature makes a Charting layer (Physical
+           Planning). Everyone who sees Physical Planning; ?url=pp lights this entry. --}}
+      <a href="{{ route('survey-module.tools.digital-map') }}?url=pp"
+        class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') && request('url') === 'pp' ? 'active' : '' }}">
+        <i data-lucide="map" class="h-4 w-4 text-red-500"></i>
+        <span>Digital Map</span>
+      </a>
+
       {{-- i. Digital Archive --}}
       @if($hasRole('PP - Digital Archive'))
       <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"

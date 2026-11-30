@@ -29,7 +29,7 @@ class FileMovementUnitsController extends Controller
     /** The departments File Movement knows (offices.department). */
     public static function departments(): array
     {
-        return DB::connection('sqlsrv')->table('offices')->where('is_active', 1)->whereNotNull('department')
+        return DB::connection('sqlsrv')->table('offices')->where('is_external', 0)->where('is_active', 1)->whereNotNull('department')
             ->distinct()->orderBy('department')->pluck('department')
             ->map(fn ($d) => trim((string) $d))->filter()->unique(fn ($d) => mb_strtolower($d))->values()->all();
     }

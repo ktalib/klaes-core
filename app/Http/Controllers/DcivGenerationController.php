@@ -1283,42 +1283,50 @@ class DcivGenerationController extends Controller
     }
 
     /**
-     * Return EDMS files for a given DCIV file number from DCIV_Registry folder.
+     * Return EDMS files for a given DCIV file number: the EDMS upload folder (UPLOAD\DCIV_Registry) and, as well,
+     * the Blind Scan folder (BLIND_SCAN\DCIV_Registry_Raw), where e.g. LPCC-2021-404's scan sits (user 2026-11-25).
      */
     public function getEdmsFiles($fileNumber)
     {
         try {
             $fileNumber = strtoupper(trim($fileNumber));
-            $basePath = file_storage_path('app/public/EDMS/UPLOAD/DCIV_Registry');
-            $folderPath = $basePath . DIRECTORY_SEPARATOR . $fileNumber;
-
-            if (!is_dir($folderPath)) {
-                return response()->json(['has_files' => false, 'file_number' => $fileNumber, 'files' => []]);
-            }
+            $sources = [
+                'EDMS/UPLOAD/DCIV_Registry' => 'EDMS Upload',
+                'EDMS/BLIND_SCAN/DCIV_Registry_Raw' => 'Blind Scan',
+            ];
 
             $files = [];
-            $realBase = realpath($basePath);
+            foreach ($sources as $publicDir => $sourceLabel) {
+                $basePath = file_storage_path('app/public/' . $publicDir);
+                $folderPath = $basePath . DIRECTORY_SEPARATOR . $fileNumber;
+                $realBase = realpath($basePath);
+                if (!$realBase || !is_dir($folderPath)) {
+                    continue;
+                }
 
-            $iterator = new \RecursiveIteratorIterator(
-                new \RecursiveDirectoryIterator($folderPath, \RecursiveDirectoryIterator::SKIP_DOTS),
-                \RecursiveIteratorIterator::SELF_FIRST
-            );
+                $iterator = new \RecursiveIteratorIterator(
+                    new \RecursiveDirectoryIterator($folderPath, \RecursiveDirectoryIterator::SKIP_DOTS),
+                    \RecursiveIteratorIterator::SELF_FIRST
+                );
 
-            foreach ($iterator as $file) {
-                if ($file->isFile()) {
-                    $realPath = $file->getRealPath();
-                    // Security: ensure path stays within expected base directory
-                    if ($realBase && strpos($realPath, $realBase) !== 0) {
+                foreach ($iterator as $file) {
+                    if (!$file->isFile()) {
                         continue;
                     }
-                    $relativePath = str_replace($basePath . DIRECTORY_SEPARATOR, '', $realPath);
+                    $realPath = $file->getRealPath();
+                    // Security: ensure path stays within expected base directory
+                    if (strpos($realPath, $realBase) !== 0) {
+                        continue;
+                    }
+                    $relativePath = ltrim(substr($realPath, strlen($realBase)), '\\/');
                     $ext = strtolower(pathinfo($realPath, PATHINFO_EXTENSION));
-                    $url = asset('storage/EDMS/UPLOAD/DCIV_Registry/' . str_replace(DIRECTORY_SEPARATOR, '/', $relativePath));
+                    $url = asset('storage/' . $publicDir . '/' . implode('/', array_map('rawurlencode', preg_split('#[\\\\/]+#', $relativePath))));
                     $files[] = [
                         'name' => $file->getFilename(),
                         'url' => $url,
                         'type' => in_array($ext, ['jpg', 'jpeg', 'png', 'gif', 'webp']) ? 'image' : ($ext === 'pdf' ? 'pdf' : 'other'),
                         'ext' => $ext,
+                        'source' => $sourceLabel,
                     ];
                 }
             }

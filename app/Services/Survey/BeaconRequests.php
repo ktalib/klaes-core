@@ -83,6 +83,12 @@ class BeaconRequests
         $evidencePath = null;
         try {
             $request = $this->db()->transaction(function () use ($account, $data, $paymentEvidence, &$evidencePath) {
+                // A resend after a network error made BRQ-2026-0006/0007 (user, 2026-11-29). The account row is
+                // locked so two sends queue here, and the second finds the first.
+                $this->db()->table('surveyor_portal_accounts')->where('id', $account->id)->lockForUpdate()->first(['id']);
+                if ($same = $this->recentSame($account, $data)) {
+                    throw new DuplicateBeaconRequest($same);
+                }
                 $request = $this->create($data + [
                     'source' => SurveyBeaconRequest::SOURCE_PORTAL,
                     'surveyor_portal_account_id' => $account->id,
@@ -118,6 +124,22 @@ class BeaconRequests
         $this->notify->requestSubmitted($request);
 
         return $request;
+    }
+
+    /** The account's request with the same details sent in the last 10 minutes, if any. */
+    private function recentSame(SurveyorPortalAccount $account, array $data): ?SurveyBeaconRequest
+    {
+        $q = SurveyBeaconRequest::query()
+            ->where('surveyor_portal_account_id', $account->id)
+            ->where('source', SurveyBeaconRequest::SOURCE_PORTAL)
+            ->where('created_at', '>=', now()->subMinutes(10))
+            ->where('quantity', (int) $data['quantity']);
+        foreach (['request_type', 'layout_type', 'job_no', 'plot_no', 'tp_no', 'district', 'lga', 'payment_date'] as $k) {
+            filled($data[$k] ?? null) ? $q->where($k, $data[$k]) : $q->whereNull($k);
+        }
+        filled($data['amount_paid'] ?? null) ? $q->where('amount_paid', round((float) $data['amount_paid'], 2)) : $q->whereNull('amount_paid');
+
+        return $q->orderByDesc('id')->first();
     }
 
     /** From a Cadastral I to S: the job's surveyor, firm and location. Cadastral's I to S are private. */
@@ -234,6 +256,21 @@ class BeaconRequests
         $this->notify->requestRejected($request);
 
         return $request;
+    }
+
+    /** Soft-delete a Submitted or Rejected request. Issued numbers live in the Beacon Register, so those requests stay. */
+    public function delete(SurveyBeaconRequest $request, string $reason): SurveyBeaconRequest
+    {
+        return $this->db()->transaction(function () use ($request, $reason) {
+            $q = SurveyBeaconRequest::query()->lockForUpdate()->findOrFail($request->id);
+            if (! in_array($q->status, [SurveyBeaconRequest::SUBMITTED, SurveyBeaconRequest::REJECTED], true) || $q->lines()->exists()) {
+                throw ValidationException::withMessages(['request' => "{$q->request_no} is {$q->status} with beacon numbers, so it cannot be deleted."]);
+            }
+            $q->update(['review_note' => mb_substr(trim('Deleted: ' . $reason . ($q->review_note ? " | {$q->review_note}" : '')), 0, 1000)]);
+            $q->delete();
+
+            return $q;
+        });
     }
 
     public function accept(SurveyBeaconRequest $request): SurveyBeaconRequest

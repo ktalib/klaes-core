@@ -38,6 +38,46 @@ class SurveySettingsController extends Controller
         return DB::connection('sqlsrv');
     }
 
+    /**
+     * Configurable Entries > Plotting Layer Fields (2026-11-27): one part's default fields (Points, Lines or Polygon).
+     * Every plotting layer is brought in line at once (aliases, lengths, defaults, extra fields added); see
+     * App\Services\Survey\PlottingFieldDefaults for what reaches existing layers and what only new ones.
+     */
+    public function savePlottingFields(Request $r, string $role)
+    {
+        $this->authorizeAdmin();
+        $r->validate(['rows' => 'present|array|max:80', 'kind' => 'nullable|in:plotting,charting,planning,building']);
+        $kind = in_array($r->input('kind'), ['charting', 'planning', 'building'], true) ? $r->input('kind') : 'plotting';
+        $part = $kind === 'building' ? 'Building layer (KADCA)' : ($kind === 'planning' ? 'Charting layer (Physical Planning)' : ($kind === 'charting' ? 'e-Charting ' : '') . ucfirst($role));
+
+        return $this->attempt(function () use ($r, $role, $part, $kind) {
+            try {
+                $n = app(\App\Services\Survey\PlottingFieldDefaults::class)->save($role, (array) $r->input('rows', []), Auth::id(), $kind);
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                throw WorkflowGuardException::because(collect($e->errors())->flatten()->first() ?: 'The fields could not be saved.');
+            }
+            return "{$part} fields saved. " . ($n ? "{$n} plotting layer part(s) brought in line." : 'No existing plotting layer needed a change.');
+        }, "{$part} fields saved.", route('configurable-entries.index', ['tab' => 'plotting-fields', 'kind' => $kind]));
+    }
+
+    /** Configurable Entries > Survey Versions (2026-11-27): who may create survey map versions. */
+    public function saveVersionPolicy(Request $r)
+    {
+        $this->authorizeAdmin();
+        $r->validate(['mode' => ['required', Rule::in(array_keys(\App\Services\Survey\Gdb\VersionPolicy::MODES))]]);
+
+        return $this->attempt(function () use ($r) {
+            try {
+                app(\App\Services\Survey\Gdb\VersionPolicy::class)->save((string) $r->input('mode'), Auth::id());
+            } catch (\Illuminate\Validation\ValidationException $e) {
+                throw WorkflowGuardException::because(collect($e->errors())->flatten()->first() ?: 'The setting could not be saved.');
+            }
+            Log::info('Survey version create mode set', ['mode' => $r->input('mode'), 'by' => Auth::id()]);
+
+            return 'Saved: ' . \App\Services\Survey\Gdb\VersionPolicy::MODES[$r->input('mode')] . '.';
+        }, 'Saved.', route('configurable-entries.index', ['tab' => 'survey-versions']));
+    }
+
     public function save(Request $r, string $list, ?int $id = null)
     {
         $this->authorizeAdmin();

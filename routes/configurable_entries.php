@@ -78,6 +78,13 @@ Route::middleware(['auth'])->prefix('system-admin/configurable-entries')->name('
     Route::post('/survey/{list}/{id}/toggle', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'toggle'])->whereIn('list', $surveyLists)->whereNumber('id')->name('survey.toggle');
     Route::post('/survey/{list}/{id}/delete', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'delete'])->whereIn('list', $surveyLists)->whereNumber('id')->name('survey.delete');
 
+    // Plotting Layer Fields (2026-11-27): the default fields of every plotting layer's Points / Lines / Polygon.
+    Route::post('/plotting-fields/{role}', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'savePlottingFields'])
+        ->whereIn('role', \App\Services\Survey\PlottingFieldDefaults::ROLES)->name('plotting-fields.save');
+
+    // Survey Versions (2026-11-27): who may create survey map geodatabase versions.
+    Route::post('/survey-versions', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'saveVersionPolicy'])->name('survey-versions.save');
+
     // Units (CR 30102026 item 34, 2026-11-01): units inside a department, offered on File Movement's Send to.
     Route::post('/units', [\App\Http\Controllers\SystemAdmin\FileMovementUnitsController::class, 'save'])->name('units.store');
     Route::post('/units/{id}', [\App\Http\Controllers\SystemAdmin\FileMovementUnitsController::class, 'save'])->whereNumber('id')->name('units.update');

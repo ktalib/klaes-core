@@ -1,11 +1,11 @@
 {
-  "version": "0.3.7",
-  "released": "2026-11-25",
+  "version": "0.4.9",
+  "released": "2026-11-29",
   "minimum_version": "",
-  "notes": "Layers panel: every layer's menu has Start Editing, greyed out for now (as on the web). A layer already being edited still shows Stop Editing.",
+  "notes": "Create Feature lists the type names only: Point, Line, Polygon, Plotting layer, e-Charting, Charting layer (Physical Planning), Building layer (KADCA).\nFrom 0.4.8: e-Charting starts from the Plan - right-click the e-Charting group > Plan Directory... to create a plan and set it active; each plot drawn asks for its plan and carries its PlanID.",
   "installer": {
-    "url": "https://app.klaes.ng/downloads/desktop/KLAES-CORE-Survey-Desktop-Setup-0.3.7.exe",
-    "sha256": "347643137ee3ad73199eb556e322ec0d84baea6abd38cd1e15795124b9998de0",
-    "size": 212424054
+    "url": "https://app.klaes.ng/downloads/desktop/KLAES-CORE-Survey-Desktop-Setup-0.4.9.exe",
+    "sha256": "a4170707463d48e45395fe066b63fca3ba25032694f7c976f5c1c14c304510ff",
+    "size": 212871279
   }
 }

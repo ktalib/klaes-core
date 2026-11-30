@@ -38,6 +38,10 @@ class FeatureDomainSources
         'tp'                => ['TP numbers', 'File numbers', null, null, null, null],
         // Every indexed file's number (user, 2026-11-23): about 200,000, so it is searched on the server, never sent whole.
         'file_number'       => ['File numbers (indexed files)', 'File numbers', 'file_indexings', 'file_number', null, null],
+        // The indexed files' own MLS / KANGIS / New KANGIS numbers (e-Charting plot form, user 2026-11-29).
+        'mls_file_no'       => ['MLS file numbers (indexed files)', 'File numbers', 'file_indexings', 'mls_file_no', null, null],
+        'kangis_file_no'    => ['KANGIS file numbers (indexed files)', 'File numbers', 'file_indexings', 'kangis_file_no', null, null],
+        'new_kangis_file_no' => ['New KANGIS file numbers (indexed files)', 'File numbers', 'file_indexings', 'new_kangis_file_no', null, null],
         // Land use and purpose
         'land_use_type'     => ['Land use types', 'Land use', 'land_use_types', 'name', 'is_active = 1', 'id'],
         'land_use'          => ['Land uses', 'Land use', 'land_uses', 'landuse', null, null],
@@ -68,6 +72,8 @@ class FeatureDomainSources
         'alloc_addressee'   => ['Allocation addressees', 'Requests', 'allocation_source_lookups', 'name', "is_active = 1 AND type LIKE 'addressed_to%'", 'sort_order'],
         // Survey and GIS
         'beacon_prefix'     => ['Beacon prefixes', 'Survey and GIS', 'survey_beacon_prefixes', 'prefix', 'is_active = 1', null],
+        'metric_sheet'      => ['Metric sheets (UTM)', 'Survey and GIS', 'metric_sheets', 'label', 'is_active = 1', 'id'],   // e-Charting plot form (2026-11-29)
+        'survey_company'    => ['Survey companies', 'Survey and GIS', 'survey_companies', 'name', "is_active = 1 AND name NOT LIKE 'Demo Survey Company%'", null],
         // Every beacon number (user, 2026-11-23: "that beacon number field is a domain on its own"): the numbers issued in
         // the Beacon Register and the extant beacons imported from the GIS, about 123,000, so searched like file numbers.
         'beacon_no'         => ['Beacon numbers', 'Survey and GIS', null, null, null, null],
@@ -87,7 +93,7 @@ class FeatureDomainSources
         'beacon_prefix', 'beacon_no', 'survey_type', 'tree_type', 'sdi_category', 'sdi_map_type'];
 
     /** Lists too long to send whole: the drop-down searches them on the server (search(), match()). */
-    public const LARGE = ['file_number', 'beacon_no'];
+    public const LARGE = ['file_number', 'beacon_no', 'mls_file_no', 'kangis_file_no', 'new_kangis_file_no'];
 
     /**
      * A large list's values as a UNION; each {op} becomes the test on the value column ("LIKE ?", "= ?") and takes the
@@ -96,6 +102,14 @@ class FeatureDomainSources
     private const LARGE_SQL = [
         'file_number' => "SELECT LTRIM(RTRIM(file_number)) AS v FROM file_indexings WITH (NOLOCK) WHERE ISNULL(is_deleted, 0) = 0 AND file_number {op}
             UNION SELECT LTRIM(RTRIM(temp_file_no)) FROM file_indexings WITH (NOLOCK) WHERE ISNULL(is_deleted, 0) = 0 AND LTRIM(ISNULL(file_number, '')) = '' AND temp_file_no {op}",
+        // Indexed files hold all three kinds in file_number (MLS RES-/CON-/COM-..., KANGIS KNML/MLKN/KNGP/MNKL, New KANGIS
+        // KN...), plus the file's own mls_file_no / kangis_file_no / new_kangis_file_no.
+        'mls_file_no' => "SELECT LTRIM(RTRIM(file_number)) AS v FROM file_indexings WITH (NOLOCK) WHERE ISNULL(is_deleted, 0) = 0 AND file_number LIKE '%-%' AND file_number NOT LIKE 'KN%' AND file_number NOT LIKE 'MLKN%' AND file_number NOT LIKE 'MNKL%' AND file_number {op}
+            UNION SELECT LTRIM(RTRIM(mls_file_no)) FROM file_indexings WITH (NOLOCK) WHERE ISNULL(is_deleted, 0) = 0 AND mls_file_no {op}",
+        'kangis_file_no' => "SELECT LTRIM(RTRIM(file_number)) AS v FROM file_indexings WITH (NOLOCK) WHERE ISNULL(is_deleted, 0) = 0 AND (file_number LIKE 'KNML %' OR file_number LIKE 'MLKN %' OR file_number LIKE 'KNGP %' OR file_number LIKE 'MNKL %') AND file_number {op}
+            UNION SELECT LTRIM(RTRIM(kangis_file_no)) FROM file_indexings WITH (NOLOCK) WHERE ISNULL(is_deleted, 0) = 0 AND kangis_file_no {op}",
+        'new_kangis_file_no' => "SELECT LTRIM(RTRIM(file_number)) AS v FROM file_indexings WITH (NOLOCK) WHERE ISNULL(is_deleted, 0) = 0 AND (file_number LIKE 'KN [0-9]%' OR file_number LIKE 'KN[0-9]%') AND file_number {op}
+            UNION SELECT LTRIM(RTRIM(new_kangis_file_no)) FROM file_indexings WITH (NOLOCK) WHERE ISNULL(is_deleted, 0) = 0 AND new_kangis_file_no {op}",
         'beacon_no' => "SELECT LTRIM(RTRIM(beacon_no)) AS v FROM survey_beacon_numbers WITH (NOLOCK) WHERE deleted_at IS NULL AND beacon_no {op}
             UNION SELECT LTRIM(RTRIM(beacon_name)) FROM survey_extant_beacons WITH (NOLOCK) WHERE beacon_name <> '<Null>' AND beacon_name {op}",
     ];

@@ -237,12 +237,28 @@ class FileSearchRequest extends Model
      * responded by SCB (FOUND/NOT_FOUND) but not yet acted on by the Front Desk and
      * not closed. Used to catch a re-send so the user updates the existing request
      * instead of raising a duplicate row.
+     *
+     * A FOUND request is finished once the file has been logged after it was found, even when the
+     * Front Desk stamp was never set (Create File Tracker did not set it before 2026-11-26), so a new
+     * request can go out to log the file to someone else (RES-2017-528; user, 2026-11-26). The opening
+     * line indexing writes (SYSTEM) is not a log. Same test as the SCB Feedback queue.
      */
     public function scopeActiveForFile($q, ?string $fileNumber)
     {
         return $q->where('file_number', $fileNumber)
                  ->whereNull('front_desk_acted_at')
-                 ->where('status', '!=', self::STATUS_CLOSED);
+                 ->where('status', '!=', self::STATUS_CLOSED)
+                 ->where(function ($open) {
+                     $open->where('status', '!=', self::STATUS_FOUND)
+                         ->orWhereNull('responded_at')
+                         ->orWhereNotExists(function ($logged) {
+                             $logged->selectRaw('1')
+                                 ->from('file_tracker')
+                                 ->whereRaw('UPPER(LTRIM(RTRIM(file_tracker.file_number))) = UPPER(LTRIM(RTRIM(file_search_requests.file_number)))')
+                                 ->whereColumn('file_tracker.created_at', '>=', 'file_search_requests.responded_at')
+                                 ->whereRaw("ISNULL(UPPER(file_tracker.file_request_type), '') <> 'SYSTEM'");
+                         });
+                 });
     }
 
     /**

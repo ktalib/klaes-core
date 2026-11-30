@@ -1611,7 +1611,7 @@ class FileTrackerController extends Controller
     {
         try {
             $offices = DB::connection('sqlsrv')
-                ->table('offices')
+                ->table('offices')->where('is_external', 0)
                 ->where('is_active', 1)
                 ->select('office_code', 'office_name', 'office_abbreviation', 'department')
                 ->orderBy('office_name', 'asc')

@@ -184,7 +184,12 @@ class PortalController extends Controller
             $data['amount_paid'] = is_numeric($data['amount_paid'] ?? null) ? round((float) $data['amount_paid'], 2) : null;
             $data['payment_date'] = filled($data['payment_date'] ?? null) && strtotime((string) $data['payment_date']) ? date('Y-m-d', strtotime((string) $data['payment_date'])) : null;
         }
-        $request = $this->requests->fromPortal($this->me(), $data, $paymentEvidence);
+        try {
+            $request = $this->requests->fromPortal($this->me(), $data, $paymentEvidence);
+        } catch (\App\Services\Survey\DuplicateBeaconRequest $dup) {
+            return redirect()->route('surveyor-portal.requests.show', $dup->existing)
+                ->with('status', "This request was already sent as {$dup->existing->request_no}, so it was not sent again.");
+        }
 
         return redirect()->route('surveyor-portal.requests.show', $request)->with('status', "Request {$request->request_no} has gone to the Surveyor General.");
     }

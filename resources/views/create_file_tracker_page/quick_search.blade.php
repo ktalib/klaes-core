@@ -56,7 +56,7 @@
             <div class="flex items-center gap-2">
                 <span class="text-white font-bold text-sm uppercase tracking-widest">Quick Search</span>
                 <span class="{{ $dotClass }} text-sm">·</span>
-                <span class="text-white text-sm font-medium">File Location &amp; Status</span>
+                <span class="text-white text-sm font-medium">{{ !empty($qsMine) ? 'My File Searches' : 'File Location & Status' }}</span>
             </div>
             {{-- Hidden for now: Send File Search Request --}}
             <button type="button" class="js-fr-open ml-auto hidden items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-semibold text-white border border-white/30 transition-all"
@@ -72,6 +72,9 @@
                 <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <h3 class="text-sm font-bold text-gray-800 flex items-center gap-2">
                         <i data-lucide="bar-chart-3" class="h-4 w-4 text-indigo-600"></i> File Search Report
+                        @if(!empty($qsMine))
+                            <span class="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">My searches only</span>
+                        @endif
                     </h3>
                     <div class="flex items-center gap-2 flex-wrap">
                         <div class="flex items-center gap-1.5 text-xs text-gray-500">
@@ -218,7 +221,7 @@
                     <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
                         <div class="px-6 py-4 border-b border-gray-100 flex items-center justify-between gap-3">
                             <h3 class="text-sm font-bold text-gray-800 flex items-center gap-2">
-                                <i data-lucide="message-square-reply" class="h-4 w-4 text-indigo-600"></i> SCB Feedback
+                                <i data-lucide="message-square-reply" class="h-4 w-4 text-indigo-600"></i> {{ !empty($qsMine) ? 'Search Feedback' : 'SCB Feedback' }}
                             </h3>
                             <button type="button" id="qs-tbl-refresh" class="text-xs font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1">
                                 <i data-lucide="refresh-cw" class="h-3.5 w-3.5"></i> Refresh
@@ -295,6 +298,9 @@
         // Module context (?url=kangis|sltr|cadastral|st|…) scopes the report, SCB
         // Feedback queue and File Search History to that registry's files only.
         const URL_CTX     = @json(request('url'));
+        // Quick Search - User: the report, Search Feedback and File Search History ask for
+        // this user's own requests only (?mine=1).
+        const QS_MINE     = @json(!empty($qsMine));
         const CSRF        = "{{ csrf_token() }}";
         const IS_SUPER_ADMIN = @json(auth()->user()->isSuperAdmin());
         // Registry Monitors receive File Search Requests — they don't raise them, so the
@@ -2462,7 +2468,7 @@
                 const res = await fetch(DIGITAL_FILES_URL, {
                     method: 'POST',
                     headers: { 'Content-Type':'application/json', 'X-CSRF-TOKEN':CSRF, 'Accept':'application/json' },
-                    body: JSON.stringify({ file_no: fileNo }),
+                    body: JSON.stringify({ file_no: fileNo, with_correspondence: 1 }),
                 });
                 const json = await res.json();
                 let files = (json && json.available && Array.isArray(json.files)) ? json.files : [];
@@ -2497,6 +2503,10 @@
             return files.filter((_, idx) => present[idx]);
         }
 
+        // A file's Correspondence File (Cadastral folders, same number) is kept apart from the Main File: two cards,
+        // each opening its own gallery, as View Scanned File on the Indexed Files table does (user, 2026-11-27).
+        // Inline colours: the Tailwind v2 CDN has no amber/emerald.
+        const QS_CORRESPONDENCE = 'Correspondence File';
         function renderFsDigital() {
             qsDigStripBuilt = false;
             const box = document.getElementById('qs-fsDigital');
@@ -2509,23 +2519,40 @@
                 return;
             }
             box.classList.remove('hidden');
-            const cover = qsDigFiles[0];
-            const n = qsDigFiles.length;
-            const coverInner = qsIsImg(cover)
-                ? `<img src="${esc(cover.url)}" alt="cover" loading="lazy" class="h-full w-full object-cover">`
-                : `<i data-lucide="file-text" class="h-7 w-7 text-gray-400"></i>`;
-            box.innerHTML = `
-                <button type="button" data-dig-open class="group w-full flex items-center gap-3 rounded-xl border border-indigo-100 bg-indigo-50/40 px-3 py-2.5 text-left hover:bg-indigo-50 transition">
-                    <span class="h-14 w-14 shrink-0 rounded-lg overflow-hidden border border-indigo-200 bg-white flex items-center justify-center">${coverInner}</span>
+            const mainFiles = qsDigFiles.filter(f => f.category !== QS_CORRESPONDENCE);
+            const corrFiles = qsDigFiles.filter(f => f.category === QS_CORRESPONDENCE);
+            const pagesLabel = n => `${n} page${n > 1 ? 's' : ''}`;
+            const card = (key, files, heading, title, detail, colour, tint) => {
+                const cover = files[0];
+                const coverInner = qsIsImg(cover)
+                    ? `<img src="${esc(cover.url)}" alt="cover" loading="lazy" class="h-full w-full object-cover">`
+                    : `<i data-lucide="file-text" class="h-7 w-7 text-gray-400"></i>`;
+                return `
+                <button type="button" data-dig-open="${key}" class="group w-full flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition hover:shadow-sm" style="border-color:${colour}33;border-left:4px solid ${colour};background:${tint};">
+                    <span class="h-14 w-14 shrink-0 rounded-lg overflow-hidden border border-gray-200 bg-white flex items-center justify-center">${coverInner}</span>
                     <span class="min-w-0 flex-1">
-                        <span class="flex items-center gap-1.5 text-[12px] font-bold text-indigo-700"><i data-lucide="images" class="h-3.5 w-3.5"></i> ${esc(qsDigSource.label)}</span>
-                        <span class="block text-[11px] text-gray-500 mt-0.5">${n} page${n > 1 ? 's' : ''} ${qsDigSource.label === 'File Digital Library' ? 'in the digital library' : (qsDigSource.folder ? 'in ' + esc(qsDigSource.folder) : 'scanned')}${qsDigSource.note ? ' · ' + esc(qsDigSource.note) : ''}</span>
+                        <span class="block text-[10px] font-bold uppercase tracking-wider" style="color:${colour};">${esc(heading)}</span>
+                        <span class="flex items-center gap-1.5 text-[12px] font-bold text-gray-800"><i data-lucide="images" class="h-3.5 w-3.5"></i> ${esc(title)}</span>
+                        <span class="block text-[11px] text-gray-500 mt-0.5">${detail}</span>
                         <span class="block text-[11px] font-semibold text-indigo-600 mt-0.5"><i data-lucide="expand" class="inline h-3 w-3 mr-1 align-text-bottom"></i>Click to open gallery</span>
                     </span>
-                    <i data-lucide="chevron-right" class="h-4 w-4 text-indigo-400 group-hover:translate-x-0.5 transition"></i>
+                    <i data-lucide="chevron-right" class="h-4 w-4 text-gray-400 group-hover:translate-x-0.5 transition"></i>
                 </button>`;
-            const openBtn = box.querySelector('[data-dig-open]');
-            if (openBtn) openBtn.addEventListener('click', () => qsOpenDig(qsDigFiles, 0));
+            };
+            const parts = [];
+            if (mainFiles.length) {
+                const where = qsDigSource.label === 'File Digital Library' ? 'in the digital library' : (qsDigSource.folder ? 'in ' + esc(qsDigSource.folder) : 'scanned');
+                parts.push(card('main', mainFiles, 'Main File', qsDigSource.label, `${pagesLabel(mainFiles.length)} ${where}`, '#059669', '#ecfdf5'));
+            } else if (corrFiles.length) {
+                parts.push(`<div class="rounded-lg px-3 py-2 text-[11px]" style="background:#fffbeb;border:1px solid #fcd34d;color:#92400e;">No Main File scan was found for this number. Only the Correspondence File has been scanned.</div>`);
+            }
+            if (corrFiles.length) {
+                const folder = corrFiles[0].folder ? 'in ' + esc(corrFiles[0].folder) : 'scanned';
+                parts.push(card('corr', corrFiles, 'Correspondence File', QS_CORRESPONDENCE, `${pagesLabel(corrFiles.length)} ${folder} · kept apart from the Main File`, '#d97706', '#fffbeb'));
+            }
+            box.innerHTML = `<div class="space-y-2">${parts.join('')}</div>`;
+            box.querySelectorAll('[data-dig-open]').forEach(btn =>
+                btn.addEventListener('click', () => qsOpenDig(btn.dataset.digOpen === 'corr' ? corrFiles : mainFiles, 0)));
             if (window.lucide) window.lucide.createIcons();
         }
 
@@ -2996,7 +3023,7 @@
                             <th class="px-3 py-2.5 whitespace-nowrap">Timeline</th>
                             <th class="px-3 py-2.5 whitespace-nowrap">Sent</th>
                             <th class="px-3 py-2.5 whitespace-nowrap">Responded</th>
-                            <th class="px-3 py-2.5 text-right">Action</th>
+                            ${QS_MINE ? '' : '<th class="px-3 py-2.5 text-right">Action</th>'}
                         </tr>
                     </thead>
                     <tbody>
@@ -3080,9 +3107,9 @@
                                 <td class="px-3 py-3 whitespace-nowrap text-xs">
                                     ${dt ? `<div class="text-gray-700 font-medium">${esc(dt.d)}</div><div class="text-gray-400">${esc(dt.t)}</div>` : dash}
                                 </td>
-                                <td class="px-3 py-3 whitespace-nowrap">
+                                ${QS_MINE ? '' : `<td class="px-3 py-3 whitespace-nowrap">
                                     <div class="flex items-center justify-end gap-2">${action}${revertBtn}${delBtn}</div>
-                                </td>
+                                </td>`}
                             </tr>`;
                         }).join('')}
                     </tbody>
@@ -3167,7 +3194,11 @@
         async function loadScbFeedback() {
             tblBox.innerHTML = '<div class="px-4 py-8 text-center text-xs text-gray-400">Loading…</div>';
             try {
-                const fbUrl = FEEDBACK_URL + (URL_CTX ? ('?url=' + encodeURIComponent(URL_CTX)) : '');
+                const fbParams = new URLSearchParams();
+                if (URL_CTX) fbParams.set('url', URL_CTX);
+                if (QS_MINE) fbParams.set('mine', '1');
+                const fbQs  = fbParams.toString();
+                const fbUrl = FEEDBACK_URL + (fbQs ? ('?' + fbQs) : '');
                 const res  = await fetch(fbUrl, { headers: { 'Accept': 'application/json' } });
                 const json = await res.json();
                 scbRows = (json && json.data) || [];
@@ -3177,7 +3208,7 @@
                 scbPage = 1;
                 renderScb();
             } catch (e) {
-                tblBox.innerHTML = '<div class="px-4 py-8 text-center text-xs text-red-500">Could not load the SCB feedback.</div>';
+                tblBox.innerHTML = '<div class="px-4 py-8 text-center text-xs text-red-500">Could not load the ' + (QS_MINE ? 'search' : 'SCB') + ' feedback.</div>';
             }
         }
 
@@ -3191,6 +3222,7 @@
                 if (logTo)     params.set('to', logTo);
                 if (logQuery)  params.set('q', logQuery);
                 if (URL_CTX)   params.set('url', URL_CTX);
+                if (QS_MINE)   params.set('mine', '1');
                 const qs   = params.toString();
                 const url  = LOG_URL + (qs ? ('?' + qs) : '');
                 const res  = await fetch(url, { headers: { 'Accept': 'application/json' } });

@@ -200,15 +200,94 @@ def write_csvs(folder, layer, fields, subtypes, short):
                                 ' | '.join(str(c) for c, _ in (dm.get('codes') or [])) or dm.get('note', '')])
 
 
+REL_TYPE = {'composite': 0, 'simple': 1}            # GDAL GRT_COMPOSITE, GRT_ASSOCIATION (ArcGIS "simple")
+ONE_TO_MANY = 1                                     # GDAL GRC_ONE_TO_MANY
+
+
+def gdb_relationships(path, rels):
+    """Relationship classes in the .gdb (Kunle, Relationship Class.docx; 2026-11-29): each {name, origin, origin_key,
+    destination, foreign_key, type, forward, backward}, one-to-many. Returns the names written."""
+    lib = gdal()
+    vp, cp = ctypes.c_void_p, ctypes.c_char_p
+    for n, (res, args) in {
+        'GDALRelationshipCreate': (vp, [cp, cp, cp, ctypes.c_int]), 'GDALDestroyRelationship': (None, [vp]),
+        'GDALRelationshipSetLeftTableFields': (None, [vp, ctypes.POINTER(cp)]), 'GDALRelationshipSetRightTableFields': (None, [vp, ctypes.POINTER(cp)]),
+        'GDALRelationshipSetType': (None, [vp, ctypes.c_int]), 'GDALRelationshipSetForwardPathLabel': (None, [vp, cp]),
+        'GDALRelationshipSetBackwardPathLabel': (None, [vp, cp]), 'GDALRelationshipSetRelatedTableType': (None, [vp, cp]),
+        'GDALDatasetAddRelationship': (ctypes.c_bool, [vp, vp, ctypes.POINTER(cp)]),
+    }.items():
+        f = getattr(lib, n)
+        f.restype, f.argtypes = res, args
+    ds = lib.GDALOpenEx(path.encode('utf-8'), 0x04 | 0x01, None, None, None)   # GDAL_OF_VECTOR | GDAL_OF_UPDATE
+    if not ds:
+        raise RuntimeError('the Geodatabase could not be opened to add its relationship classes')
+    done = []
+    try:
+        for r in rels:
+            h = lib.GDALRelationshipCreate(r['name'].encode('utf-8'), r['origin'].encode('utf-8'), r['destination'].encode('utf-8'), ONE_TO_MANY)
+            try:
+                lst = lambda s: (cp * 2)(s.encode('utf-8'), None)   # noqa: E731  a one-name, NULL-ended list
+                lib.GDALRelationshipSetLeftTableFields(h, lst(r['origin_key']))
+                lib.GDALRelationshipSetRightTableFields(h, lst(r['foreign_key']))
+                lib.GDALRelationshipSetType(h, REL_TYPE[r['type']])
+                lib.GDALRelationshipSetForwardPathLabel(h, r['forward'].encode('utf-8'))
+                lib.GDALRelationshipSetBackwardPathLabel(h, r['backward'].encode('utf-8'))
+                lib.GDALRelationshipSetRelatedTableType(h, b'features' if r.get('features', True) else b'media')
+                why = cp()
+                if not lib.GDALDatasetAddRelationship(ds, h, ctypes.byref(why)):
+                    raise RuntimeError('relationship class %s: %s' % (r['name'], (why.value or b'refused').decode('utf-8', 'replace')))
+                done.append(r['name'])
+            finally:
+                lib.GDALDestroyRelationship(h)
+    finally:
+        lib.GDALClose(ds)
+    return done
+
+
+def fabric_relationships(layers, safe):
+    """The Plot Fabric's relationship classes for the plotting / e-Charting layers written (each part carries its role,
+    its group and KLAES_OID, the shape's own KLAES id, which the keys hold): Plot -> Lines and Plot -> Points (composite,
+    on PlotID), Point -> Lines on FromPointID and on ToPointID (simple), Plan -> Plots on PlanID and Sheet -> Plots on SheetID (simple)."""
+    groups = {}
+    for lay in layers:
+        if lay.get('role') and lay.get('group'):
+            groups.setdefault(lay['group'], {})[lay['role']] = safe(lay.get('name'), 'layer')
+    rels = []
+    for g, parts in groups.items():
+        base = safe(g, 'Plotting')
+        poly, lines, pts, sheets, plan = parts.get('polygon'), parts.get('lines'), parts.get('points'), parts.get('sheets'), parts.get('plan')
+        if poly and lines:
+            rels.append({'name': base + '_Plot_Lines', 'origin': poly, 'origin_key': 'KLAES_OID', 'destination': lines, 'foreign_key': 'PlotID',
+                         'type': 'composite', 'forward': 'Lines', 'backward': 'Plot'})
+        if poly and pts:
+            rels.append({'name': base + '_Plot_Points', 'origin': poly, 'origin_key': 'KLAES_OID', 'destination': pts, 'foreign_key': 'PlotID',
+                         'type': 'composite', 'forward': 'Points', 'backward': 'Plot'})
+        if pts and lines:
+            rels.append({'name': base + '_FromPoint_Lines', 'origin': pts, 'origin_key': 'KLAES_OID', 'destination': lines, 'foreign_key': 'FromPointID',
+                         'type': 'simple', 'forward': 'Lines from it', 'backward': 'From point'})
+            rels.append({'name': base + '_ToPoint_Lines', 'origin': pts, 'origin_key': 'KLAES_OID', 'destination': lines, 'foreign_key': 'ToPointID',
+                         'type': 'simple', 'forward': 'Lines to it', 'backward': 'To point'})
+        if plan and poly:   # e-Charting starts from the Plan (Kunle, 2026-11-29): its plots carry its KLAES id as PlanID
+            rels.append({'name': base + '_Plan_Plots', 'origin': plan, 'origin_key': 'KLAES_OID', 'destination': poly, 'foreign_key': 'PlanID',
+                         'type': 'simple', 'forward': 'Plots', 'backward': 'Plan'})
+        if sheets and poly:
+            rels.append({'name': base + '_Sheet_Plots', 'origin': sheets, 'origin_key': 'SheetID', 'destination': poly, 'foreign_key': 'SheetID',
+                         'type': 'simple', 'forward': 'Plots', 'backward': 'Sheet'})
+    return rels
+
+
 def write_layer(work, fmt, epsg, gdbname, lay, safe, fdataset=None):
     """One layer: a Shapefile in work/, or a layer inside work/<gdbname>.gdb (added beside any already there)."""
     name = safe(lay.get('name'), 'layer')
-    gtype = GEOM[lay['geometry_type']]
-    feats = [f for f in lay.get('features') or [] if (f.get('geometry') or {}).get('type') == gtype]
+    # A table (New > Table, 2026-11-27): rows with no shapes; a standalone table in a .gdb, a .dbf for a Shapefile.
+    table = lay['geometry_type'] == 'table'
+    gtype = None if table else GEOM[lay['geometry_type']]
+    feats = list(lay.get('features') or []) if table else [f for f in lay.get('features') or [] if (f.get('geometry') or {}).get('type') == gtype]
     fields = lay.get('fields') or []
     subtypes = lay.get('subtypes') or None
     short = (lambda n: n[:10]) if fmt == 'shp' else (lambda n: n)   # a shapefile keeps 10 characters of a name
-    geom = np.array([wkb(f['geometry']) for f in feats], dtype=object)
+    geom = None if table else np.array([wkb(f['geometry']) for f in feats], dtype=object)
+    crs = None if table else 'EPSG:%d' % epsg
     data, masks, names = [], [], []
     for fd in fields:
         arr, blank = column(fd['type'], [(f.get('properties') or {}).get(fd['name']) for f in feats], fmt == 'gdb')
@@ -217,12 +296,12 @@ def write_layer(work, fmt, epsg, gdbname, lay, safe, fdataset=None):
         names.append(short(fd['name']))
     if fmt == 'shp':
         path = os.path.join(work, name + '.shp')
-        write(path, geom, data, fields=names, field_mask=masks, geometry_type=gtype, crs='EPSG:%d' % epsg, driver='ESRI Shapefile', encoding='UTF-8')
+        write(path, geom, data, fields=names, field_mask=masks, geometry_type=gtype, crs=crs, driver='ESRI Shapefile', encoding='UTF-8')
     else:
         path = os.path.join(work, gdbname + '.gdb')
         # Inside a feature dataset of the geodatabase (Kunle, 2026-11-23): GDAL makes the dataset when it is not there yet.
-        opts = {'FEATURE_DATASET': fdataset} if fdataset else {}
-        write(path, geom, data, fields=names, field_mask=masks, geometry_type=gtype, crs='EPSG:%d' % epsg, driver='OpenFileGDB', layer=name, layer_options=opts)
+        opts = {'FEATURE_DATASET': fdataset} if fdataset and not table else {}   # a table never sits in a feature dataset
+        write(path, geom, data, fields=names, field_mask=masks, geometry_type=gtype, crs=crs, driver='OpenFileGDB', layer=name, layer_options=opts)
         if any(f.get('domain') or f.get('default') not in (None, '') or (f.get('alias') and f['alias'] != f['name']) for f in fields) or subtypes:
             gdb_domains(path, name, fields, subtypes)
     write_csvs(work, name, fields, subtypes, short)
@@ -245,6 +324,10 @@ def main(src, out):
         # A layer may name its own feature dataset (a KLAES server geodatabase downloaded whole, 2026-11-24).
         n = sum(write_layer(work, fmt, epsg, gdbname, lay, safe, safe(lay['feature_dataset'], '') if fmt == 'gdb' and lay.get('feature_dataset') else fd)
                 for lay in layers)
+        # A plotting / e-Charting layer in a .gdb: its relationship classes (2026-11-29).
+        rels = fabric_relationships(layers, safe) if fmt == 'gdb' else []
+        if rels:
+            gdb_relationships(os.path.join(work, gdbname + '.gdb'), rels)
         with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
             for d, _s, files in os.walk(work):
                 for f in files:

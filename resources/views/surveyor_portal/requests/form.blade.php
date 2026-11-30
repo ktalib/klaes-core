@@ -537,5 +537,13 @@
         placeAtLga(lga.value);
     }
 })();
+// One send per click: the button locks while the request goes (a double tap sent BRQ-2026-0006/0007).
+(function () {
+    var sendBtn = document.getElementById('brqSend');
+    if (!sendBtn || !sendBtn.form) return;
+    sendBtn.form.addEventListener('submit', function () {
+        setTimeout(function () { sendBtn.disabled = true; sendBtn.textContent = 'Sending…'; }, 0);
+    });
+})();
 </script>
 @endpush

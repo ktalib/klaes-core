@@ -1627,6 +1627,8 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'create-file-tracker'
 
     // Quick Search & File Location module (standalone page)
     Route::get('/quick-search', [App\Http\Controllers\CreateFileTrackerController::class, 'quickSearch'])->name('create-file-tracker.quick-search');
+    // Quick Search - User: open to every KLAES-CORE user; report, Search Feedback and History show only their own requests (user, 2026-11-27).
+    Route::get('/quick-search/user', [App\Http\Controllers\CreateFileTrackerController::class, 'quickSearchUser'])->name('create-file-tracker.quick-search.user');
     Route::get('/quick-search/resolve', [App\Http\Controllers\CreateFileTrackerController::class, 'quickSearchResolve'])->name('create-file-tracker.quick-search.resolve');
     Route::post('/quick-search/update-status', [App\Http\Controllers\CreateFileTrackerController::class, 'updateLocationStatus'])->name('create-file-tracker.quick-search.update-status');
     Route::post('/quick-search/redirect-director-land', [App\Http\Controllers\CreateFileTrackerController::class, 'redirectToDirectorLand'])->name('create-file-tracker.quick-search.redirect-director-land');

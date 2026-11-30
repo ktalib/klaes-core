@@ -6,6 +6,13 @@
   // the reference, so there is no separate reference section), 3 map, 4 plan details (plan file optional), 5 export.
   $PageTitle = 'Digital Plotting';
   $PageDescription = 'Plot the survey plan on the map by X / Y or by bearing and distance, then send it to GKN or Examination/Verification.';
+  // Opened from Cadastral › GIS › e-Charting (?url=cadastral, user 2026-11-29): named as the entry.
+  // Cadastral's e-Charting: GIS (?url=cadastral) and the charting desks' map tab (?url=cadastral-charting).
+  $spdCadastral = str_starts_with((string) request('url'), 'cadastral');
+  if ($spdCadastral) {
+      $PageTitle = 'e-Charting';
+      $PageDescription = 'Chart the plots on the map: draw a plot (or its sides) into the e-Charting layer; its corner points, lines and keys are made for you.';
+  }
 @endphp
 
 @section('page-title', $PageTitle . ' — KLAES')
@@ -27,12 +34,19 @@
   @csrf
   <input type="hidden" name="plan_method" value="digital">
   @include('survey_module.survey_plans._plan_check', ['spcMode' => 'digital', 'spcSearchUrl' => route('survey-module.survey-plans.beacons')])
+  {{-- Cadastral charts on the map and sends nothing (Kunle, 2026-11-29): no plan details, export or Plot and Send there. --}}
+  @unless ($spdCadastral)
   @include('survey_module.survey_plans._plan_details_klaes', ['no' => 4, 'withFile' => true, 'fileOptional' => true])
-  @include('survey_module.survey_plans._plan_check_export', ['spcExportNo' => 5, 'spcExportGate' => true])
+  @endunless
+  @include('survey_module.survey_plans._plan_check_export', ['spcExportNo' => 5, 'spcExportGate' => true, 'spcExportHidden' => $spdCadastral])
+  @unless ($spdCadastral)
   @include('survey_module.survey_plans._checker_send')
+  @endunless
   <div class="form-actions">
     <div class="left"><a class="btn btn-secondary" href="{{ route('survey-module.survey-plans.index', ['method' => 'digital']) }}"><i class="fas fa-times"></i> Close</a></div>
+    @unless ($spdCadastral)
     <div class="right"><button class="btn btn-success" type="submit"><i class="fas fa-paper-plane"></i> Plot and Send</button></div>
+    @endunless
   </div>
 </form>
 @endsection
