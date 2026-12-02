@@ -56,8 +56,8 @@ class FileProfileService
 
         $meta = $tracker ? json_decode((string) $tracker->module_meta, true) : null;
         $meta = is_array($meta) ? ($meta['secretariat'] ?? []) : [];
-        $lastEntry = $tracker ? collect($tracker->movement_log ?: [])->last() : null;
-        $lastEntry = is_array($lastEntry) ? $lastEntry : null;
+        // Newest step, counting a log-back to Registry stored at the front (see latestEntry).
+        $lastEntry = $tracker ? SecretariatFileLogService::latestEntry($tracker->movement_log ?: []) : null;
 
         $passport = null;
         $passportPath = null;

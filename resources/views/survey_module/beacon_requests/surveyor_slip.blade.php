@@ -30,7 +30,12 @@
 
         <table>
             <tr><td>Name</td><td>{{ $a->name }}</td></tr>
-            <tr><td>Surveyor ID</td><td>{{ $a->surveyor_id_no ?: '—' }}</td></tr>
+            @if ($a->isCompany())
+                {{-- A company's own login (Registrations > Companies, 2026-11-30). --}}
+                <tr><td>Beacon prefix</td><td>{{ ($prefix ?? '') ?: '—' }}</td></tr>
+            @else
+                <tr><td>Surveyor ID</td><td>{{ $a->surveyor_id_no ?: '—' }}</td></tr>
+            @endif
             <tr><td>Company</td><td>{{ $a->company_name ?: '—' }}</td></tr>
             <tr><td>Portal address</td><td>{{ $url }}</td></tr>
             <tr><td>Username</td><td class="mono">{{ $a->username }}</td></tr>

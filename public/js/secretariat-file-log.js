@@ -1459,6 +1459,9 @@ window.secretariatFileLog = function (config) {
             if (!d || this.profile.loading || this.profile.readOnly) return false;
             if (!d.tracker) return !!d.file.file_number;
             if (this.sentFromHere()) return false;
+            // Logged back to Registry (Log a File / Quick Search): it is in the archive,
+            // not on its way to anyone — nothing to receive here.
+            if (String(d.tracker.status || '').toLowerCase() === 'completed') return false;
             return !this.heldHere();
         },
 
@@ -1736,7 +1739,11 @@ window.secretariatFileLog = function (config) {
                 if (left) {
                     let leftTs = (outTs !== null && (loginTs === null || outTs >= loginTs)) ? outTs : null;
                     if (leftTs === null && next) leftTs = created(next) ?? this.movementTs(next);
-                    events.push({ ...common, ...ORANGE, label: 'Logged out', timeLabel: 'Logged out', time: stamp(leftTs), ts: leftTs ?? loginTs,
+                    // Sorts no later than the next movement: its saved-at time carries
+                    // seconds, its log-in only minutes, so the out-row could land after it.
+                    let sortTs = leftTs ?? loginTs;
+                    if (next && sortTs !== null && isFinite(this.movementTs(next))) sortTs = Math.min(sortTs, this.movementTs(next));
+                    events.push({ ...common, ...ORANGE, label: 'Logged out', timeLabel: 'Logged out', time: stamp(leftTs), ts: sortTs,
                         to: next ? (next.office_name || next.office || next.receiving_office_name || '') : '',
                         purpose: next ? purposeOf(next) : common.purpose,
                         officer: '', notes: e.completion_notes || '' });

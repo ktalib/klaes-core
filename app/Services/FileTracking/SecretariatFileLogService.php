@@ -266,7 +266,10 @@ class SecretariatFileLogService
 
             $log = $tracker->movement_log ?: [];
             $lastIndex = count($log) - 1;
-            $last = $lastIndex >= 0 ? $log[$lastIndex] : null;
+            // A newer log-back to Registry sits at the front (see latestEntry); its
+            // status is active/logged_out, never pending, so $lastIndex is only used below
+            // when the newest step really is the last entry.
+            $last = self::latestEntry($log);
             $lastStatus = strtolower((string) ($last['status'] ?? ''));
             $lastOffice = $last['receiving_office_code'] ?? $last['office_code'] ?? null;
 
@@ -459,7 +462,7 @@ class SecretariatFileLogService
             }
 
             $log = $tracker->movement_log ?: [];
-            $last = $log ? end($log) : null;
+            $last = self::latestEntry($log);
             $lastStatus = strtolower((string) ($last['status'] ?? ''));
             $lastOffice = $last['receiving_office_code'] ?? $last['office_code'] ?? null;
 
@@ -591,7 +594,7 @@ class SecretariatFileLogService
                 continue;
             }
             $log = $tracker->movement_log ?: [];
-            $last = $log ? end($log) : null;
+            $last = self::latestEntry($log);
             if (!$last) {
                 continue;
             }
@@ -758,7 +761,7 @@ class SecretariatFileLogService
             }
 
             $log = array_values($tracker->movement_log ?: []);
-            $last = $log ? end($log) : [];
+            $last = self::latestEntry($log) ?: [];
             $prev = count($log) > 1 ? $log[count($log) - 2] : null;
             $status = strtolower((string) ($last['status'] ?? ''));
             $inTransit = $status === 'pending_acceptance' && !self::isLegacyHandOver($last);
@@ -843,6 +846,51 @@ class SecretariatFileLogService
 
             return $r;
         }, $rows), $lists);
+    }
+
+    /**
+     * The newest step on a tracker's log. Normally the last entry, but a log-back
+     * to Registry (FileTrackerController::updateStatus, action status_updated) is
+     * put at the FRONT of the log — when it is newer than the last entry, it is
+     * where the file is now (MLKN 3455: back at KANGIS Registry, not Director Deeds).
+     */
+    public static function latestEntry($log): ?array
+    {
+        $log = array_values(array_filter(is_array($log) ? $log : [], 'is_array'));
+        if (!$log) {
+            return null;
+        }
+        $last = $log[count($log) - 1];
+        $time = function (array $e): ?int {
+            $stamps = [$e['accepted_at'] ?? null, $e['timestamp'] ?? null, $e['created_at'] ?? null];
+            if (!empty($e['log_in_date'])) {
+                $stamps[] = $e['log_in_date'] . ' ' . ($e['log_in_time'] ?? '00:00');
+            }
+            $best = null;
+            foreach (array_filter($stamps) as $s) {
+                $t = strtotime((string) $s);
+                if ($t !== false && ($best === null || $t > $best)) {
+                    $best = $t;
+                }
+            }
+
+            return $best;
+        };
+
+        $lastAt = $time($last);
+        $newest = $last;
+        foreach ($log as $e) {
+            if ($e === $last || ($e['action'] ?? null) !== 'status_updated') {
+                continue;
+            }
+            $at = $time($e);
+            if ($at !== null && ($lastAt === null || $at > $lastAt)) {
+                $newest = $e;
+                $lastAt = $at;
+            }
+        }
+
+        return $newest;
     }
 
     /**

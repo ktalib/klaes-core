@@ -28,6 +28,7 @@ class SurveySettingsController extends Controller
         'land-rates'      => 'survey_land_rates',
         'beacon-prefixes' => 'survey_beacon_prefixes',
         'survey-types'    => 'survey_types',
+        'plot-colours'    => 'survey_plot_type_colours',   // 2026-12-01: the survey maps' plot colours by application type
     ];
 
     /** Plots a Classmark range may give: nothing, quarter, half, three-quarter, one. */
@@ -60,6 +61,35 @@ class SurveySettingsController extends Controller
         }, "{$part} fields saved.", route('configurable-entries.index', ['tab' => 'plotting-fields', 'kind' => $kind]));
     }
 
+    /**
+     * Configurable Entries > Survey > Public Beacon Pool (user, 2026-12-01: "the starting serial number should be
+     * configurable"): the prefix and serial the Public pool issues from. Numbers already issued are not touched.
+     */
+    public function saveBeaconStart(Request $r)
+    {
+        $this->authorizeAdmin();
+        // The prefix is typed (user, 2026-12-01: "the prefix should be editable"); one not in the pool yet is loaded on save.
+        $r->merge(['prefix' => strtoupper(trim((string) $r->input('prefix')))]);
+        $r->validate([
+            'prefix' => ['required', 'regex:/^[A-Z]{1,4}$/'],
+            'seq'    => 'required|integer|min:1|max:' . \App\Services\Survey\BeaconPool::MAX_SEQ,
+        ], ['prefix.regex' => 'The prefix is letters only, one to four (e.g. KDL).', 'seq.max' => 'A serial runs from 1 to ' . \App\Services\Survey\BeaconPool::MAX_SEQ . '.']);
+
+        return $this->attempt(function () use ($r) {
+            $before = \App\Services\Survey\BeaconPool::start();
+            $prefix = (string) $r->input('prefix');
+            $seq = (int) $r->input('seq');
+            $loaded = in_array($prefix, array_map(fn ($p) => $p->prefix, \App\Services\Survey\BeaconPool::prefixes()), true);
+            $fill = $loaded ? null : \App\Services\Survey\BeaconPool::load($prefix);   // outside any transaction: ~10,000 rows
+            \App\Services\Survey\BeaconPool::saveStart($prefix, $seq, Auth::id());
+            Log::info('Public beacon pool start set', ['before' => $before, 'after' => ['prefix' => $prefix, 'seq' => $seq], 'loaded' => $fill, 'by' => Auth::id()]);
+            $st = \App\Services\Survey\BeaconPool::status();
+
+            return 'Public beacon numbers now start from ' . \App\Models\Survey\SurveyBeaconRegister::display(\App\Services\Survey\BeaconPool::number($prefix, $seq)) . ' (' . number_format($st['available']) . ' free from there).'
+                . ($fill ? " {$prefix} was added to the pool" . ($fill['already_issued'] ? " ({$fill['already_issued']} of its numbers already in the register, kept as issued)" : '') . '.' : '');
+        }, 'Saved.', route('configurable-entries.index', ['tab' => 'survey-settings']));
+    }
+
     /** Configurable Entries > Survey Versions (2026-11-27): who may create survey map versions. */
     public function saveVersionPolicy(Request $r)
     {
@@ -88,6 +118,7 @@ class SurveySettingsController extends Controller
             'land-rates'      => $this->landRateValues($r, $id),
             'beacon-prefixes' => $this->prefixValues($r, $id),
             'survey-types'    => $this->surveyTypeValues($r, $id),
+            'plot-colours'    => $this->plotColourValues($r, $id),
         };
 
         return $this->attempt(function () use ($table, $id, $values, $list) {
@@ -223,6 +254,31 @@ class SurveySettingsController extends Controller
         ], ['name.unique' => 'That survey type is already in the list.', 'name.not_in' => 'Other is already offered on the form.']);
 
         return ['name' => preg_replace('/\s+/', ' ', trim($d['name']))];
+    }
+
+    /**
+     * A plot colour by application type (user, 2026-12-01): a name, the file-number rule (starts with / contains one
+     * of the prefixes), the colour and the order the rules are tried in (the first that matches wins).
+     */
+    private function plotColourValues(Request $r, ?int $id): array
+    {
+        $d = $r->validate([
+            'name'       => ['required', 'string', 'max:100', Rule::unique('sqlsrv.survey_plot_type_colours', 'name')->ignore($id)],
+            'match'      => ['required', Rule::in(['starts', 'contains'])],
+            'patterns'   => ['required', 'string', 'max:255', 'regex:/^[A-Za-z0-9\/\-\s,]+$/'],
+            'colour'     => ['required', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'sort_order' => 'required|integer|min:1|max:9999',
+        ], [
+            'name.unique'    => 'That application type is already in the list.',
+            'patterns.regex' => 'File-number parts are letters, digits, - and /, separated by commas (e.g. RES-, COM-).',
+            'colour.regex'   => 'Choose a colour.',
+        ]);
+        // A label: spacing tidied, as typed otherwise. Patterns are file-number parts: upper case, no spaces, one each.
+        $patterns = array_values(array_unique(array_filter(array_map(fn ($p) => mb_strtoupper(preg_replace('/\s+/', '', $p)), explode(',', $d['patterns'])), 'strlen')));
+        if (! $patterns) throw \Illuminate\Validation\ValidationException::withMessages(['patterns' => 'Enter at least one file-number part, e.g. CON-.']);
+
+        return ['name' => trim(preg_replace('/\s+/u', ' ', $d['name'])), 'match' => $d['match'], 'patterns' => implode(',', $patterns),
+            'colour' => strtolower($d['colour']), 'sort_order' => (int) $d['sort_order']];
     }
 
     private function prefixValues(Request $r, ?int $id): array

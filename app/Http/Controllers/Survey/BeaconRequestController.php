@@ -54,6 +54,9 @@ class BeaconRequestController extends Controller
         $accounts = $this->accountsQuery($r)->paginate(20, ['*'], 'page')->withQueryString();
         $accountWork = $tab === 'registrations' && $registrationTab === 'surveyors'
             ? app(\App\Services\Survey\SurveyorAccountAdmin::class)->work($accounts->pluck('id')->all()) : [];
+        $companyApplications = $this->companyApplicationsQuery($r)->paginate(20, ['*'], 'company_page')->withQueryString();
+        $companyWork = $tab === 'registrations' && $registrationTab === 'companies'
+            ? app(\App\Services\Survey\SurveyCompanyAdmin::class)->work($companyApplications->pluck('id')->map(fn ($v) => (int) $v)->all()) : [];
         // Surveyor Registrations are grouped by company (user, 2026-11-24): each group's
         // header gives its surveyor count across every page of the current filter.
         $companyCounts = [];
@@ -70,8 +73,8 @@ class BeaconRequestController extends Controller
         return view('survey_module.beacon_requests.index', [
             'brEdit' => $tab === 'registrations' ? $this->editValues($registrationTab, (int) ($r->old('br_edit') ?: $r->query('edit'))) : null,
             'tab' => $tab, 'registrationTab' => $registrationTab, 'requests' => $requests, 'accounts' => $accounts, 'status' => $status,
-            'accountWork' => $accountWork, 'companyCounts' => $companyCounts,
-            'companyApplications' => $this->companyApplicationsQuery($r)->paginate(20, ['*'], 'company_page')->withQueryString(),
+            'accountWork' => $accountWork, 'companyCounts' => $companyCounts, 'companyWork' => $companyWork,
+            'companyApplications' => $companyApplications,
             'maps' => $this->mapsQuery($r)->paginate(20, ['*'], 'page')->withQueryString(),
             'mapCounts' => SdiMapRequest::whereNotNull('surveyor_portal_account_id')->selectRaw('status, count(*) as n')->groupBy('status')->pluck('n', 'status'),
             'companies' => SurveySettings::companies(),
@@ -436,6 +439,56 @@ class BeaconRequestController extends Controller
         return $this->backToSurveyors()->with('success', "{$name}'s account was deleted.");
     }
 
+    /*
+     * Company row menu (user, 2026-11-30): the surveyor menu for a company, without Transfer. The work is in
+     * SurveyCompanyAdmin.
+     */
+    private function backToCompanies()
+    {
+        return redirect()->route('survey-module.beacon-requests.index', ['tab' => 'registrations', 'registration_tab' => 'companies', 'approval' => 'approved']);
+    }
+
+    public function companyProfile(int $company)
+    {
+        $this->authorizeSg();
+
+        return view('survey_module.beacon_requests._company_profile', app(\App\Services\Survey\SurveyCompanyAdmin::class)->profile($company));
+    }
+
+    public function companyContact(Request $r, int $company)
+    {
+        $this->authorizeSg();
+        $data = $r->validate(['phone' => 'required|string|max:30', 'email' => 'required|email|max:150'],
+            ['phone.required' => 'Enter the phone number.', 'email.required' => 'Enter the email address.']);
+        $c = app(\App\Services\Survey\SurveyCompanyAdmin::class)->updateContact($company, $data['phone'], $data['email']);
+
+        return $this->backToCompanies()->with('success', "{$c->name}'s contact updated.");
+    }
+
+    public function companySlip(int $company)
+    {
+        $this->authorizeSg();
+
+        return view('survey_module.beacon_requests.surveyor_slip', app(\App\Services\Survey\SurveyCompanyAdmin::class)->issueSlip($company));
+    }
+
+    public function companyToggle(int $company)
+    {
+        $this->authorizeSg();
+        $c = app(\App\Services\Survey\SurveyCompanyAdmin::class)->toggle($company);
+
+        return $this->backToCompanies()->with('success', (int) $c->is_active === 1
+            ? "{$c->name} is restored: it is back in the company lists and its login can sign in." : "{$c->name} is suspended: it is out of the company lists and its login cannot sign in.");
+    }
+
+    public function companyDestroy(int $company)
+    {
+        $this->authorizeSg();
+        $name = app(\App\Services\Survey\SurveyCompanyAdmin::class)->delete($company);
+
+        return $this->backToCompanies()->with('success', "{$name} was deleted.");
+    }
+
     /** Approve a company, make its portal login in the same transaction, send the login after commit. */
     private function approveCompanyWithLogin(int $company): array
     {
@@ -546,7 +599,9 @@ class BeaconRequestController extends Controller
                 ->orWhere('phone', 'like', "%$term%")->orWhere('email', 'like', "%$term%")))
             ->when($status === SurveyorPortalAccount::ACTIVE, fn ($q) => $q->where('is_active', 1)
                 ->where(fn ($w) => $w->where('status', SurveyCompanyRegistry::APPROVED)->orWhereNull('status')))
-            ->when($status !== '' && $status !== SurveyorPortalAccount::ACTIVE, fn ($q) => $q->where('status', $status))
+            ->when($status === SurveyorPortalAccount::SUSPENDED, fn ($q) => $q->where('is_active', 0)
+                ->where(fn ($w) => $w->where('status', SurveyCompanyRegistry::APPROVED)->orWhereNull('status')))
+            ->when(! in_array($status, ['', SurveyorPortalAccount::ACTIVE, SurveyorPortalAccount::SUSPENDED], true), fn ($q) => $q->where('status', $status))
             // Awaiting Approval: newest first. Approved: by beacon prefix, as before.
             ->when(self::approvalTab($r) === 'approved',
                 fn ($q) => $q->where(fn ($w) => $w->where('status', '<>', SurveyCompanyRegistry::PENDING)->orWhereNull('status'))

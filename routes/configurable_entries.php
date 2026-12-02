@@ -72,11 +72,14 @@ Route::middleware(['auth'])->prefix('system-admin/configurable-entries')->name('
     Route::post('/kano-mdas/{mda}/delete', [Entries::class, 'deleteKanoMda'])->whereNumber('mda')->name('kano-mdas.delete');
 
     // Survey (CR 30102026, 2026-10-31): sharing ratios, Classmark, land rates, beacon prefixes.
-    $surveyLists = ['ratios', 'classmarks', 'land-rates', 'beacon-prefixes', 'survey-types'];
+    $surveyLists = ['ratios', 'classmarks', 'land-rates', 'beacon-prefixes', 'survey-types', 'plot-colours'];   // plot-colours: 2026-12-01
     Route::post('/survey/{list}', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'save'])->whereIn('list', $surveyLists)->name('survey.store');
     Route::post('/survey/{list}/{id}', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'save'])->whereIn('list', $surveyLists)->whereNumber('id')->name('survey.update');
     Route::post('/survey/{list}/{id}/toggle', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'toggle'])->whereIn('list', $surveyLists)->whereNumber('id')->name('survey.toggle');
     Route::post('/survey/{list}/{id}/delete', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'delete'])->whereIn('list', $surveyLists)->whereNumber('id')->name('survey.delete');
+
+    // Public Beacon Pool (2026-12-01): the serial the Public beacon numbers start from.
+    Route::post('/survey-beacon-start', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'saveBeaconStart'])->name('survey.beacon-start');
 
     // Plotting Layer Fields (2026-11-27): the default fields of every plotting layer's Points / Lines / Polygon.
     Route::post('/plotting-fields/{role}', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'savePlottingFields'])

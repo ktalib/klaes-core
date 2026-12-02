@@ -356,7 +356,8 @@
                                 <input
                                     type="text"
                                     id="batchSearchInput"
-                                    placeholder="Search batch number..."
+                                    inputmode="numeric"
+                                    placeholder="Search Registry Batch No..."
                                     class="border border-gray-300 rounded-md px-3 py-2 text-sm w-64"
                                 />
                                 <select id="statusFilter" class="border border-gray-300 rounded-md px-3 py-2 text-sm">

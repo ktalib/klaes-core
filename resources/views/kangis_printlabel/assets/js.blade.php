@@ -1437,7 +1437,14 @@ document.addEventListener('DOMContentLoaded', function() {
                 placeholder: 'Select Registry Batch No',
                 allowClear: true,
                 closeOnSelect: false,
-                width: '100%'
+                width: '100%',
+                // Search the batch number only, from its start (user, 2026-12-01): the label's "(15 files)" made
+                // typing 15 list batch 14 first, then 46, 49, 58. Batches are listed in order, so 15 comes before 150.
+                matcher: function(params, data) {
+                    var term = jQuery.trim(params.term || '').toLowerCase();
+                    if (term === '') return data;
+                    return String(data.id || '').toLowerCase().indexOf(term) === 0 ? data : null;
+                }
             }).on('change', onBatchNoChange);
         } else {
             kangisBatchNoSelect.addEventListener('change', onBatchNoChange);

@@ -43,4 +43,39 @@ class GisTilesController extends Controller
             'Cache-Control' => 'private, max-age=86400',
         ]);
     }
+
+    /**
+     * The georeferenced 1:2,000 sheets (F:\KLEAS MJB, 2026-12-01), one tile set per sheet (user, 2026-12-02: listed, not
+     * combined), cut by resources/gis/make_sheet_tiles.py --each into storage/app/gis-tiles/cadastral-sheets-each:
+     * signed-in KLAES staff only (user, 2026-12-01; some sheets carry handwritten file numbers), so not in public/ and
+     * not on the MLPP-SG portal.
+     */
+    private const SHEETS = 'app/gis-tiles/cadastral-sheets-each';
+
+    public function sheetIndex()
+    {
+        $path = storage_path(self::SHEETS . '/index.json');
+        abort_unless(is_file($path), 404);
+
+        return response()->file($path, ['Content-Type' => 'application/json', 'Cache-Control' => 'private, no-cache']);
+    }
+
+    public function sheetInfo(string $sheet)
+    {
+        $path = storage_path(self::SHEETS . "/{$sheet}/tiles.json");
+        abort_unless(is_file($path), 404);
+
+        return response()->file($path, ['Content-Type' => 'application/json', 'Cache-Control' => 'private, no-cache']);
+    }
+
+    public function sheetTile(string $sheet, int $z, int $x, int $y)
+    {
+        $path = storage_path(self::SHEETS . "/{$sheet}/{$z}/{$x}/{$y}.webp");
+        // Around a sheet there are no tiles: an empty answer, which the map skips.
+        if (! is_file($path)) {
+            return response('', 204, ['Cache-Control' => 'private, max-age=86400']);
+        }
+
+        return response()->file($path, ['Content-Type' => 'image/webp', 'Cache-Control' => 'private, max-age=604800']);
+    }
 }

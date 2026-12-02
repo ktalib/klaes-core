@@ -189,6 +189,7 @@ class BeaconRegisterController extends Controller
     {
         $this->authorizeAction('view');
         $count = max(0, min(SurveyBeaconRegister::MAX_RANGE, (int) $r->query('count', 0)));
+        BeaconPool::ensure($count + max(0, (int) $r->query('skip', 0)));
 
         return response()->json(BeaconPool::peek($count, (int) $r->query('skip', 0)));
     }
@@ -305,6 +306,8 @@ class BeaconRegisterController extends Controller
             'groups.max'          => 'At most 50 groups in one save.',
         ]);
 
+        // Public groups: load the next prefix first if the pool is short (outside the save's transaction; 2026-12-01).
+        BeaconPool::ensure(array_sum(array_map(fn ($g) => ($g['layout_type'] ?? '') === 'Government' ? max(0, (int) ($g['count'] ?? 0)) : 0, (array) $r->input('groups'))));
         $entries = $this->issueGroups(array_values($r->input('groups')), (string) $r->input('issue_date'));
 
         $total = array_sum(array_map(fn ($e) => $e->total_issued, $entries));
@@ -662,7 +665,7 @@ class BeaconRegisterController extends Controller
     }
 
     /**
-     * A letter group's entries, lowest number first, with what their table rows show. A portal request issued as
+     * A letter group's entries, latest issued first, with what their table rows show. A portal request issued as
      * several lines (KDJ0001–KDJ5000 as five lines of 1,000) is one row, its first line standing for the request.
      */
     private function groupEntries($q, string $letters, ?string $state = null)
@@ -678,8 +681,9 @@ class BeaconRegisterController extends Controller
                 'files:id,survey_beacon_register_id,file_number,sort_order',
             ])
             ->withCount(['numbers' => fn ($n) => $this->byState($n, $state)])
-            ->orderBy((clone $inGroup)->selectRaw('MIN(beacon_seq)')->whereColumn('survey_beacon_numbers.survey_beacon_register_id', 'survey_beacon_register.id'))
-            ->orderBy('id');
+            // Latest issued first (user, 2026-12-01: "the latest ones that they issued should be the ones to display first"),
+            // as the Issued list itself: by issue date, then the newest line.
+            ->orderByDesc('issue_date')->orderByDesc('id');
     }
 
     /**

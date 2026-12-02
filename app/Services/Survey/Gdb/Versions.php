@@ -222,6 +222,20 @@ class Versions
             }
             $row['name'] = $in['name'];
         }
+        // A Super Admin gives the version to a KLAES user (user, 2026-11-30: a version meant for Nasir went to its maker):
+        // it is then theirs, and their map opens in it. Never DEFAULT or a portal surveyor's version.
+        if (($in['for_user'] ?? null) instanceof \App\Models\User) {
+            if (! $this->isSuperAdmin($user) || self::isPortal($user) || (int) $v->id === self::DEFAULT_ID || ! empty($v->owner_portal_account_id)) {
+                throw ValidationException::withMessages(['for_user' => 'Only a Super Admin gives a KLAES version to another KLAES user.']);
+            }
+            $owner = $this->ownerName($in['for_user']);
+            $name = $row['name'] ?? $v->name;
+            if ($this->db()->table('gdb_versions')->whereNull('deleted_at')->where('id', '<>', $v->id)->where('owner_name', $owner)->whereRaw('LOWER(name) = ?', [strtolower($name)])->exists()) {
+                throw ValidationException::withMessages(['name' => "{$owner} already has a version named {$name}."]);
+            }
+            $row['owner_user_id'] = $this->staffId($in['for_user']);
+            $row['owner_name'] = $owner;
+        }
         $this->db()->table('gdb_versions')->where('id', $v->id)->update($row);
 
         return $this->find((int) $v->id);
@@ -518,6 +532,49 @@ class Versions
      * Reconcile the version with its parent (the target). $policy: 'target' or 'edit' (who wins a conflict).
      * With $abortOnConflict nothing changes when there is a conflict. Returns a summary with the conflicts.
      */
+    /** gdb_settings: post every save in a version straight to DEFAULT (on unless switched off). */
+    public const AUTO_POST_KEY = 'versions.auto_post';
+
+    public static function autoPostOn(): bool
+    {
+        try {
+            $v = DB::connection('gdb')->table('gdb_settings')->where('key', self::AUTO_POST_KEY)->value('value');
+        } catch (\Throwable $e) {
+            return false;
+        }
+
+        return $v === null || $v === '1' || $v === 'on';
+    }
+
+    /**
+     * After every save in a version (Kunle and the user, 2026-11-30: "whatever they do, let it sync automatically in case
+     * they don't click that reconcile button"; DEFAULT sees what everybody is doing): Reconcile with DEFAULT, stopping on
+     * a conflict, then Post. A conflict (the same shape changed in DEFAULT meanwhile) holds the version for a manual
+     * Reconcile; nothing is lost. Only versions made from DEFAULT. Returns what happened, or null when not tried.
+     */
+    public function autoPost(object $v, $user): ?array
+    {
+        if (! self::autoPostOn() || (int) $v->id === self::DEFAULT_ID || (int) $v->parent_id !== self::DEFAULT_ID) {
+            return null;
+        }
+        try {
+            $r = $this->reconcile($v, 'target', true, $user);
+            if (! empty($r['aborted'])) {
+                \Illuminate\Support\Facades\Log::info('Survey gdb auto post held: conflicts', ['version' => $v->id, 'conflicts' => count($r['conflicts'] ?? [])]);
+
+                return ['posted' => 0, 'held' => count($r['conflicts'] ?? [])];
+            }
+            $p = $this->post($this->findOrFail((int) $v->id), $user, true);
+            \Illuminate\Support\Facades\Log::info('Survey gdb auto post', ['version' => $v->id, 'result' => $p]);
+
+            return $p + ['held' => 0];
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Survey gdb auto post failed', ['version' => $v->id, 'error' => $e->getMessage()]);
+
+            return ['posted' => 0, 'error' => $e->getMessage()];
+        }
+    }
+
     public function reconcile(object $v, string $policy, bool $abortOnConflict, $user, string $definition = 'object'): array
     {
         if ((int) $v->id === self::DEFAULT_ID) {
@@ -624,11 +681,15 @@ class Versions
         return ['g' => $eShape ? $e['g'] : $t['g'], 'v' => $out, 'by' => $e['by'] ?? null, 'uid' => $e['uid'] ?? null, 'at' => $e['at'] ?? null, 'plan' => $e['plan'] ?? null];
     }
 
-    /** Post (Super Admin): the version's changes into its parent. Needs a reconcile with nothing new on the parent since. */
-    public function post(object $v, $user): array
+    /**
+     * Post: the version's changes into its parent. Needs a reconcile with nothing new on the parent since.
+     * A Super Admin, or the version's owner (Kunle, 2026-11-30: "it's not only the admin"); $auto: the automatic post
+     * after a save (autoPost), for whoever may edit the version.
+     */
+    public function post(object $v, $user, bool $auto = false): array
     {
-        if (! $this->isSuperAdmin($user)) {
-            throw ValidationException::withMessages(['version' => 'Only a Super Admin can post (decision 3).']);
+        if (! $auto && ! $this->isSuperAdmin($user) && ! $this->isOwner($v, $user)) {
+            throw ValidationException::withMessages(['version' => 'Only the version\'s owner or a Super Admin can post it.']);
         }
         if ((int) $v->id === self::DEFAULT_ID) {
             throw ValidationException::withMessages(['version' => 'DEFAULT has no parent to post to.']);
@@ -762,7 +823,9 @@ class Versions
             return;
         }
         $new = Feature::create(['survey_feature_layer_id' => $layerId, 'geometry' => $f['g'], 'attribute_values' => $f['v'],
-            'survey_plan_upload_id' => $f['plan'] ?? null, 'created_by_name' => mb_substr((string) ($f['by'] ?? $this->ownerName($user)), 0, 255)]);
+            'survey_plan_upload_id' => $f['plan'] ?? null, 'created_by_name' => mb_substr((string) ($f['by'] ?? $this->ownerName($user)), 0, 255),
+            // The KLAES user who drew it in the version (null for a portal surveyor), so it stays theirs on DEFAULT (2026-12-01).
+            'created_by' => $f['uid'] ?? null]);
         $ids[$key] = (int) $new->id;
         $rows[] = $new;
         $this->db()->table('gdb_edits')->insert(array_merge($log, ['feature_key' => 'f' . $new->id, 'op' => 'insert', 'before_exists' => false,

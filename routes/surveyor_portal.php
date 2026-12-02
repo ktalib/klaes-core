@@ -107,6 +107,7 @@ Route::prefix('kn-mlpp-sg')->name('surveyor-portal.')->group(function () {
                 Route::get('feature-layers/{layer}/area', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'area'])->whereNumber('layer')->middleware('throttle:600,1')->name('feature-layers.area');
                 Route::post('feature-layers/{layer}/features', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'storeFeature'])->whereNumber('layer')->middleware('throttle:240,1')->name('feature-layers.features.store');
                 Route::post('layer-features/{feature}', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'updateFeature'])->whereNumber('feature')->name('feature-layers.features.update');
+                Route::post('layer-features/{feature}/reshape', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'reshapePlot'])->whereNumber('feature')->name('feature-layers.features.reshape');
                 Route::delete('layer-features/{feature}', [\App\Http\Controllers\SurveyorPortal\PortalFeatureLayerController::class, 'destroyFeature'])->whereNumber('feature')->name('feature-layers.features.destroy');
                 // Versioning on the portal (user 2026-11-27): the surveyor's own versions of their company's versioned layers.
                 // Register As Versioned and Post are done in KLAES by a Super Admin.

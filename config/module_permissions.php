@@ -285,6 +285,8 @@ return [
         'survey-module.records.tp-numbers*'      => ['Survey - Public Survey'],
         // Street / district lookups behind the address builder on both areas' forms.
         'survey-module.lookup.*'                 => ['Survey - Compensation', 'Survey - Public Survey'],
+        // Cadastral Information > 1st Charting Check (2026-12-01): its own module in the users' roles.
+        'cadastral-dept.first-charting-check.*'  => ['Cad - 1st Charting Check'],
     ],
 
     /*

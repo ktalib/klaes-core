@@ -176,9 +176,31 @@ class SurveySettings
     }
 
     /** What the Configurable Entities > Survey tab shows. */
+    /**
+     * Plot colours by application type (Configurable Entries > Survey, 2026-12-01), in the order they are tried.
+     * Each row's patterns come back as a list (upper case).
+     */
+    public static function plotTypeColours(bool $activeOnly = true): Collection
+    {
+        if (! Schema::connection('sqlsrv')->hasTable('survey_plot_type_colours')) return collect();
+
+        return self::db()->table('survey_plot_type_colours')
+            ->when($activeOnly, fn ($q) => $q->where('is_active', 1))
+            ->orderBy('sort_order')->orderBy('id')->get()
+            ->each(function ($r) { $r->pattern_list = array_values(array_filter(array_map('trim', explode(',', (string) $r->patterns)), 'strlen')); });
+    }
+
+    /** The active rules as the survey maps read them: [{name, match, patterns, colour}]. */
+    public static function plotTypeColourRules(): array
+    {
+        return self::plotTypeColours()->map(fn ($r) => ['name' => $r->name, 'match' => $r->match === 'contains' ? 'contains' : 'starts',
+            'patterns' => $r->pattern_list, 'colour' => $r->colour])->filter(fn ($r) => $r['patterns'])->values()->all();
+    }
+
     public static function tabData(): array
     {
         return [
+            'svPlotColours' => self::plotTypeColours(false),
             'svRatios'    => self::sharingRatios(false),
             'svClassmarks'=> self::classmarks(false),
             'svLandRates' => self::landRates(false),

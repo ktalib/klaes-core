@@ -68,6 +68,13 @@
               ['e-Charting (map)', 'map-pinned', route('survey-module.survey-plans.digital', ['url' => 'cadastral-charting', 'desk' => $q[0], 'queue' => $q[1]]), 'teal'],
           ]])->all(),
 
+      // Cadastral > Cadastral Information > 1st Charting Check (user, 2026-12-01): two types; "Composite Plan" is
+      // the Direct Allocation plan, not a third one.
+      'cad-first-charting-check' => [
+          ['Direct Allocation (Composite Plan)', 'file-check', route('cadastral-dept.first-charting-check.index', ['type' => 'direct', 'start' => 1]), 'rose'],
+          ['Conversion', 'repeat', route('cadastral-dept.first-charting-check.index', ['type' => 'conversion']), 'teal'],
+      ],
+
       // Cadastral > Verification > File Status (user, 2026-11-17), the same as Survey's; repeats
       // cadastral_dept/partials/_file_status_tabs: change them together.
       'cadastral-file-status' => [

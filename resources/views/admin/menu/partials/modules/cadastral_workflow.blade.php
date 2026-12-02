@@ -36,6 +36,9 @@
   $cadArchive  = $hasRole('Cad - Digital Archive') || $hasRole('Supper Admin');
   // Cadastral Information > Surveyors on its own role too (user, 2026-10-21).
   $cadSurveyors = $hasRole('Cad - Surveyors');
+  // Cadastral Information > 1st Charting Check on its own module (user, 2026-12-01); Central Admin too.
+  $cadFirstCheck = $hasRole(\App\Http\Controllers\CadastralDept\FirstChartingCheckController::MODULE)
+      || $hasRole(\App\Services\CadastralDept\DeskAccess::centralAdminRole());
 
   // Desk roles (config cadastral_dept.desk_roles): each desk's entry shows for its own role only
   // (user, 2026-10-26: Cad - Records no longer shows every desk). Super Admin passes every role check.
@@ -49,7 +52,7 @@
     $hasRole('Cad - Records') || $hasRole('Cad - GIS') || $hasRole('Cad - Approvals') ||
     $hasRole('Cad - E-Registry') || $hasRole('Cadastral Reports')|| $hasRole('Match Existing FileNo (MLSFileNo)') ||
     $hasRole('Deeds – Property Index Cards Assistant (Legacy Records)') || $hasRole('Cad - Digital Archive') || $hasRole('Supper Admin') ||
-    $hasRole('Cad - Surveyors') || $cadAnyDesk
+    $hasRole('Cad - Surveyors') || $cadFirstCheck || $cadAnyDesk
   )
   @php
     $cadBadge  = fn ($n, $title) => '';
@@ -195,26 +198,29 @@
         @endif
       @endforeach
 
-      @if($cadDesk('ad_information') || $cadSurveyors)
+      @if($cadDesk('ad_information') || $cadSurveyors || $cadFirstCheck)
         {{-- e. Cadastral Information: Job Book and Surveyors moved here from P&D (sidebar doc, 2026-10-15),
              since AD Cad Info now issues the job number and assigns the surveyor. Surveyors also
              shows for the Cad - Surveyors role, alone for a user who has only that (2026-10-21). --}}
         {!! $cadGroup('cadastralDept-ad_information', 'Cadastral Information', 'clipboard-list') !!}
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="cadastralDept-ad_information">
           @if($cadDesk('ad_information'))
-            @foreach (['fmc' => ['File Movement Card (FMC)', 'id-card'], 'first_charting' => ['1st Charting (Direct Allocation Files)', 'route']] as $cadQKey => [$cadQLabel, $cadQIcon])
-              @if($cadQKey === 'first_charting')
-                {!! $cadChart('ad_information', $cadQKey, $cadLabel('ad_information', $cadQKey, $cadQLabel), $cadQIcon, $cadDeskOn('ad_information', $cadQKey), $cadBadge($cadCount('ad_information', $cadQKey), $cadQLabel)) !!}
-              @else
-                {!! $cadLink($cadLabel('ad_information', $cadQKey, $cadQLabel), $cadDeskUrl('ad_information', $cadQKey), $cadQIcon, $cadDeskOn('ad_information', $cadQKey), $cadBadge($cadCount('ad_information', $cadQKey), $cadQLabel)) !!}
-              @endif
-            @endforeach
+            {!! $cadLink($cadLabel('ad_information', 'fmc', 'File Movement Card (FMC)'), $cadDeskUrl('ad_information', 'fmc'), 'id-card', $cadDeskOn('ad_information', 'fmc'), $cadBadge($cadCount('ad_information', 'fmc'), 'File Movement Card (FMC)')) !!}
+            {!! $cadChart('ad_information', 'first_charting', $cadLabel('ad_information', 'first_charting', '1st Charting (Direct Allocation Files)'), 'route', $cadDeskOn('ad_information', 'first_charting'), $cadBadge($cadCount('ad_information', 'first_charting'), '1st Charting (Direct Allocation Files)')) !!}
             {!! $cadLink('Job Book', route('cadastral-module.survey-jobs.index'), 'book-open', request()->routeIs('cadastral-module.survey-jobs.*')) !!}
           @endif
-          {!! $cadLink('Surveyors', route('cadastral-module.surveyors.index'), 'users', request()->routeIs('cadastral-module.surveyors.*')) !!}
+          @if($cadDesk('ad_information') || $cadSurveyors)
+            {!! $cadLink('Surveyors', route('cadastral-module.surveyors.index'), 'users', request()->routeIs('cadastral-module.surveyors.*')) !!}
+          @endif
           @if($cadDesk('ad_information'))
             {!! $cadLink($cadLabel('ad_information', 'job_no', 'Assign to Surveyor (I to S)'), $cadDeskUrl('ad_information', 'job_no'), 'send', $cadDeskOn('ad_information', 'job_no'), $cadBadge($cadCount('ad_information', 'job_no'), 'Assign to Surveyor (I to S)')) !!}
             {!! $cadApproval('ad_information', 'AD CAD Information') !!}
+          @endif
+          @if($cadFirstCheck)
+            {{-- 1st Charting Check (user, 2026-12-01): data entry for plots already charted, the last entry here (moved
+                 from GIS, then from after the FMC, the same day); its own module Cad - 1st Charting Check.
+                 Tab card: Direct Allocation (Composite Plan) / Conversion. --}}
+            {!! str_replace('<a ', '<a data-tab-card="cad-first-charting-check" ', $cadLink('1st Charting Check', route('cadastral-dept.first-charting-check.index'), 'clipboard-check', request()->routeIs('cadastral-dept.first-charting-check.*'))) !!}
           @endif
         </div>
       @endif

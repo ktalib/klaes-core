@@ -1,11 +1,11 @@
 {
-  "version": "0.4.9",
-  "released": "2026-11-29",
+  "version": "0.4.17",
+  "released": "2026-11-30",
   "minimum_version": "",
-  "notes": "Create Feature lists the type names only: Point, Line, Polygon, Plotting layer, e-Charting, Charting layer (Physical Planning), Building layer (KADCA).\nFrom 0.4.8: e-Charting starts from the Plan - right-click the e-Charting group > Plan Directory... to create a plan and set it active; each plot drawn asks for its plan and carries its PlanID.",
+  "notes": "Versions: saves go to DEFAULT by themselves; the owner can Reconcile and Post; Version for when creating. e-Charting: Final red, Preliminary SLTR green / Conversion black, file-number labels, creator on hover; file numbers from indexed files only, Plot No. filled from the file. Symbology Unique values as ArcMap. Right-click Sketch menu while drawing.",
   "installer": {
-    "url": "https://app.klaes.ng/downloads/desktop/KLAES-CORE-Survey-Desktop-Setup-0.4.9.exe",
-    "sha256": "a4170707463d48e45395fe066b63fca3ba25032694f7c976f5c1c14c304510ff",
-    "size": 212871279
+    "url": "https://app.klaes.ng/downloads/desktop/KLAES-CORE-Survey-Desktop-Setup-0.4.17.exe",
+    "sha256": "5a8d167a35786daf6325c82ed2501fcfee82b740c3eac43defff712b6df484f0",
+    "size": 213760224
   }
 }

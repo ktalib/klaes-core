@@ -156,6 +156,8 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::post('/feature-layers/export', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'export'])->middleware('throttle:30,1')->name('feature-layers.save-file');   // POST: builds the file from the layer sent, stores nothing
         Route::put('/feature-layers/{layer}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'update'])->whereNumber('layer')->name('feature-layers.update');
         Route::delete('/feature-layers/{layer}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'destroy'])->whereNumber('layer')->name('feature-layers.destroy');
+        // Layer Properties > Symbology > Add All Values (2026-11-30): a field's values and counts over the whole layer.
+        Route::get('/feature-layers/{layer}/field-values', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'fieldValues'])->whereNumber('layer')->middleware('throttle:120,1')->name('feature-layers.field-values');
         Route::get('/feature-layers/{layer}/area', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'area'])->whereNumber('layer')->middleware('throttle:600,1')->name('feature-layers.area');
         // The plots of one plan (e-Charting, Plan Directory > Select its plots, 2026-11-29).
         Route::get('/feature-layers/control-beacons', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'controlBeacons'])->middleware('throttle:240,1')->name('feature-layers.control-beacons');   // e-Charting Beacon Control Name
@@ -174,10 +176,20 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::delete('/feature-layers/{layer}/fields/{field}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'deleteField'])->whereNumber('layer')->where('field', '[A-Za-z][A-Za-z0-9_]*')->name('feature-layers.fields.destroy');
         Route::post('/feature-layers/import', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'import'])->middleware('throttle:20,1')->name('feature-layers.import');
         Route::post('/layer-features/{feature}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'updateFeature'])->whereNumber('feature')->name('feature-layers.features.update');
+        // Edit Sketch on a plot: its corners moved together (2026-11-30).
+        Route::post('/layer-features/{feature}/reshape', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'reshapePlot'])->whereNumber('feature')->name('feature-layers.features.reshape');
         Route::delete('/layer-features/{feature}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'destroyFeature'])->whereNumber('feature')->name('feature-layers.features.destroy');
         Route::get('/layer-features/{feature}/attachment/{field}', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'attachment'])->whereNumber('feature')->where('field', '[A-Za-z][A-Za-z0-9_]*')->name('feature-layers.attachment');
+        // Overlap Report on a plot (2026-12-01): its overlaps, the Yes / No answer kept, and the printable sheet.
+        Route::get('/layer-features/{feature}/overlaps', [\App\Http\Controllers\Survey\PlotOverlapController::class, 'show'])->whereNumber('feature')->middleware('throttle:240,1')->name('overlap-reports.check');
+        Route::post('/layer-features/{feature}/overlap-report', [\App\Http\Controllers\Survey\PlotOverlapController::class, 'store'])->whereNumber('feature')->middleware('throttle:60,1')->name('overlap-reports.store');
+        Route::get('/overlap-reports/{report}', [\App\Http\Controllers\Survey\PlotOverlapController::class, 'sheet'])->whereNumber('report')->name('overlap-reports.sheet');
         // Kano GIS layers (F:\GIS Data) for the card's Layers panel, signed-in only (2026-11-15).
         Route::get('/gis-tiles/{layer}.pmtiles', [\App\Http\Controllers\Survey\GisTilesController::class, 'show'])->where('layer', '[a-z-]+')->name('gis-tiles');
+        // The georeferenced cadastral sheets as map tiles, signed-in staff only (2026-12-01); one set per sheet (2026-12-02).
+        Route::get('/sheet-tiles/index.json', [\App\Http\Controllers\Survey\GisTilesController::class, 'sheetIndex'])->name('sheet-tiles.info');
+        Route::get('/sheet-tiles/{sheet}/tiles.json', [\App\Http\Controllers\Survey\GisTilesController::class, 'sheetInfo'])->where('sheet', '[a-z0-9-]+')->name('sheet-tiles.sheet');
+        Route::get('/sheet-tiles/{sheet}/{z}/{x}/{y}.webp', [\App\Http\Controllers\Survey\GisTilesController::class, 'sheetTile'])->where('sheet', '[a-z0-9-]+')->whereNumber(['z', 'x', 'y'])->name('sheet-tiles');
         // Their attribute tables, every row a page at a time (Kunle, 2026-11-23).
         Route::get('/gis-tables/{layer}', [\App\Http\Controllers\Survey\GisTablesController::class, 'index'])->where('layer', '[a-z-]+')->middleware('throttle:240,1')->name('gis-tables');
         // Table Options on the GIS tables (2026-11-24): select by filter/attributes, rows by fid, CSV export.
@@ -675,6 +687,12 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::post('/accounts/{account}/toggle', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'accountToggle'])->whereNumber('account')->name('accounts.toggle');
         Route::delete('/accounts/{account}', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'accountDestroy'])->whereNumber('account')->name('accounts.destroy');
         Route::post('/companies/{company}/reject', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'rejectCompany'])->whereNumber('company')->name('companies.reject');
+        // Company row menu (user, 2026-11-30): as the surveyor menu, without Transfer.
+        Route::get('/companies/{company}/profile', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'companyProfile'])->whereNumber('company')->name('companies.profile');
+        Route::post('/companies/{company}/contact', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'companyContact'])->whereNumber('company')->name('companies.contact');
+        Route::post('/companies/{company}/slip', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'companySlip'])->whereNumber('company')->name('companies.slip');
+        Route::post('/companies/{company}/toggle', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'companyToggle'])->whereNumber('company')->name('companies.toggle');
+        Route::delete('/companies/{company}', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'companyDestroy'])->whereNumber('company')->name('companies.destroy');
     });
 
     /* ---------------------------------- Tools ---------------------------------- */

@@ -25,6 +25,10 @@
         'survey-types' => ['title' => 'Survey Types', 'icon' => 'compass', 'tone' => 'blue', 'rows' => $svTypes ?? collect(),
             'sub' => 'Offered on the Instruction to Survey, in Survey and Cadastral.',
             'cols' => ['Survey Type', 'Status']],
+        // 2026-12-01 (user): the survey maps' plot colours, dynamic instead of fixed in the map.
+        'plot-colours' => ['title' => 'Plot Colours by Application Type', 'icon' => 'palette', 'tone' => 'green', 'rows' => $svPlotColours ?? collect(),
+            'sub' => 'Colours the plots on the survey maps by their file number. Rules are tried in order; the first that matches gives the colour, and any other plot keeps its layer\'s colour (red on Final e-Charting).',
+            'cols' => ['Order', 'Application Type', 'File number', 'Colour', 'Status']],
     ];
     // Hidden for now (user, 2026-11-01): the Monetary calculator values land by each crop's / tree's cost of
     // production per hectare (Kano schedule), so this list is unused. Rows, routes and saving are kept.
@@ -34,6 +38,56 @@
 @unless($svInstalled)
     <div class="iw-card" style="padding:18px 22px">The Survey settings tables have not been created yet.</div>
 @else
+{{-- Public Beacon Pool (user, 2026-12-01): the serial Issue Beacon No starts the Public numbers from, editable. --}}
+@php
+    $bpInstalled = \App\Services\Survey\BeaconPool::installed();
+    $bpPrefixes = $bpInstalled ? \App\Services\Survey\BeaconPool::prefixes() : [];
+    $bpStart = \App\Services\Survey\BeaconPool::start();
+    $bpStatus = $bpInstalled ? \App\Services\Survey\BeaconPool::status() : ['prefix' => null, 'available' => 0];
+    $bpPrefix = $bpStart['prefix'] ?: ($bpPrefixes[0]->prefix ?? null);
+    $bpNext = $bpInstalled ? (\App\Services\Survey\BeaconPool::peek(1)['numbers'][0] ?? null) : null;
+    // The boxes show the next Public number, not the start as last saved: once issuing passes it, the two differ (user, 2026-12-01: "why the difference").
+    $bpAt = $bpNext ? \App\Models\Survey\SurveyBeaconRegister::parseBeacon($bpNext) : null;
+    $bpBoxPrefix = $bpAt['prefix'] ?? ($bpInstalled ? \App\Services\Survey\BeaconPool::nextInChain() : $bpPrefix);
+    $bpBoxSeq = $bpAt['n'] ?? 1;
+@endphp
+@if($bpInstalled && $bpPrefixes)
+<div class="iw-card mb-5">
+    <div class="iw-card-head" style="align-items:center">
+        <div>
+            <div class="iw-card-title"><span class="iw-icon-tile red"><i data-lucide="map-pin" class="h-5 w-5"></i></span> Public Beacon Pool</div>
+            <div class="iw-card-sub">Issue Beacon No gives Public numbers from here on. Numbers below the start are not offered but stay in the pool (a lower start brings them back); numbers already issued are not touched.</div>
+        </div>
+    </div>
+    <form method="POST" action="{{ route('configurable-entries.survey.beacon-start') }}" class="flex flex-wrap items-end gap-4" style="padding:0 22px 18px">
+        @csrf
+        <div class="iw-field" style="min-width:140px">
+            <label class="iw-label">Prefix <span class="req">*</span></label>
+            {{-- Typed, not picked (user, 2026-12-01: "the prefix should be editable"); one not in the pool yet is loaded on Save. --}}
+            <input type="text" name="prefix" list="bp-prefixes" value="{{ $bpBoxPrefix }}" required maxlength="4" pattern="[A-Za-z]{1,4}"
+                title="Letters only, one to four (e.g. KDL)" autocomplete="off" class="iw-input" style="text-transform:uppercase"
+                oninput="this.value=this.value.toUpperCase().replace(/[^A-Z]/g,'')">
+            <datalist id="bp-prefixes">
+                @foreach($bpPrefixes as $p)<option value="{{ $p->prefix }}">{{ number_format((int) $p->available) }} free</option>@endforeach
+            </datalist>
+        </div>
+        <div class="iw-field" style="min-width:140px">
+            <label class="iw-label">Start Serial <span class="req">*</span></label>
+            <input type="number" name="seq" min="1" max="{{ \App\Services\Survey\BeaconPool::MAX_SEQ }}" value="{{ $bpBoxSeq }}" required class="iw-input">
+        </div>
+        <button class="iw-btn iw-btn-success iw-btn-sm" style="height:42px">Save</button>
+        <div class="ce-muted" style="flex-basis:100%">
+            In the pool: @foreach($bpPrefixes as $p){{ $p->prefix }} ({{ number_format((int) $p->available) }} free)@if(! $loop->last), @endif @endforeach. A prefix not in the pool is added when you save; the next ones follow on automatically.<br>
+            @if($bpNext)
+                Next Public number: <strong>{{ $bpNext }}</strong> · {{ number_format($bpStatus['available']) }} free from the start.
+            @else
+                Next Public number: <strong>{{ \App\Models\Survey\SurveyBeaconRegister::display(\App\Services\Survey\BeaconPool::number(\App\Services\Survey\BeaconPool::nextInChain(), 1)) }}</strong> · {{ \App\Services\Survey\BeaconPool::nextInChain() }} is added to the pool when the next Public beacons are issued.
+            @endif
+            The boxes show that next number. Type another prefix or serial and Save to move it.
+        </div>
+    </form>
+</div>
+@endif
 <div class="grid gap-5" style="grid-template-columns:repeat(auto-fit,minmax(520px,1fr))"
     x-data="{ editing: null, menu: null, menuTop: 0, menuLeft: 0,
         openMenu(id, el) { const r = el.getBoundingClientRect(); this.menuTop = r.bottom + 4; this.menuLeft = Math.max(8, r.right - 210); this.menu = this.menu === id ? null : id; } }"
@@ -80,6 +134,12 @@
                                         @break
                                     @case('survey-types')
                                         <td class="font-medium text-gray-900">{{ $row->name }}</td>
+                                        @break
+                                    @case('plot-colours')
+                                        <td>{{ $row->sort_order }}</td>
+                                        <td class="font-medium text-gray-900">{{ $row->name }}</td>
+                                        <td><span class="ce-muted">{{ $row->match === 'contains' ? 'contains' : 'starts with' }}</span> <span style="font-family:monospace">{{ implode(', ', $row->pattern_list) }}</span></td>
+                                        <td><span style="display:inline-flex;align-items:center;gap:6px"><i style="width:14px;height:14px;border-radius:3px;display:inline-block;background:{{ $row->colour }}"></i><span style="font-family:monospace">{{ $row->colour }}</span></span></td>
                                         @break
                                 @endswitch
                                 <td>@if($row->is_active)<span class="ce-pill green">Active</span>@else<span class="ce-pill">Off</span>@endif</td>
@@ -189,6 +249,23 @@
                                 @break
                             @case('survey-types')
                                 <div class="iw-field"><label class="iw-label">Survey Type <span class="req">*</span></label><input type="text" name="name" value="{{ $row?->name }}" maxlength="100" required class="iw-input"></div>
+                                @break
+                            @case('plot-colours')
+                                <div class="iw-field"><label class="iw-label">Application Type <span class="req">*</span></label><input type="text" name="name" value="{{ $row?->name }}" maxlength="100" required class="iw-input" placeholder="e.g. Conversion"></div>
+                                <div class="iw-grid" style="gap:12px">
+                                    <div class="iw-field"><label class="iw-label">File number <span class="req">*</span></label>
+                                        <select name="match" required class="iw-input">
+                                            <option value="starts" @selected(($row->match ?? 'starts') === 'starts')>starts with</option>
+                                            <option value="contains" @selected(($row->match ?? '') === 'contains')>contains</option>
+                                        </select>
+                                    </div>
+                                    <div class="iw-field"><label class="iw-label">Part(s) <span class="req">*</span></label><input type="text" name="patterns" value="{{ $row ? implode(', ', $row->pattern_list) : '' }}" maxlength="255" required class="iw-input" style="text-transform:uppercase" placeholder="e.g. RES-, COM-"></div>
+                                </div>
+                                <div class="iw-grid" style="gap:12px">
+                                    <div class="iw-field"><label class="iw-label">Colour <span class="req">*</span></label><input type="color" name="colour" value="{{ $row->colour ?? '#2563eb' }}" required class="iw-input" style="height:42px;padding:4px"></div>
+                                    <div class="iw-field"><label class="iw-label">Order <span class="req">*</span></label><input type="number" name="sort_order" min="1" max="9999" value="{{ $row->sort_order ?? (($card['rows']->max('sort_order') ?? 0) + 10) }}" required class="iw-input"></div>
+                                </div>
+                                <p class="ce-muted">Separate several parts with commas. Lower numbers are tried first: put a rule that "contains" (like -RC- for Recertification) before the ones it overlaps (CON-).</p>
                                 @break
                         @endswitch
                     </div>

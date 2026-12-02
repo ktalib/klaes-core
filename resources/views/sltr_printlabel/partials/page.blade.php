@@ -134,7 +134,15 @@
                                         class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 select2"
                                     >
                                     </select>
-                                    <span class="mt-1 text-xs text-slate-500">Pick one or more <code>sub_prefix</code> values.</span>
+                                    <span class="mt-1 text-xs text-slate-500">Pick one or more <code>sub_prefix</code> values, or type a range.</span>
+                                    {{-- Registry batch range (user, 2026-12-01): type From / To instead of picking batches one by one. --}}
+                                    <div class="mt-2 flex items-center gap-1">
+                                        <input type="text" id="sltrSubPrefixFrom" inputmode="numeric" placeholder="From" class="w-16 rounded-md border border-gray-300 px-2 py-1 text-sm" />
+                                        <span class="text-xs text-slate-500">to</span>
+                                        <input type="text" id="sltrSubPrefixTo" inputmode="numeric" placeholder="To" class="w-16 rounded-md border border-gray-300 px-2 py-1 text-sm" />
+                                        <button type="button" id="sltrSubPrefixRangeBtn" class="rounded-md bg-blue-600 px-2 py-1 text-xs font-semibold text-white hover:bg-blue-700">Add range</button>
+                                    </div>
+                                    <span id="sltrSubPrefixRangeMsg" class="mt-1 text-xs text-slate-500"></span>
                                 </div>
                                 <div class="flex flex-col">
                                     <span class="text-xs font-semibold uppercase tracking-wide text-slate-600">Digit Rank</span>
@@ -294,6 +302,21 @@
                                     <p id="subGroupPanelSubtitle" class="text-xs text-slate-600">Each sub group holds a serial slice of the loaded files. Assign its shelf/rack below.</p>
                                 </div>
                                 <span id="subGroupPanelMeta" class="text-xs font-medium text-slate-600"></span>
+                            </div>
+                            {{-- Apply one shelf/rack to a range of rows (user, 2026-12-01). --}}
+                            <div id="subGroupRangeBar" class="flex flex-wrap items-end gap-2 border-b border-amber-200 bg-white p-4">
+                                <div class="flex flex-col"><span id="subGroupRangeHeading" class="text-xs font-semibold uppercase tracking-wide text-slate-600">Sub Prefix range</span>
+                                    <div class="mt-1 flex items-center gap-1">
+                                        <input type="text" id="sgRangeFrom" inputmode="numeric" placeholder="From" class="w-16 rounded-md border border-gray-300 px-2 py-1.5 text-sm" />
+                                        <span class="text-xs text-slate-500">to</span>
+                                        <input type="text" id="sgRangeTo" inputmode="numeric" placeholder="To" class="w-16 rounded-md border border-gray-300 px-2 py-1.5 text-sm" />
+                                    </div>
+                                </div>
+                                <div class="flex flex-col"><span class="text-xs font-semibold uppercase tracking-wide text-slate-600">Rack</span><select id="sgRangeRack" class="mt-1 rounded-md border border-gray-300 px-2 py-1.5 text-sm"></select></div>
+                                <div class="flex flex-col"><span class="text-xs font-semibold uppercase tracking-wide text-slate-600">Backup Rack</span><select id="sgRangeRack2" class="mt-1 rounded-md border border-gray-300 px-2 py-1.5 text-sm"></select></div>
+                                <div class="flex flex-col"><span class="text-xs font-semibold uppercase tracking-wide text-slate-600">Shelf</span><select id="sgRangeShelf" class="mt-1 rounded-md border border-gray-300 px-2 py-1.5 text-sm"></select></div>
+                                <button type="button" id="sgRangeApply" class="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-amber-700">Apply to range</button>
+                                <span id="sgRangeMsg" class="text-xs text-slate-600"></span>
                             </div>
                             <div id="subGroupList" class="divide-y"></div>
                         </div>

@@ -29,7 +29,10 @@ class DesktopDataController extends Controller
             ->when($since, fn ($q) => $q->where('updated_at', '>', $since))
             ->orderByDesc('id')->limit(5000)->get();
 
-        return response()->json(['data' => $rows->map(fn (Plan $p) => $this->plan($p))->values(), 'as_of' => now()->toIso8601String()]);
+        // live_refs (2026-11-30, user: "i deleted the test records, but the desktop still has them"): every plan KLAES still
+        // holds, so a copy downloaded earlier of a plan since deleted can be taken off the PC (desktop 0.4.12 on).
+        return response()->json(['data' => $rows->map(fn (Plan $p) => $this->plan($p))->values(), 'as_of' => now()->toIso8601String(),
+            'live_refs' => Plan::query()->pluck('upload_ref')->filter()->values()]);
     }
 
     public function show(Plan $plan): JsonResponse

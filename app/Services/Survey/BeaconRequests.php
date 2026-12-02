@@ -184,6 +184,9 @@ class BeaconRequests
      */
     public function issue(SurveyBeaconRequest $request, array $input): SurveyBeaconRequest
     {
+        // Public: load the next prefix first if the pool is short (outside the transaction; 2026-12-01).
+        if ($request->layout_type === 'Government') BeaconPool::ensure((int) $request->quantity);
+
         $request = $this->db()->transaction(function () use ($request, $input) {
             $q = SurveyBeaconRequest::query()->lockForUpdate()->findOrFail($request->id);
             if ($q->status !== SurveyBeaconRequest::SUBMITTED) {
@@ -377,6 +380,7 @@ class BeaconRequests
     {
         $rows = [];
         if ($q->layout_type === 'Government') {
+            BeaconPool::ensure((int) $q->quantity);   // a request past the loaded prefixes loads the next one (2026-12-01)
             $peek = BeaconPool::peek((int) $q->quantity);
             $run = null;
             foreach ($peek['numbers'] as $shown) {

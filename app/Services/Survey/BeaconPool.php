@@ -3,6 +3,7 @@
 namespace App\Services\Survey;
 
 use App\Models\Survey\SurveyBeaconRegister;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
@@ -72,15 +73,58 @@ class BeaconPool
             ->groupBy('prefix')->orderByRaw('LEN(prefix)')->orderBy('prefix')->get()->all();
     }
 
-    /** The prefix numbers are coming from now, and how many free numbers there are in all. */
+    /**
+     * Where the Public pool issues from (Configurable Entries > Survey > Public Beacon Pool, user 2026-12-01): a prefix
+     * and serial. Numbers before it (earlier prefixes, and lower serials of that prefix) are not offered, but stay in the
+     * pool, so a lower start brings them back. No setting: the pool's first number, as before.
+     *
+     * @return array{prefix:?string, seq:int}
+     */
+    public static function start(): array
+    {
+        $v = Schema::connection('sqlsrv')->hasTable('survey_beacon_settings')
+            ? self::db()->table('survey_beacon_settings')->where('key', 'public_pool_start')->value('value') : null;
+        $j = $v ? json_decode($v, true) : null;
+
+        return ['prefix' => is_array($j) && ! empty($j['prefix']) ? strtoupper((string) $j['prefix']) : null,
+                'seq' => is_array($j) ? max(1, min(self::MAX_SEQ, (int) ($j['seq'] ?? 1))) : 1];
+    }
+
+    public static function saveStart(string $prefix, int $seq, ?int $by): void
+    {
+        $row = ['value' => json_encode(['prefix' => strtoupper($prefix), 'seq' => $seq]), 'updated_by' => $by, 'updated_at' => now()];
+        $db = self::db();
+        $db->table('survey_beacon_settings')->where('key', 'public_pool_start')->exists()
+            ? $db->table('survey_beacon_settings')->where('key', 'public_pool_start')->update($row)
+            : $db->table('survey_beacon_settings')->insert($row + ['key' => 'public_pool_start', 'created_at' => now()]);
+    }
+
+    /** SQL (and bindings) leaving out the pool rows before the start: [where, bindings], or ['', []] with no start. */
+    private static function startClause(): array
+    {
+        $s = self::start();
+        if (! $s['prefix']) return ['', []];
+        $order = array_map(fn ($p) => $p->prefix, self::prefixes());
+        $before = array_slice($order, 0, max(0, (int) array_search($s['prefix'], $order, true)));
+        if (! in_array($s['prefix'], $order, true)) $before = [];   // a start on a prefix not filled yet: nothing left out
+        $sql = '(prefix <> ? OR seq >= ?)';
+        $bind = [$s['prefix'], $s['seq']];
+        if ($before) {
+            $sql .= ' AND prefix NOT IN (' . implode(',', array_fill(0, count($before), '?')) . ')';
+            $bind = array_merge($bind, $before);
+        }
+
+        return [$sql, $bind];
+    }
+
+    /** The prefix numbers are coming from now, and how many free numbers there are in all (from the start on). */
     public static function status(): array
     {
-        $open = null;
-        $available = 0;
-        foreach (self::prefixes() as $p) {
-            $available += (int) $p->available;
-            if (! $open && (int) $p->available > 0) $open = $p->prefix;
-        }
+        if (! self::installed()) return ['prefix' => null, 'available' => 0];
+        [$where, $bind] = self::startClause();
+        $q = self::db()->table('survey_beacon_pool')->where('status', self::AVAILABLE)->when($where, fn ($w) => $w->whereRaw($where, $bind));
+        $available = (int) (clone $q)->count();
+        $open = $available ? (clone $q)->orderByRaw('LEN(prefix)')->orderBy('prefix')->value('prefix') : null;
 
         return ['prefix' => $open, 'available' => $available];
     }
@@ -95,8 +139,46 @@ class BeaconPool
         // A prefix interrupted part way through is finished first.
         if ((int) $last->last_seq < self::MAX_SEQ) return $last->prefix;
 
-        return array_sum(array_map(fn ($p) => (int) $p->available, $all)) < self::LOW_WATER
-            ? self::nextPrefix($last->prefix) : null;
+        // Free from the configured start on: numbers before it are never offered, so they don't count (2026-12-01).
+        return self::status()['available'] < self::LOW_WATER ? self::nextInChain() : null;
+    }
+
+    /**
+     * Load the next prefix(es) now until $count numbers are free from the start on (user, 2026-12-01: a 9,600 request
+     * stopped at KDJ 9999 because KDK was only ever loaded by the night job, and only once under 500 were left).
+     * Call outside any transaction: one prefix is ~10,000 rows. The lock keeps two windows from loading the same prefix.
+     */
+    public static function ensure(int $count): void
+    {
+        if (! self::installed() || $count < 1 || self::status()['available'] >= $count) return;
+
+        Cache::lock('survey-beacon-pool-fill', 600)->block(120, function () use ($count) {
+            for ($guard = 0; $guard < 100 && self::status()['available'] < $count; $guard++) {
+                self::fill(self::nextInChain());
+            }
+        });
+    }
+
+    /** Load one prefix now (a start typed on a prefix not in the pool yet), under the same lock as ensure(). */
+    public static function load(string $prefix): array
+    {
+        return Cache::lock('survey-beacon-pool-fill', 600)->block(120, fn () => self::fill($prefix));
+    }
+
+    /**
+     * The first prefix not fully loaded, walking on from the start prefix (KDJ, KDK, KDL ...), so the numbers follow
+     * on from wherever the start was typed (user, 2026-12-01: "the prefix should be editable").
+     */
+    public static function nextInChain(): string
+    {
+        $loaded = [];
+        foreach (self::prefixes() as $p) $loaded[$p->prefix] = (int) $p->last_seq;
+        $prefix = self::start()['prefix'] ?: self::START_PREFIX;
+        for ($i = 0; $i < 10000 && ($loaded[$prefix] ?? 0) >= self::MAX_SEQ; $i++) {
+            $prefix = self::nextPrefix($prefix);
+        }
+
+        return $prefix;
     }
 
     /**
@@ -155,7 +237,9 @@ class BeaconPool
         if (! self::installed()) return ['prefix' => null, 'available' => 0, 'numbers' => []];
 
         $status = self::status();
+        [$where, $bind] = self::startClause();
         $rows = $count < 1 ? [] : self::db()->table('survey_beacon_pool')->where('status', self::AVAILABLE)
+            ->when($where, fn ($w) => $w->whereRaw($where, $bind))
             ->orderByRaw('LEN(prefix)')->orderBy('prefix')->orderBy('seq')
             ->offset(max(0, $skip))->limit($count)->pluck('beacon_no')->all();
 
@@ -176,9 +260,10 @@ class BeaconPool
             throw ValidationException::withMessages(['count' => 'The public beacon pool has not been set up yet.']);
         }
 
+        [$where, $bind] = self::startClause();   // from the configured start on (2026-12-01)
         $rows = self::db()->select(
             "SELECT TOP ({$count}) prefix, seq, beacon_no FROM survey_beacon_pool WITH (UPDLOCK, ROWLOCK, READPAST)
-              WHERE status = ? ORDER BY LEN(prefix), prefix, seq", [self::AVAILABLE]);
+              WHERE status = ?" . ($where ? " AND {$where}" : '') . ' ORDER BY LEN(prefix), prefix, seq', array_merge([self::AVAILABLE], $bind));
 
         if (count($rows) < $count) {
             throw ValidationException::withMessages(['count' => 'Only ' . count($rows) . " public beacon number(s) are free in the pool; {$count} were asked for."]);

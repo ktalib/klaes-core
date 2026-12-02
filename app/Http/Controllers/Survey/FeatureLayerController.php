@@ -86,6 +86,25 @@ class FeatureLayerController extends Controller
      * The shapes of a layer read by area in a box (bbox = west,south,east,north): those whose box meets it, at most
      * AREA_MAX (truncated says so), plus any shape saved in bulk without a box yet.
      */
+    /**
+     * Layer Properties > Symbology > Categories > Add All Values (Kunle, 2026-11-30, as ArcMap's Unique values): every
+     * value of one field and how many shapes have it, over the whole layer (not only the shapes in view), top 200.
+     */
+    public function fieldValues(Request $r, Layer $layer)
+    {
+        $this->abortUnlessVisible($layer);
+        abort_unless($this->privilegeAllows($layer, 'select'), 403);
+        $field = (string) $r->query('field', '');
+        $known = collect($layer->fields ?? [])->pluck('name')->map(fn ($n) => (string) $n)->all();
+        abort_unless(preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,63}$/', $field) && in_array($field, $known, true), 422, 'Choose a field of this layer.');
+        $rows = DB::connection('sqlsrv')->select("SET LOCK_TIMEOUT 20000; SELECT TOP 200 ISNULL(JSON_VALUE(attribute_values, '$.\"{$field}\"'), '') AS v, COUNT(*) AS n
+            FROM survey_layer_features WITH (NOLOCK) WHERE survey_feature_layer_id = ? AND deleted_at IS NULL
+            GROUP BY ISNULL(JSON_VALUE(attribute_values, '$.\"{$field}\"'), '') ORDER BY COUNT(*) DESC", [$layer->id]);
+
+        return response()->json(['field' => $field, 'values' => collect($rows)->map(fn ($x) => ['value' => (string) $x->v, 'count' => (int) $x->n])->values(),
+            'total' => $this->featureCount($layer)]);
+    }
+
     public function area(Request $r, Layer $layer)
     {
         $this->abortUnlessVisible($layer);
@@ -154,7 +173,7 @@ class FeatureLayerController extends Controller
         abort_if($this->portal(), 404);
         $mls = mb_substr(trim((string) $r->query('file', '')), 0, 100);
         $kangis = $new = [];
-        if ($mls === '') return response()->json(['file' => '', 'kangis' => [], 'new_kangis' => []]);
+        if ($mls === '') return response()->json(['file' => '', 'kangis' => [], 'new_kangis' => [], 'plot_no' => null, 'district' => null, 'lga' => null]);
         $add = function (array &$list, $v) { $v = trim((string) $v); if ($v !== '' && ! in_array(mb_strtoupper($v), array_map('mb_strtoupper', $list), true)) $list[] = $v; };
         $isK = fn ($v) => (bool) preg_match('/^(KNML|MLKN|KNGP|MNKL)\s*\d/i', trim((string) $v));
         $isNk = fn ($v) => (bool) preg_match('/^KN\s?\d/i', trim((string) $v));
@@ -162,8 +181,10 @@ class FeatureLayerController extends Controller
         $db = DB::connection('sqlsrv');
 
         foreach ($kb->kangisFilesFor($mls) as $k) if ($isK($k)) $add($kangis, $k);
-        $land = $db->select("SELECT kangis_file_no, new_kangis_file_no, related_fileno FROM file_indexings WITH (NOLOCK)
+        $land = $db->select("SELECT kangis_file_no, new_kangis_file_no, related_fileno, plot_number, district, lga FROM file_indexings WITH (NOLOCK)
             WHERE file_number = ? AND ISNULL(is_deleted, 0) = 0 AND ISNULL(general_registry, '') <> ?", [$mls, $kb::REGISTRY]);
+        // The plot's own details from the file's indexing (2026-11-30): Plot No., district and LGA (the first one given).
+        $first = fn ($col) => collect($land)->map(fn ($row) => trim((string) ($row->{$col} ?? '')))->first(fn ($v) => $v !== '');
         foreach ($land as $row) {
             if ($isK($row->kangis_file_no)) $add($kangis, $row->kangis_file_no);
             if ($isNk($row->new_kangis_file_no)) $add($new, $row->new_kangis_file_no);
@@ -175,7 +196,8 @@ class FeatureLayerController extends Controller
                 if ($isNk($row->new_kangis_file_no)) $add($new, $row->new_kangis_file_no);
         }
 
-        return response()->json(['file' => $mls, 'kangis' => $kangis, 'new_kangis' => $new]);
+        return response()->json(['file' => $mls, 'kangis' => $kangis, 'new_kangis' => $new,
+            'plot_no' => $first('plot_number'), 'district' => $first('district'), 'lga' => $first('lga')]);
     }
 
     public function __construct(protected PlottingLayers $plotting)
@@ -916,7 +938,37 @@ class FeatureLayerController extends Controller
                 if ($ver) $j['features']['features'] = $this->versionFeatures($ver, $l);
 
                 return $j;
-            })->values()]);
+            })->values()] + $this->overlapsOf($v['polygon'] ? ($v['parts']['polygon'] ?? null) : null, $v['polygon']['geometry'] ?? null,
+                $ver ? $this->postedPlotId($res, $v) : ($res['plot_id'] ?? null), $v['polygon']['values'] ?? []));
+    }
+
+    /**
+     * A plot saved in a version and posted to DEFAULT by the automatic post (2026-12-01, Overlap Report): its DEFAULT
+     * row, found by its shape (the post does not hand the new id back), so the report card can keep a report for it.
+     * Null when the post was held (a conflict) or failed: the plot is still only in the version.
+     */
+    protected function postedPlotId(array $res, array $v): ?int
+    {
+        $ap = $res['auto_post'] ?? null;
+        if (! $v['polygon'] || ! $ap || empty($ap['posted']) || ! empty($ap['held']) || ! empty($ap['error']) || ! Feature::bboxInstalled()) return null;
+        $g = $v['polygon']['geometry'];
+        $box = Feature::bboxOf($g);
+        if (! $box) return null;
+        $e = 0.0000001;
+        $ring = $g['coordinates'][0] ?? [];
+        $same = function ($f) use ($ring, $e) {
+            $r = ((array) $f->geometry)['coordinates'][0] ?? [];
+            if (count($r) !== count($ring)) return false;
+            foreach ($ring as $i => $c) if (abs($c[0] - $r[$i][0]) > $e || abs($c[1] - $r[$i][1]) > $e) return false;
+
+            return true;
+        };
+        $hit = Feature::where('survey_feature_layer_id', $v['parts']['polygon']->id)
+            ->whereBetween('bbox_w', [$box[0] - $e, $box[0] + $e])->whereBetween('bbox_s', [$box[1] - $e, $box[1] + $e])
+            ->whereBetween('bbox_e', [$box[2] - $e, $box[2] + $e])->whereBetween('bbox_n', [$box[3] - $e, $box[3] + $e])
+            ->orderByDesc('id')->get(['id', 'geometry'])->first($same);
+
+        return $hit ? (int) $hit->id : null;
     }
 
     /** Change a shape's attribute values (and, when sent, its geometry). */
@@ -943,6 +995,84 @@ class FeatureLayerController extends Controller
         Log::info('Survey layer feature changed', ['feature' => $feature->id, 'by' => Auth::id(), 'before' => $before, 'after' => $values]);
 
         return response()->json(['feature' => $this->featureJson($feature->fresh(), $layer)] + ($fabric ? ['parts' => $this->fabricPartsJson($fabric)] : []));
+    }
+
+    /**
+     * Edit Sketch on a plot (user, 2026-11-30): its corners moved, never added or removed. Each corner's point
+     * moves as Move Point does (PlotFabricEdits::move), so its copies, lines and the neighbouring plots follow.
+     */
+    public function reshapePlot(Request $r, Feature $feature)
+    {
+        $layer = $feature->layer()->firstOrFail();
+        $this->abortUnlessVisible($layer);
+        $this->abortIfVersioned($layer);
+        $this->abortUnlessPrivilege($layer, 'update');
+        $fabric = app(\App\Services\Survey\PlotFabricEdits::class);
+        $parts = $fabric->plotPartsOf($feature);
+        abort_unless($parts, 422, 'Edit Sketch saves corner moves of a plot only.');
+        $this->abortUnlessPrivilege($parts['points'], 'update');
+        $data = $r->validate([
+            'moves'        => 'required|array|min:1|max:500',
+            'moves.*.from' => 'required|array|size:2',
+            'moves.*.to'   => 'required|array|size:2',
+            'moves.*.from.*' => 'required|numeric',
+            'moves.*.to.*'   => 'required|numeric',
+            'moves.*.x'    => 'nullable|numeric',
+            'moves.*.y'    => 'nullable|numeric',
+        ]);
+        $place = fn ($c) => round((float) $c[0], 7) . ',' . round((float) $c[1], 7);
+        $corners = array_map($place, (array) (((array) $feature->geometry)['coordinates'][0] ?? []));
+        $points = Feature::where('survey_feature_layer_id', $parts['points']->id)->get()
+            ->filter(fn ($p) => (int) (((array) $p->attribute_values)['PlotID'] ?? 0) === (int) $feature->id)
+            ->keyBy(fn ($p) => $place(((array) $p->geometry)['coordinates'] ?? [0, 0]));
+        $from = array_map(fn ($m) => $place($m['from']), $data['moves']);
+        $moves = [];
+        foreach ($data['moves'] as $i => $m) {
+            if (! in_array($from[$i], $corners, true)) {
+                throw ValidationException::withMessages(['moves' => 'A corner moved is not a corner of this plot any more: reload the map and try again.']);
+            }
+            if (in_array($place($m['to']), $from, true) && $place($m['to']) !== $from[$i]) {
+                throw ValidationException::withMessages(['moves' => 'A corner cannot be moved onto another corner of the plot.']);
+            }
+            $pt = $points->get($from[$i]);
+            if (! $pt) {
+                throw ValidationException::withMessages(['moves' => 'Corner ' . ($i + 1) . ' has no corner point in ' . $parts['points']->name . '.']);
+            }
+            $moves[] = [$pt, $m];
+        }
+        $this->quietly(fn () => DB::connection('sqlsrv')->transaction(function () use ($moves, $fabric, $parts) {
+            foreach ($moves as [$pt, $m]) {
+                $values = array_merge((array) $pt->attribute_values, array_filter(['x' => $m['x'] ?? null, 'y' => $m['y'] ?? null], fn ($v) => $v !== null));
+                $fabric->move($pt, ['type' => 'Point', 'coordinates' => [(float) $m['to'][0], (float) $m['to'][1]]], $this->tracked($parts['points'], $values, (array) $pt->attribute_values));
+            }
+        }));
+        Log::info('Plot reshaped (Edit Sketch)', ['plot' => $feature->id, 'by' => Auth::id(), 'moves' => array_map(fn ($x) => ['point' => $x[0]->id, 'from' => $x[1]['from'], 'to' => $x[1]['to']], $moves)]);
+
+        $fresh = $feature->fresh();
+
+        return response()->json(['feature' => $this->featureJson($fresh, $layer), 'parts' => $this->fabricPartsJson($parts)]
+            + $this->overlapsOf($layer, (array) $fresh->geometry, (int) $fresh->id, (array) $fresh->attribute_values));
+    }
+
+    /**
+     * Overlap Report (user, 2026-12-01): a plot saved over another plot opens the report card on the map by itself.
+     * Sent as 'overlaps' only when there is one with a different plot (not the same file, not the same shape). KLAES only;
+     * a failed check never stops the save.
+     */
+    protected function overlapsOf(?Layer $layer, ?array $geometry, $plotId, array $values): array
+    {
+        if ($this->portal() || ! $layer || ! $geometry || ! \Illuminate\Support\Facades\Schema::connection('sqlsrv')->hasTable('survey_plot_overlap_reports')) return [];
+        try {
+            $r = app(\App\Services\Survey\PlotOverlaps::class)->check($geometry, (int) $layer->id, $plotId ? (int) $plotId : null, $values);
+        } catch (\Throwable $e) {
+            Log::warning('Plot overlap check failed', ['layer' => $layer->id, 'plot' => $plotId, 'error' => $e->getMessage()]);
+
+            return [];
+        }
+        if (! $r['alert']) return [];
+        $r['plot']['id'] = $plotId ? (int) $plotId : null;
+
+        return ['overlaps' => $r];
     }
 
     /**

@@ -450,10 +450,10 @@
     }
 
     renderPts(); showMethod();
-    // The Cadastral (e-Charting) map opens with the GeoTIFF on it, as Load sample places it, in place of the Kano imagery
-    // (user, 2026-11-29: "the raster file is the GeoTIFF images ... the one ... load sample ... should display default for
-    // e-charting, not the imagery"). Remove takes it off for the visit.
-    if ((root.dataset.flArea || '') === 'cadastral') loadSample();
+    // The Cadastral (e-Charting) map used to open with the sample placed here (user, 2026-11-29). Since 2026-12-01 it
+    // opens on all the georeferenced sheets, the sample among them, as one tiled layer (survey-plan-check.js, IMAGERY
+    // 'sheets'); Load sample still places the sample on its own.
+
   }
 
   if (window.SPC_SCAN_API) start(window.SPC_SCAN_API);

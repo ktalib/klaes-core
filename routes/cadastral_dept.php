@@ -129,6 +129,19 @@ Route::middleware(['auth', 'XSS', 'cadastral.desk'])->prefix('cadastral-dept')->
     Route::get('/charting/{charting}', [ChartingController::class, 'show'])->whereNumber('charting')->name('charting.show');
     Route::get('/charting/{charting}/print', [ChartingController::class, 'print'])->whereNumber('charting')->name('charting.print');
 
+    // Cadastral > GIS > 1st Charting Check (user, 2026-12-01): data entry for plots already charted
+    // (Direct Allocation / Composite / Conversion). The GIS desk's; checked in the controller.
+    Route::get('/first-charting-check', [\App\Http\Controllers\CadastralDept\FirstChartingCheckController::class, 'index'])->name('first-charting-check.index');
+    Route::get('/first-charting-check/lookup', [\App\Http\Controllers\CadastralDept\FirstChartingCheckController::class, 'lookup'])->name('first-charting-check.lookup');
+    // Conversion's File No. drop-down: CON- and SLTR- files, searched as typed (2026-12-01).
+    Route::get('/first-charting-check/files', [\App\Http\Controllers\CadastralDept\FirstChartingCheckController::class, 'files'])->middleware('throttle:240,1')->name('first-charting-check.files');
+    // The plan already uploaded for a TP No. / UTM sheet, reused by the next entry on it (2026-12-01).
+    Route::get('/first-charting-check/shared-plan', [\App\Http\Controllers\CadastralDept\FirstChartingCheckController::class, 'sharedPlanJson'])->name('first-charting-check.shared-plan');
+    Route::get('/first-charting-check/{check}/plan',[\App\Http\Controllers\CadastralDept\FirstChartingCheckController::class, 'plan'])->whereNumber('check')->name('first-charting-check.plan');
+    Route::post('/first-charting-check', [\App\Http\Controllers\CadastralDept\FirstChartingCheckController::class, 'store'])->name('first-charting-check.store');
+    Route::put('/first-charting-check/{check}', [\App\Http\Controllers\CadastralDept\FirstChartingCheckController::class, 'update'])->whereNumber('check')->name('first-charting-check.update');
+    Route::delete('/first-charting-check/{check}', [\App\Http\Controllers\CadastralDept\FirstChartingCheckController::class, 'destroy'])->whereNumber('check')->name('first-charting-check.destroy');
+
     // Field Jacket at AD P&D: commissioning registers the survey job; the job's I to S is issued from it.
     Route::post('/cases/{case}/field-jacket', [FieldJacketController::class, 'store'])->whereNumber('case')->name('cases.field-jacket.store');
     Route::post('/cases/{case}/its', [FieldJacketController::class, 'issueIts'])->whereNumber('case')->name('cases.its.store');

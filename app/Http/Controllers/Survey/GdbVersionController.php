@@ -118,7 +118,18 @@ class GdbVersionController extends FeatureLayerController
 
     public function updateVersion(Request $r, int $id): JsonResponse
     {
-        $v = $this->vs()->update($this->version((int) $id), $r->only(['name', 'description', 'access']), Auth::user());
+        $in = $r->only(['name', 'description', 'access']);
+        if ($r->filled('for_user') && ! $this->portal()) {   // Version Manager › Owner (version for): Super Admin only (Versions::update)
+            $in['for_user'] = \App\Models\User::query()->where('id', (int) $r->input('for_user'))->where('is_active', 1)->first();
+            if (! $in['for_user']) {
+                throw ValidationException::withMessages(['for_user' => 'Choose an active KLAES user.']);
+            }
+        }
+        $before = $this->version((int) $id);
+        $v = $this->vs()->update($before, $in, Auth::user());
+        if (! empty($in['for_user'])) {
+            Log::info('Survey gdb version given to a user', ['version' => $v->id, 'from' => $before->owner_name, 'to' => $v->owner_name, 'for' => $in['for_user']->id] + $this->who());
+        }
 
         return response()->json(['version' => $this->versionJson($v)]);
     }
@@ -144,8 +155,9 @@ class GdbVersionController extends FeatureLayerController
         $values = $this->measured($layer, $geometry, $this->tracked($layer, $this->validatedValues($r, $layer, []), null), $r);
         $plan = $r->filled('plan') && ctype_digit((string) $r->input('plan')) ? (int) $r->input('plan') : null;
         [$key, $f] = $this->vs()->edit($v, $layer, 'insert', null, $geometry, $values, Auth::user(), $plan);
+        $json = ['feature' => $this->versionFeatureJson($v, $layer, $key, $f, Auth::user())];
 
-        return response()->json(['feature' => $this->versionFeatureJson($v, $layer, $key, $f, Auth::user())], 201);
+        return response()->json($json + $this->autoPosted($v), 201);
     }
 
     /** Change a feature in the version (its values, and its shape when sent). $fid: a row id, or negative for one made here. */
@@ -159,8 +171,9 @@ class GdbVersionController extends FeatureLayerController
         $this->abortIfPlotCorner($layer, $cur, $geometry, 'move');
         $values = $this->measured($layer, $geometry, $values, $r);   // Charting (Physical Planning) / Building (KADCA) layers
         [$key, $f] = $this->vs()->edit($v, $layer, 'update', $key, $geometry, $values, Auth::user());
+        $json = ['feature' => $this->versionFeatureJson($v, $layer, $key, $f, Auth::user())];
 
-        return response()->json(['feature' => $this->versionFeatureJson($v, $layer, $key, $f, Auth::user())]);
+        return response()->json($json + $this->autoPosted($v));
     }
 
     public function destroyVersionFeature(Request $r, int $id, int $fid): JsonResponse
@@ -173,7 +186,7 @@ class GdbVersionController extends FeatureLayerController
         $this->abortIfPlotCorner($layer, $cur, null, 'delete');
         $this->vs()->edit($v, $layer, 'delete', $key, null, null, Auth::user());
 
-        return response()->json(['ok' => true]);
+        return response()->json(['ok' => true] + $this->autoPosted($v));
     }
 
     /**
@@ -216,6 +229,14 @@ class GdbVersionController extends FeatureLayerController
         Log::info('Survey gdb version reconciled', ['version' => $v->id, 'reconciled' => $res['reconciled'], 'conflicts' => count($res['conflicts']), ] + $this->who());
 
         return response()->json($this->presentConflicts($res) + ['version' => $this->versionJson($this->vs()->find($id))]);
+    }
+
+    /** The automatic post after a save (Versions::autoPost): ['auto_post' => …] for the map to read DEFAULT again. */
+    private function autoPosted(object $v): array
+    {
+        $res = $this->vs()->autoPost($this->vs()->find((int) $v->id), Auth::user());
+
+        return $res === null ? [] : ['auto_post' => $res];
     }
 
     public function post(int $id): JsonResponse
@@ -316,7 +337,7 @@ class GdbVersionController extends FeatureLayerController
         }
         Log::info('Survey layer features calculated, in a version', ['layer' => $layer->id, 'version' => $v->id, 'count' => count($out), ] + $this->who());
 
-        return response()->json(['features' => $out]);
+        return response()->json(['features' => $out] + $this->autoPosted($v));
     }
 
     // ---------------------------------------------------------------------------------------------- historical / compress

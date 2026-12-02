@@ -38,9 +38,13 @@ Route::name('desktop.')->group(function () {
         Route::post('plans/digital', [DesktopPlottingController::class, 'store'])->middleware('throttle:30,1')->name('plotting.store');
         // Feature layers and domains, as on the web maps (2026-11-23): the same controller, signed in with the desktop token.
         Route::get('feature-layers', [DesktopFeatureLayerController::class, 'index'])->name('feature-layers.index');
+        // e-Charting plot form (desktop 0.4.11, as on the web): Beacon Control Name, and an MLS file's KANGIS / New KANGIS.
+        Route::get('feature-layers/control-beacons', [DesktopFeatureLayerController::class, 'controlBeacons'])->middleware('throttle:240,1')->name('feature-layers.control-beacons');
+        Route::get('feature-layers/file-links', [DesktopFeatureLayerController::class, 'fileLinks'])->middleware('throttle:240,1')->name('feature-layers.file-links');
         Route::post('feature-layers', [DesktopFeatureLayerController::class, 'store'])->middleware('throttle:60,1')->name('feature-layers.store');
         Route::put('feature-layers/{layer}', [DesktopFeatureLayerController::class, 'update'])->whereNumber('layer')->name('feature-layers.update');
         Route::delete('feature-layers/{layer}', [DesktopFeatureLayerController::class, 'destroy'])->whereNumber('layer')->name('feature-layers.destroy');
+        Route::get('feature-layers/{layer}/field-values', [DesktopFeatureLayerController::class, 'fieldValues'])->whereNumber('layer')->middleware('throttle:120,1')->name('feature-layers.field-values');   // Symbology > Add All Values (2026-11-30)
         Route::get('feature-layers/{layer}/area', [DesktopFeatureLayerController::class, 'area'])->whereNumber('layer')->middleware('throttle:600,1')->name('feature-layers.area');
         Route::get('feature-layers/{layer}/sheet-plots', [DesktopFeatureLayerController::class, 'sheetPlots'])->whereNumber('layer')->middleware('throttle:120,1')->name('feature-layers.sheet-plots');   // e-Charting Sheet Directory › Select its plots
         Route::post('feature-layers/{layer}/features', [DesktopFeatureLayerController::class, 'storeFeature'])->whereNumber('layer')->middleware('throttle:240,1')->name('feature-layers.features.store');
@@ -98,6 +102,7 @@ Route::name('desktop.')->group(function () {
         Route::prefix('gdb')->name('gdb.')->controller(\App\Http\Controllers\Survey\GdbVersionController::class)->group(function () {
             Route::get('versions', 'list')->name('versions.index');
             Route::post('versions', 'create')->middleware('throttle:30,1')->name('versions.store');
+            Route::get('versions/people', 'people')->middleware('throttle:120,1')->name('versions.people');   // Version for (Super Admin, 2026-11-30)
             Route::put('versions/{id}', 'updateVersion')->whereNumber('id')->name('versions.update');
             Route::delete('versions/{id}', 'remove')->whereNumber('id')->name('versions.destroy');
             Route::post('versions/{id}/layers/{layer}/features', 'storeVersionFeature')->whereNumber('id')->whereNumber('layer')->middleware('throttle:240,1')->name('versions.features.store');

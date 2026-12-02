@@ -366,7 +366,12 @@
                                             </div>
                                         </td>   
 
-                                              <td class="align-top whitespace-nowrap">
+                                              @php
+                                                  // Sorted as a date, not as the text "4:44 PM Nov 27" (2026-11-30: "4:..." beat "1:..." and put an older row first).
+                                                  try { $regSort = $instrument->deeds_date ? \Carbon\Carbon::parse(trim($instrument->deeds_date . ' ' . ($instrument->deeds_time ?? '')))->format('Y-m-d H:i:s') : ''; }
+                                                  catch (\Throwable $e) { $regSort = (string) $instrument->deeds_date; }
+                                              @endphp
+                                              <td class="align-top whitespace-nowrap" data-order="{{ $regSort }}">
                                             @if($instrument->deeds_date || $instrument->deeds_time)
                                                 <div class="flex flex-col">
                                                     @if($instrument->deeds_time)
@@ -738,10 +743,17 @@
                 paging: false,
                 info: false,
                 lengthChange: false,
-                order: [[10, 'desc']], // Reg Time/Date descending by default (S/N, PropID, File No occupy 0-2)
+                // The server's order (newest captured first), so S/N 1 is the top row (2026-11-30: S/N 20 showed first
+                // because the page was re-sorted on Reg Time/Date read as text). A column clicked sorts the page.
+                order: [],
                 columnDefs: [
                     { orderable: false, targets: [0, -1] }  // S/N and Actions are not sortable
                 ],
+                // S/N counts the rows as they are shown, from this page's first number (21 on page 2).
+                drawCallback: function () {
+                    var api = this.api(), first = {{ (int) ($instruments->firstItem() ?? 1) }};
+                    api.column(0, { order: 'applied' }).nodes().each(function (cell, i) { cell.textContent = first + i; });
+                },
                 // Move the native DT search & export buttons into our header bar
                 initComplete: function () {
                     // Render export buttons into the dedicated container

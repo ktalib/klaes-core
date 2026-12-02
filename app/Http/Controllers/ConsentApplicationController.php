@@ -858,9 +858,17 @@ class ConsentApplicationController extends Controller
             array_pop($parts);
         }
 
-        // Street is [0] and district is [1]. Counting back from the end instead
-        // would return the LGA whenever one was captured.
-        return count($parts) >= 2 ? ($parts[1] ?: null) : null;
+        // Since 2026-12-01 the description is "<district>, <lga>, <state> State." (no street or plot): the
+        // district leads when it is one of the listed districts.
+        $rest = array_values(array_filter($parts, fn($p) => !preg_match('/^plot\b/i', $p)));
+        if ($rest && count($rest) <= 2 && DB::connection('sqlsrv')->table('districts')
+                ->whereRaw('LOWER(name) = ?', [mb_strtolower($rest[0])])->exists()) {
+            return $rest[0];
+        }
+
+        // Older ones: street is [0] and district is [1], not counting a "Plot ..." part (which was read as
+        // the district). Counting back from the end instead would return the LGA whenever one was captured.
+        return count($rest) >= 2 ? ($rest[1] ?: null) : null;
     }
 
     /**
@@ -1200,30 +1208,31 @@ class ConsentApplicationController extends Controller
         }
 
         $clean = fn($value) => trim((string) $value);
+        // "Other" is the dropdown's placeholder, not a place: a report saved with it (RES-1995-891, town_city
+        // "Other") put it into the hidden Location of RofO select, whose hidden "specify" box then became
+        // required and blocked Create with no message (deeds complaint, 2026-12-01).
+        $place = fn($value) => strcasecmp($clean($value), 'Other') === 0 ? '' : $clean($value);
 
-        // Composed the way the consent wizard composes its own property line,
-        // so a prefilled description and a typed one read the same.
+        // Composed the way the consent wizard composes its own property line, so a prefilled description
+        // and a typed one read the same: District, LGA, State only (user, 2026-12-01). A valuation report
+        // carries no state; its properties are in Kano.
         $propertyParts = array_values(array_filter([
-            $clean($report->property_no),
-            $clean($report->plot_no) !== '' ? 'Plot ' . $clean($report->plot_no) : '',
-            $clean($report->street_name),
-            $clean($report->estate_quarters),
-            $clean($report->town_city),
-            $clean($report->lga),
+            $place($report->town_city),
+            $place($report->lga),
         ], fn($part) => $part !== ''));
 
         $propertyDescription = $propertyParts !== []
-            ? implode(', ', $propertyParts) . '.'
+            ? implode(', ', $propertyParts) . ', Kano State.'
             : '';
 
         return array_filter([
             'applicant_name' => $clean($report->full_name),
             'applicant_address' => $clean($report->address),
             'applicant_phone' => $clean($report->phone),
-            'applicant_lga' => $clean($report->lga),
+            'applicant_lga' => $place($report->lga),
             'property_description' => $propertyDescription,
             'purpose_of_right_of_occupancy' => $clean($report->land_use_purpose),
-            'location_of_right_of_occupancy' => $clean($report->town_city),
+            'location_of_right_of_occupancy' => $place($report->town_city),
             // current_use is deliberately NOT mapped to stage_of_development:
             // it holds a use type ("COMMERCIAL"), not how far the property is
             // built, so it would fill that field with the wrong kind of answer.

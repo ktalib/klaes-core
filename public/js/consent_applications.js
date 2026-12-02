@@ -731,7 +731,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     // Seed with the calculated figure so an override is an edit
                     // of the real number, not a blank box.
                     if (!amount.value) {
-                        const shown = row.querySelector('.font-mono');
+                        const shown = row.querySelector('div.font-mono');
                         amount.value = shown ? shown.textContent.replace(/[^0-9.]/g, '') : '';
                     }
                     amount.focus();
@@ -782,9 +782,11 @@ document.addEventListener('DOMContentLoaded', function () {
             if (stampExcluded && row.dataset.fee === 'stamp_duty_amount') return;
             const override = row.querySelector('[data-override-amount]');
             const useOverride = override && override.name && override.value.trim() !== '';
+            // div: the amount. The rate box on a percentage line is font-mono too, and an input has no
+            // textContent, so the Registration Fee was left out of the total (2026-12-01).
             const raw = useOverride
                 ? override.value
-                : (row.querySelector('.font-mono') || {}).textContent || '0';
+                : (row.querySelector('div.font-mono') || {}).textContent || '0';
             total += parseFloat(String(raw).replace(/[^0-9.]/g, '')) || 0;
         });
 
@@ -1397,6 +1399,16 @@ document.addEventListener('DOMContentLoaded', function () {
                 remainingParts.push(part);
             }
         });
+
+        // A property description saved since 2026-12-01 is District, LGA, State, with no street or plot;
+        // older ones lead with the street (and a "Plot ..." part). Read the new shape when its first part
+        // is one of the listed districts, so an old record still restores its street.
+        if (type === 'property') {
+            const rest = remainingParts.filter(p => !/^plot\b/i.test(p));
+            const distList = document.getElementById('property_district');
+            const listed = p => !!distList && [...distList.options].some(o => o.value !== 'Other' && o.value.toLowerCase() === p.toLowerCase());
+            if (rest.length >= 1 && rest.length <= 2 && listed(rest[0])) remainingParts = [''].concat(rest);
+        }
 
         // Remaining parts in order: street, district, lga
         if (remainingParts.length >= 1) street = remainingParts[0];
@@ -2212,10 +2224,8 @@ document.addEventListener('DOMContentLoaded', function () {
             ? fieldValue(block, 'additional_property_district_other[]')
             : fieldValue(block, 'additional_property_district[]');
 
+        // District, LGA, State only, as the main property (user, 2026-12-01).
         const fullAddress = composeAddress({
-            houseNo: fieldValue(block, 'additional_property_house_no[]'),
-            plotNo: fieldValue(block, 'additional_property_plot_no[]'),
-            street: getSelectOrManualValue(block.querySelector('select[name="additional_property_street[]"]')),
             district: district,
             lga: fieldValue(block, 'additional_property_lga[]'),
             state: fieldValue(block, 'additional_property_state[]')
@@ -2886,9 +2896,8 @@ document.addEventListener('DOMContentLoaded', function () {
             hiddenInput = partyAddressHidden;
             previewSpan = document.getElementById('party_address_preview');
         } else if (type === 'property') {
-            houseNo = getVal('property_house_no');
-            plotNo = getVal('property_plot_no');
-            street = getStreetValueById('property_street');
+            // The property description is District, LGA, State only (user, 2026-12-01): no house no., plot no.
+            // or street, as for instruments. House No. / Plot No. / Street stay on the form for reference.
             district = getVal('property_district') === 'Other' ? getVal('property_district_other') : getVal('property_district');
             lga = getVal('property_lga');
             state = getVal('property_state');

@@ -86,7 +86,10 @@ class PlottingLayers
         if (! Layer::generalInstalled() || ! $parent->isPlotting()) return;
         DB::connection('sqlsrv')->transaction(function () use ($parent, $on) {
             if ($on) {
-                $old = Layer::query()->where('is_general', 1)->where('geometry_type', $parent->geometry_type)->whereKeyNot($parent->id)->pluck('id')->all();
+                // One per kind, and for e-Charting one per stage (user, 2026-11-30): Preliminary and Final e-Charting are both general.
+                $kind = Layer::layerKindInstalled() ? ($parent->layer_kind ?? null) : null;
+                $old = Layer::query()->where('is_general', 1)->where('geometry_type', $parent->geometry_type)->whereKeyNot($parent->id)
+                    ->when(Layer::layerKindInstalled(), fn ($q) => $kind === null ? $q->whereNull('layer_kind') : $q->where('layer_kind', $kind))->pluck('id')->all();
                 if ($old) Layer::query()->whereIn('id', $old)->orWhereIn('parent_id', $old)->update(['is_general' => 0]);
             }
             Layer::query()->where('id', $parent->id)->orWhere('parent_id', $parent->id)->update(['is_general' => $on ? 1 : 0]);
@@ -135,6 +138,9 @@ class PlottingLayers
             $g = $this->geometry(['type' => 'Point', 'coordinates' => [$p['lon'] ?? null, $p['lat'] ?? null]], 'point');
             if (! $g) throw ValidationException::withMessages(['plotting_layer' => 'Beacon ' . ($i + 1) . ' is not on the map.']);
             $in = ['beacon_no' => $p['beacon_no'] ?? null, 'x' => $p['x'] ?? null, 'y' => $p['y'] ?? null, 'z' => $p['z'] ?? null];
+            // A plot marked by a point (Preliminary e-Charting, CR item 10, 2026-12-01): the point carries the plot's details
+            // (file numbers, plot no., land use ...) in the Points layer's own fields; never its keys.
+            if (is_array($p['attributes'] ?? null)) $in += array_diff_key($p['attributes'], array_flip(Layer::REF_KEYS));
             if ($fillType && $i === 0) $in['beacon_type'] = 'Reference (X1)';
             $out['points'][] = ['geometry' => $g, 'auto' => ! empty($p['auto']), 'values' => $this->values($parts['points'], $in, 'Beacon ' . ($i + 1))];
         }
@@ -192,6 +198,10 @@ class PlottingLayers
         $parts = $v['parts'];
         $byName = mb_substr($byName ?? (string) $by?->name, 0, 255);
         $res = ['points' => 0, 'points_kept' => 0, 'lines' => 0, 'lines_kept' => 0, 'polygon' => 'none'];
+        // The KLAES user who drew it, so the map counts the shapes as theirs and offers Delete / Move Point (2026-12-01:
+        // every plotted shape had been saved with the name only, so nobody but the layer's maker could delete one).
+        // A portal save's stamp sets created_by null itself, and the stamp wins.
+        $stamp += $by ? ['created_by' => (int) $by->id, 'updated_by' => (int) $by->id] : [];
 
         DB::connection('sqlsrv')->transaction(function () use ($v, $parts, $planId, $byName, $stamp, &$res) {
             $add = fn (Layer $l, array $geometry, array $values) => Feature::create(['survey_feature_layer_id' => $l->id, 'geometry' => $geometry,
@@ -277,8 +287,11 @@ class PlottingLayers
         if (! $version || (int) $version->id === \App\Services\Survey\Gdb\Versions::DEFAULT_ID || ! $vs->canEdit($version, $by)) {
             throw ValidationException::withMessages(['plotting_layer' => "{$v['parent']->name} is registered as versioned: Change Version on the map to your own version first (a Super Admin posts it to DEFAULT)."]);
         }
+        $res = $this->saveInVersion($v, $version, $planId, $by, $vs);
+        // Straight on to DEFAULT (2026-11-30): everybody sees the plot at once; a conflict holds it for a manual Reconcile.
+        $auto = $vs->autoPost($vs->find((int) $version->id), $by);
 
-        return $this->saveInVersion($v, $version, $planId, $by, $vs);
+        return $auto === null ? $res : $res + ['auto_post' => $auto];
     }
 
     /**

@@ -67,6 +67,9 @@
 <div class="page-header">
     <div>
         {{-- Each registration tab adds its own kind in a pop-up form here, not on the portal (user, 2026-11-10). --}}
+    </div>
+    {{-- Add sits on the right, above Export Records (user, 2026-11-30). The forms come after the button: their script binds it on load. --}}
+    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;">
         @if ($tab === 'registrations')
             <button type="button" class="btn btn-primary" data-br-open>
                 <i class="fas fa-plus"></i> {{ $registrationTab === 'surveyors' ? 'Add Surveyor' : 'Add Company' }}
@@ -77,8 +80,8 @@
                 @include('survey_module.beacon_requests._add_forms', ['brMode' => 'edit', 'brEdit' => $brEdit])
             @endif
         @endif
+        @include('survey_module.partials._records_export', ['endpoint' => route('survey-module.beacon-requests.export'), 'title' => $tab === 'registrations' ? ($registrationTab === 'companies' ? 'Company Registrations' : 'Surveyor Registrations') : ($tab === 'maps' ? 'KN-MLPP-SG Map Requests' : 'Beacon Requests')])
     </div>
-    @include('survey_module.partials._records_export', ['endpoint' => route('survey-module.beacon-requests.export'), 'title' => $tab === 'registrations' ? ($registrationTab === 'companies' ? 'Company Registrations' : 'Surveyor Registrations') : ($tab === 'maps' ? 'KN-MLPP-SG Map Requests' : 'Beacon Requests')])
 </div>
 
 @if ($tab === 'requests')
@@ -107,7 +110,7 @@
         @if (! ($tab === 'registrations' && $approvalTab === 'awaiting'))
         <select name="status" style="{{ $fs }}">
             <option value="">All Status</option>
-            @foreach ($tab === 'maps' ? \App\Models\Sdi\SdiMapRequest::STATUS_LABELS : ($tab === 'requests' ? ['Submitted', 'Issued', 'Accepted', 'Rejected'] : ['active' => 'Approved', 'rejected' => 'Not approved'] + ($registrationTab === 'surveyors' ? ['suspended' => 'Suspended'] : [])) as $v => $l)
+            @foreach ($tab === 'maps' ? \App\Models\Sdi\SdiMapRequest::STATUS_LABELS : ($tab === 'requests' ? ['Submitted', 'Issued', 'Accepted', 'Rejected'] : ['active' => 'Approved', 'rejected' => 'Not approved', 'suspended' => 'Suspended']) as $v => $l)
                 @php $val = is_int($v) ? $l : $v; @endphp
                 <option value="{{ $val }}" @selected($status === $val)>{{ $l }}</option>
             @endforeach
@@ -427,7 +430,7 @@
                 </thead>
                 <tbody>
                     @forelse ($companyApplications as $c)
-                        @php $companyStatus = $c->status ?: ($c->is_active ? 'approved' : 'inactive'); @endphp
+                        @php $companyStatus = \App\Services\Survey\SurveyCompanyAdmin::statusOf($c); @endphp
                         <tr>
                             <td style="white-space:nowrap;"><input type="checkbox" class="sv-batch-check" style="margin-right:6px;vertical-align:middle;" value="{{ $c->id }}" data-name="{{ $c->name }}" data-can-approve="{{ $c->status === 'pending' ? 1 : 0 }}" aria-label="Select {{ $c->name }}">{{ $companyApplications->firstItem() + $loop->index }}</td>
                             <td style="font-family:monospace;font-weight:700;">{{ $c->beacon_letters ?: '—' }}</td>
@@ -438,7 +441,7 @@
                             <td style="min-width:180px;">{{ \App\Services\Cadastral\CadastralAddress::personAddress($c, 'addr_') ?: '—' }}</td>
                             <td style="white-space:nowrap;">{{ $c->created_at ? \Illuminate\Support\Carbon::parse($c->created_at)->format('d/m/Y H:i') : '—' }}</td>
                             <td style="white-space:nowrap;">
-                                <span class="status-badge {{ $badge($companyStatus) }}"><span class="dot"></span>{{ ['pending' => 'Waiting', 'approved' => 'Approved', 'rejected' => 'Not approved'][$companyStatus] ?? $companyStatus }}</span>
+                                <span class="status-badge {{ $badge($companyStatus) }}"><span class="dot"></span>{{ ['pending' => 'Waiting', 'approved' => 'Approved', 'rejected' => 'Not approved', 'suspended' => 'Suspended'][$companyStatus] ?? $companyStatus }}</span>
                                 @if ($c->review_note)<div class="helper-text" style="margin:2px 0 0;white-space:normal;">{{ $c->review_note }}</div>@endif
                             </td>
                             <td>
@@ -451,7 +454,22 @@
                                     <div x-show="open" x-cloak @click.outside="open = false" @scroll.window="open = false"
                                          :style="'top:' + top + 'px; left:' + left + 'px'"
                                          class="fixed z-50 w-56 rounded-lg border border-gray-200 bg-white shadow-lg py-1">
+                                        {{-- Row menu as on Surveyor Registrations, without Transfer (user, 2026-11-30). --}}
+                                        <button type="button" class="{{ $item }}" @click="open = false" data-acc-profile data-modal="coProfile" data-url="{{ route('survey-module.beacon-requests.companies.profile', $c->id) }}"><i data-lucide="building-2" class="w-4 h-4 text-gray-500"></i> View profile</button>
                                         <a href="{{ request()->fullUrlWithQuery(['edit' => $c->id]) }}" class="{{ $item }}"><i data-lucide="pencil" class="w-4 h-4 text-gray-500"></i> Edit company</a>
+                                        <button type="button" class="{{ $item }}" @click="open = false" data-acc-contact data-company="1" data-url="{{ route('survey-module.beacon-requests.companies.contact', $c->id) }}" data-name="{{ $c->name }}" data-phone="{{ $c->phone }}" data-email="{{ $c->email }}"><i data-lucide="phone" class="w-4 h-4 text-gray-500"></i> Update contact</button>
+                                        @if ($companyStatus === 'approved')
+                                            <form method="POST" action="{{ route('survey-module.beacon-requests.companies.slip', $c->id) }}" target="_blank" data-co-slip data-name="{{ $c->name }}">
+                                                @csrf
+                                                <button type="submit" class="{{ $item }}"><i data-lucide="printer" class="w-4 h-4 text-gray-500"></i> Issue sign-in slip</button>
+                                            </form>
+                                        @endif
+                                        @if (in_array($companyStatus, ['approved', 'suspended'], true))
+                                            <form method="POST" action="{{ route('survey-module.beacon-requests.companies.toggle', $c->id) }}" data-co-toggle data-name="{{ $c->name }}" data-suspend="{{ $companyStatus === 'approved' ? 1 : 0 }}">
+                                                @csrf
+                                                <button type="submit" class="{{ $item }}"><i data-lucide="{{ $companyStatus === 'approved' ? 'pause-circle' : 'play-circle' }}" class="w-4 h-4 text-gray-500"></i> {{ $companyStatus === 'approved' ? 'Suspend' : 'Restore' }}</button>
+                                            </form>
+                                        @endif
                                         @if ($c->status === 'pending')
                                             <form method="POST" action="{{ route('survey-module.beacon-requests.companies.approve', $c->id) }}" data-company-approve data-name="{{ $c->name }}">
                                                 @csrf
@@ -461,6 +479,12 @@
                                                     data-company-reject data-url="{{ route('survey-module.beacon-requests.companies.reject', $c->id) }}" data-name="{{ $c->name }}">
                                                 <i data-lucide="x-circle" class="w-4 h-4 text-red-500"></i> Do Not Approve
                                             </button>
+                                        @endif
+                                        @if (empty($companyWork[$c->id]))
+                                            <form method="POST" action="{{ route('survey-module.beacon-requests.companies.destroy', $c->id) }}" data-co-delete data-name="{{ $c->name }}">
+                                                @csrf @method('DELETE')
+                                                <button type="submit" class="{{ $item }} text-red-600"><i data-lucide="trash-2" class="w-4 h-4 text-red-500"></i> Delete</button>
+                                            </form>
                                         @endif
                                     </div>
                                 </div>
@@ -597,7 +621,10 @@
     </div>
 </div>
 @include('survey_module.beacon_requests._batch_approve', ['batchRoute' => route('survey-module.beacon-requests.accounts.approve', '__ID__'), 'batchLabel' => 'surveyors'])
+@endif
 
+{{-- The row menus' pop-ups, for both Companies and Surveyors (2026-11-30: they were drawn on Surveyors only, so a
+     company's Do Not Approve had no form to open). --}}
 <form method="POST" id="accReject" action="" class="farmer-entry-form" data-sv-modal="Do Not Approve" data-sv-modal-size="sm">
     @csrf
     <p id="accRejectHead" style="font-weight:600;margin:0 0 12px;"></p>
@@ -638,6 +665,10 @@
     <div id="accProfileBody"><p class="helper-text">Loading…</p></div>
     <div class="form-actions"><div class="right"><button type="button" class="btn btn-secondary" onclick="document.getElementById('accProfile').classList.remove('open')">Close</button></div></div>
 </div>
+<div id="coProfile" class="farmer-entry-form" data-sv-modal="Company Profile" data-sv-modal-size="md">
+    <div id="coProfileBody"><p class="helper-text">Loading…</p></div>
+    <div class="form-actions"><div class="right"><button type="button" class="btn btn-secondary" onclick="document.getElementById('coProfile').classList.remove('open')">Close</button></div></div>
+</div>
 <form method="POST" id="accContact" action="" class="farmer-entry-form" data-sv-modal="Update Contact" data-sv-modal-size="sm">
     @csrf
     <p id="accContactHead" style="font-weight:600;margin:0 0 12px;"></p>
@@ -646,7 +677,7 @@
         <input type="tel" name="phone" maxlength="30" required placeholder="08031234567">
     </div>
     <div class="form-group">
-        <label>Email</label>
+        <label>Email <span class="required" id="accContactEmailReq" hidden>*</span></label>
         <input type="email" name="email" maxlength="150">
         <p class="helper-text">Sign-in codes go to this phone and email.</p>
     </div>
@@ -694,6 +725,11 @@
                 ? { title: 'Suspend ' + f.dataset.name + '?', text: 'They are signed out and cannot sign in until restored.', confirmButtonText: 'Suspend', confirmButtonColor: '#dc2626' }
                 : { title: 'Restore ' + f.dataset.name + '?', text: 'They can sign in again.', icon: 'question', confirmButtonText: 'Restore' };
             else if (f.matches('[data-acc-delete]')) opts = { title: 'Delete ' + f.dataset.name + '?', text: 'The portal account is deleted. Its SURCON register entry stays. This cannot be undone.', confirmButtonText: 'Delete', confirmButtonColor: '#dc2626' };
+            else if (f.matches('[data-co-slip]')) opts = { title: 'Issue a sign-in slip?', html: 'This gives <b>' + esc(f.dataset.name) + '</b> a new temporary password for its company login (or makes the login if it has none) and opens a slip to print. Its current password stops working.', confirmButtonText: 'Issue slip' };
+            else if (f.matches('[data-co-toggle]')) opts = f.dataset.suspend === '1'
+                ? { title: 'Suspend ' + f.dataset.name + '?', text: 'The company leaves the company lists and its login is signed out until restored. Its surveyors\' own accounts are not changed.', confirmButtonText: 'Suspend', confirmButtonColor: '#dc2626' }
+                : { title: 'Restore ' + f.dataset.name + '?', text: 'The company is back in the company lists and its login can sign in again.', icon: 'question', confirmButtonText: 'Restore' };
+            else if (f.matches('[data-co-delete]')) opts = { title: 'Delete ' + f.dataset.name + '?', text: 'The company and its portal login are deleted. This cannot be undone.', confirmButtonText: 'Delete', confirmButtonColor: '#dc2626' };
             if (!opts) return;
             e.preventDefault();
             ask(opts, function () { f.dataset.ok = '1'; if (f.requestSubmit) f.requestSubmit(); else f.submit(); });
@@ -702,7 +738,7 @@
             var b = e.target.closest('[data-acc-profile], [data-acc-contact], [data-acc-transfer]');
             if (!b) return;
             if (b.matches('[data-acc-profile]')) {
-                var m = document.getElementById('accProfile'), body = document.getElementById('accProfileBody');
+                var mid = b.dataset.modal || 'accProfile', m = document.getElementById(mid), body = document.getElementById(mid + 'Body');
                 body.innerHTML = '<p class="helper-text">Loading…</p>';
                 m.classList.add('open');
                 fetch(b.dataset.url, { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'text/html' } })
@@ -716,6 +752,8 @@
                 f.action = b.dataset.url;
                 document.getElementById('accContactHead').textContent = b.dataset.name;
                 f.phone.value = b.dataset.phone || ''; f.email.value = b.dataset.email || '';
+                // A company's email is required, as on its Edit form.
+                f.email.required = b.dataset.company === '1'; document.getElementById('accContactEmailReq').hidden = !f.email.required;
                 f.classList.add('open');
                 return;
             }
@@ -742,6 +780,5 @@
         <div class="right"><button class="btn btn-danger" type="submit">Do Not Approve</button></div>
     </div>
 </form>
-@endif
 @endif
 @endsection

@@ -87,10 +87,13 @@ class CadastralDocuments
     /** Cadastral Department: the SG-signed Final Survey Plan, and the signed Fees P&D (change request 26-10-2026). */
     public const KIND_FINAL_SURVEY_PLAN = 'final_survey_plan';
     public const KIND_SIGNED_PND_BILL = 'signed_pnd_bill';
+    /** Cadastral Information: the plan of a 1st Charting Check entry (user, 2026-12-01). One per entry: a new one supersedes. */
+    public const KIND_CHARTING_CHECK_PLAN = 'charting_check_plan';
 
     public const OWNER_STATUS_EVENT = 'cadastral_file_status_event';
     public const OWNER_REPORT       = 'cadastral_report';
     public const OWNER_DEPT_CASE    = 'cadastral_case';
+    public const OWNER_FIRST_CHARTING_CHECK = 'cadastral_first_charting_check';
 
     /** scannings.document_type, so Scan Upload and Page Typing say where a page came from. */
     private const DOCUMENT_TYPES = [
@@ -100,6 +103,7 @@ class CadastralDocuments
         self::KIND_DMS_UPDATE => 'Cadastral – DMS Update (pages back from Land)',
         self::KIND_FINAL_SURVEY_PLAN => 'Cadastral – Final Survey Plan (SG)',
         self::KIND_SIGNED_PND_BILL => 'Cadastral – Signed Fees, Plan and Description',
+        self::KIND_CHARTING_CHECK_PLAN => 'Cadastral – 1st Charting Check Plan',
     ];
 
     /** hasTable costs a round trip; one answer per request (per process). */
@@ -327,7 +331,7 @@ class CadastralDocuments
             ]);
 
             // Single-valued kinds: the new one supersedes, the old one is kept.
-            $previous = $kind === self::KIND_MANUAL_CHART
+            $previous = in_array($kind, [self::KIND_MANUAL_CHART, self::KIND_CHARTING_CHECK_PLAN], true)
                 ? $conn->table(self::TABLE)
                     ->where('owner_type', $ownerType)->where('owner_id', $ownerId)
                     ->where('kind', $kind)->where('is_superseded', 0)

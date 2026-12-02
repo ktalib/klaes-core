@@ -27,7 +27,8 @@ class PlotFabricEdits
     {
         $l = Layer::find($f->survey_feature_layer_id);
         if (! $l || $l->plotting_role !== 'points' || ! $l->parent_id) return null;
-        $parts = Layer::query()->where('parent_id', $l->parent_id)->get()->keyBy('plotting_role');
+        // Only the three parts: an e-Charting layer also has a Plan / Sheet table, which made this null (2026-11-30).
+        $parts = Layer::query()->where('parent_id', $l->parent_id)->whereIn('plotting_role', ['points', 'lines', 'polygon'])->get()->keyBy('plotting_role');
 
         return $parts->count() === 3 ? ['points' => $parts['points'], 'lines' => $parts['lines'], 'polygon' => $parts['polygon']] : null;
     }

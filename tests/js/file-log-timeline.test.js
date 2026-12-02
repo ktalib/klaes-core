@@ -58,3 +58,25 @@ test('timeline badge for a register row, and its due date', () => {
     assert.equal(page.dueDate('2027-02-26'), '26/02/2027');
     assert.equal(page.dueDate(null), '');
 });
+
+// Log history: a stay with no stored log-out takes its "Logged out" time from the
+// next movement's saved-at (with seconds); it must still sort before that movement
+// (MLKN 3455: Director Deeds out vs KANGIS Registry "Completed", both 3:56 PM).
+test('logged-out row sorts before the next movement in the same minute', () => {
+    page.profile = { data: { history: { meta: {}, entries: [
+        { office_name: 'Director Deeds', log_in_date: '2026-11-18', log_in_time: '15:38', timestamp: '2026-11-18T13:48:36Z', status: 'active' },
+        { office_name: 'KANGIS Registry', log_in_date: '2026-11-30', log_in_time: '15:56', timestamp: '2026-11-30T14:56:43Z', status: 'completed', notes: 'File logged back to Registry (Origin)' },
+    ] } } };
+    const labels = page.historyEvents().map(e => e.office + ': ' + e.label);
+    assert.equal(labels[labels.length - 1].startsWith('KANGIS Registry'), true, labels.join(' | '));
+    assert.equal(labels.indexOf('Director Deeds: Logged out') < labels.findIndex(l => l.startsWith('KANGIS Registry')), true, labels.join(' | '));
+});
+
+// A file logged back to Registry (tracker Completed) has nothing to receive.
+test('no Receive file once the file is back in Registry', () => {
+    page.office = 'PS';
+    page.profile = { open: true, loading: false, readOnly: false, data: { file: { file_number: 'MLKN 3455' }, tracker: { status: 'Completed', current_code: '0008', last_status: 'logged_out' } } };
+    assert.equal(page.canReceive(), false);
+    page.profile.data.tracker = { status: 'Active', current_code: 'DD', last_status: 'active' };
+    assert.equal(page.canReceive(), true);
+});
