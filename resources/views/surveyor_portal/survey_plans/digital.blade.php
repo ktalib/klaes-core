@@ -4,8 +4,9 @@
 @section('heading', 'Digital Plotting')
 
 @section('main')
-    {{-- Digital Plotting (Recording 5, 2026-11-16): the plan plotted on the map; the plan file is optional. 1 coordinate system, 2 beacons in
-         traverse order (X1 is the reference), 3 map, 4 plan details, 5 export. --}}
+    {{-- Digital Plotting (Recording 5, 2026-11-16): the plan plotted on the map. 1 coordinate system, 2 beacons in
+         traverse order (X1 is the reference), 3 map, 4 plan details with the Raw Upload (required since 2026-12-02), 5
+         export. Saving is Stage 1 steps 1 and 2; Generate Plan and Upload follow on the plan's page. --}}
     <div style="margin-bottom:12px;"><a class="ks-btn" href="{{ route('surveyor-portal.survey-plans.index', ['method' => 'digital']) }}"><i data-lucide="arrow-left" class="w-4 h-4"></i> My digital plottings</a></div>
     @php $spdErrors = collect($errors->getMessages())->reject(fn ($m, $k) => str_starts_with($k, 'beacons') || $k === 'coord_system')->flatten(); @endphp
     @if ($spdErrors->isNotEmpty())
@@ -17,11 +18,11 @@
         @csrf
         <input type="hidden" name="plan_method" value="digital">
         @include('survey_module.survey_plans._plan_check', ['spcMode' => 'digital', 'spcSearchUrl' => route('surveyor-portal.survey-plans.beacons')])
-        @include('surveyor_portal.survey_plans._plan_details_portal', ['no' => 4, 'withFile' => true, 'fileOptional' => true])
+        @include('surveyor_portal.survey_plans._plan_details_portal', ['no' => 4, 'withFile' => true, 'rawUpload' => true])
         @include('survey_module.survey_plans._plan_check_export', ['spcExportNo' => 5, 'spcExportGate' => true])
   @include('survey_module.survey_plans._checker_send')
         <div class="flex justify-end">
-            <button class="ks-btn ks-btn-primary"><i data-lucide="send" class="w-4 h-4"></i> Plot and Send</button>
+            <button class="ks-btn ks-btn-primary"><i data-lucide="save" class="w-4 h-4"></i> Save (steps 1-2)</button>
         </div>
     </form>
 @endsection

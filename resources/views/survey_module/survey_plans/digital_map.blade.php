@@ -10,6 +10,9 @@
       'pp' => ['Digital Map · Physical Planning', 'Draw the plots on the map: their sides and area show, then their details. Saved in your Charting layers.'],
       'kamma' => ['Digital Map · KAMMA', 'Draw the plots on the map: their sides and area show, then their details. Saved in your Charting layers.'],
       'kadca' => ['Digital Map · KADCA', 'Place the building site plan, then draw each building inside its plot: it takes the Plot ID. Saved in your Building layers.'],
+      // Department GIS maps (Change Request 02122026 item 9): each in its own dataset of the KLAES geodatabase.
+      'sltr' => ['Digital Map · SLTR', 'Draw the plots on the map: their sides and area show, then their details. Saved in the SLTR dataset.'],
+      'st' => ['Digital Map · Sectional Titling', 'Draw the plots on the map: their sides and area show, then their details. Saved in the ST dataset.'],
       default => [$PageTitle, $PageDescription],
   };
 @endphp

@@ -196,8 +196,12 @@ class FeatureLayerController extends Controller
                 if ($isNk($row->new_kangis_file_no)) $add($new, $row->new_kangis_file_no);
         }
 
+        // Original / Current Allottee (Change Request 02122026 item 3).
+        $al = app(\App\Services\Survey\PlotAllottees::class)->forFile($mls);
+
         return response()->json(['file' => $mls, 'kangis' => $kangis, 'new_kangis' => $new,
-            'plot_no' => $first('plot_number'), 'district' => $first('district'), 'lga' => $first('lga')]);
+            'plot_no' => $first('plot_number'), 'district' => $first('district'), 'lga' => $first('lga'),
+            'original_allottee' => $al['original'], 'current_allottee' => $al['current']]);
     }
 
     public function __construct(protected PlottingLayers $plotting)
@@ -236,7 +240,36 @@ class FeatureLayerController extends Controller
 
     protected function isMine(Feature $f, Layer $l): bool
     {
-        return (! ($f->portal_account_id ?? null) && (int) $f->created_by === (int) Auth::id()) || $this->canManageLayer($l);
+        return (! ($f->portal_account_id ?? null) && (int) $f->created_by === (int) Auth::id()) || $this->changesAnyShape($l);
+    }
+
+    /**
+     * Who may change or delete a shape someone else drew (user, 2026-12-02: "who drew and admin only"): a Super Admin.
+     * The layer's maker no longer can. The portal keeps its own rule (PortalLayerScope).
+     */
+    protected function changesAnyShape(Layer $l): bool
+    {
+        return (bool) optional(Auth::user())->isSuperAdmin();
+    }
+
+    protected function abortUnlessMine(Feature $f, Layer $l): void
+    {
+        abort_unless($this->isMine($f, $l), 403, 'Only the person who drew this shape or a Super Admin can change it.');
+    }
+
+    /**
+     * A corner shared with a plot someone else drew is not moved (user, 2026-12-02): that plot would follow without its
+     * drawer's say. Its drawer or a Super Admin moves it; corners shared only with one's own plots move as before.
+     */
+    protected function abortIfSharedCorner(Feature $point, array $parts): void
+    {
+        foreach (app(\App\Services\Survey\PlotFabricEdits::class)->plotsOf($point) as $pid => $no) {
+            $plot = Feature::find($pid);
+            if (! $plot || $this->isMine($plot, $parts['polygon'])) continue;
+            $who = trim((string) ($plot->created_by_name ?: optional(\App\Models\User::find($plot->created_by))->name)) ?: 'someone else';
+            $name = $no !== '' ? "Plot {$no}" : 'Plot OID ' . ($this->oidsOf($parts['polygon'])[$pid] ?? $pid);
+            abort(403, "This corner is shared with {$name} drawn by {$who}. Ask them or a Super Admin.");
+        }
     }
 
     protected function byName(): string
@@ -272,7 +305,10 @@ class FeatureLayerController extends Controller
     public function index()
     {
         $u = Auth::user();
-        $layers = $this->visible(Layer::query())->orderBy('name')->get()->filter(fn (Layer $l) => $this->privilegeAllows($l, 'select'))->values();
+        // A department's map (Change Request 02122026 items 8-9) lists its own dataset's layers and those in no department's.
+        $area = $this->portal() ? null : \App\Services\Survey\GisAreas::fromRequest(request());
+        $layers = $this->visible(Layer::query())->orderBy('name')->get()->filter(fn (Layer $l) => $this->privilegeAllows($l, 'select') && \App\Services\Survey\GisAreas::shownIn($l, $area)
+            && ($this->portal() || \App\Services\Survey\GisAreas::canUse($u, \App\Services\Survey\GisAreas::areaOfLayer($l))))->values();
         // Large layers are read by area (AREA_MIN): counted here, their shapes left out of this list.
         $this->countMemo = Feature::whereIn('survey_feature_layer_id', $layers->pluck('id'))->groupBy('survey_feature_layer_id')
             ->selectRaw('survey_feature_layer_id, COUNT(*) AS n')->pluck('n', 'survey_feature_layer_id')->map(fn ($n) => (int) $n)->all()
@@ -414,7 +450,7 @@ class FeatureLayerController extends Controller
 
         return ['type' => 'Feature', 'id' => $id, 'geometry' => $l->isTable() ? null : $f['g'],
             'properties' => $vals + ['_fid' => $id, '_oid' => $id > 0 ? ($this->oidsOf($l)[$id] ?? null) : null, '_layer' => $l->id, '_by' => $f['by'] ?? null, '_at' => $f['at'] ?? null, '_version' => (int) $v->id,
-                '_mine' => ! $historical && (((int) ($f['uid'] ?? 0) === (int) optional($u)->id) || $this->canManageLayer($l))]
+                '_mine' => ! $historical && (((int) ($f['uid'] ?? 0) === (int) optional($u)->id) || $this->changesAnyShape($l))]
                 + (($ko = $this->keyOids($l, (array) ($f['v'] ?? []))) ? ['_ko' => $ko] : []) + ($historical ? ['_historical' => true] : [])];
     }
 
@@ -438,6 +474,10 @@ class FeatureLayerController extends Controller
 
     protected function abortUnlessPrivilege(Layer $l, string $op): void
     {
+        // A department's dataset (Change Request 02122026 items 8-9) is changed by that department (and a Super Admin).
+        if (! $this->portal() && ! \App\Services\Survey\GisAreas::canUse(Auth::user(), $area = \App\Services\Survey\GisAreas::areaOfLayer($l))) {
+            abort(403, "{$l->name} is in the " . \App\Services\Survey\GisAreas::AREAS[$area]['label'] . ' dataset: only that department (or a Super Admin) changes it.');
+        }
         abort_unless($this->privilegeAllows($l, $op), 403, "You have no {$op} privilege on {$l->name}: ask its maker or a Super Admin (Manage > Privileges).");
     }
 
@@ -920,7 +960,19 @@ class FeatureLayerController extends Controller
     {
         abort_unless($layer->isPlotting(), 404);
         $this->abortUnlessVisible($layer);
+        // A charting desk's map (Change Request 02122026 items 6-7) charts into its own stage only: 1st Charting into
+        // Preliminary e-Charting, 2nd / Final Charting into Final e-Charting.
+        $stage = in_array($r->input('cht_stage'), ['preliminary', 'final'], true) ? $r->input('cht_stage') : null;
+        if ($stage && $layer->geometry_type === 'charting' && $layer->chartingStage() !== $stage) {
+            abort(422, 'This charting desk charts into ' . ucfirst($stage) . ' e-Charting only.');
+        }
         $v = $this->plotting->validated($layer, $r->input('plotting'));
+        // Original / Current Allottee from the MLS file (Change Request 02122026 item 3): filled by KLAES, never typed.
+        if ($layer->geometry_type === Layer::CHARTING) {
+            $al = app(\App\Services\Survey\PlotAllottees::class);
+            if ($v['polygon']) $v['polygon']['values'] = $al->withAllottees($v['parts']['polygon'], $v['polygon']['values']);
+            foreach ($v['points'] as $i => $row) $v['points'][$i]['values'] = $al->withAllottees($v['parts']['points'], $row['values']);
+        }
         // Editor Tracking on (2026-11-29, e-Charting): each new point, line and plot carries who made it and when.
         foreach (['points', 'lines'] as $role) foreach ($v[$role] as $i => $row) $v[$role][$i]['values'] = $this->tracked($v['parts'][$role], $row['values'], null);
         if ($v['polygon']) $v['polygon']['values'] = $this->tracked($v['parts']['polygon'], $v['polygon']['values'], null);
@@ -978,12 +1030,16 @@ class FeatureLayerController extends Controller
         $this->abortUnlessVisible($layer);
         $this->abortIfVersioned($layer);
         $this->abortUnlessPrivilege($layer, 'update');
+        $this->abortUnlessMine($feature, $layer);
         $values = $this->tracked($layer, $this->validatedValues($r, $layer, (array) $feature->attribute_values), (array) $feature->attribute_values);
+        $values = app(\App\Services\Survey\PlotAllottees::class)->withAllottees($layer, $values);   // CR 02122026 item 3
         $before = $feature->attribute_values;
         // A point of a plotting / e-Charting layer moved (2026-11-29): its copies, lines and plots follow.
         $fabric = $r->has('geometry') ? app(\App\Services\Survey\PlotFabricEdits::class)->partsOf($feature) : null;
         if ($fabric) {
             $g = $this->validatedGeometry($r, $layer);
+            $at = fn ($c) => round((float) ($c[0] ?? 0), 7) . ',' . round((float) ($c[1] ?? 0), 7);
+            if ($at($g['coordinates'] ?? []) !== $at(((array) $feature->geometry)['coordinates'] ?? [])) $this->abortIfSharedCorner($feature, $fabric);
             $this->quietly(fn () => app(\App\Services\Survey\PlotFabricEdits::class)->move($feature, $g, $values));
         } else {
             $g = $r->has('geometry') ? $this->validatedGeometry($r, $layer) : null;
@@ -998,8 +1054,10 @@ class FeatureLayerController extends Controller
     }
 
     /**
-     * Edit Sketch on a plot (user, 2026-11-30): its corners moved, never added or removed. Each corner's point
+     * Edit Sketch on a plot (user, 2026-11-30): its corners moved, never added. Each corner's point
      * moves as Move Point does (PlotFabricEdits::move), so its copies, lines and the neighbouring plots follow.
+     * Delete Vertex (Change Request 02122026 item 5): `deletes` lists corners (as they were) to remove; each goes as
+     * a point delete does (PlotFabricEdits::delete: the two lines there become one, refused below three corners).
      */
     public function reshapePlot(Request $r, Feature $feature)
     {
@@ -1007,12 +1065,16 @@ class FeatureLayerController extends Controller
         $this->abortUnlessVisible($layer);
         $this->abortIfVersioned($layer);
         $this->abortUnlessPrivilege($layer, 'update');
+        $this->abortUnlessMine($feature, $layer);
         $fabric = app(\App\Services\Survey\PlotFabricEdits::class);
         $parts = $fabric->plotPartsOf($feature);
         abort_unless($parts, 422, 'Edit Sketch saves corner moves of a plot only.');
         $this->abortUnlessPrivilege($parts['points'], 'update');
         $data = $r->validate([
-            'moves'        => 'required|array|min:1|max:500',
+            'moves'        => 'nullable|array|max:500',
+            'deletes'      => 'nullable|array|max:500',
+            'deletes.*'    => 'required|array|size:2',
+            'deletes.*.*'  => 'required|numeric',
             'moves.*.from' => 'required|array|size:2',
             'moves.*.to'   => 'required|array|size:2',
             'moves.*.from.*' => 'required|numeric',
@@ -1025,6 +1087,24 @@ class FeatureLayerController extends Controller
         $points = Feature::where('survey_feature_layer_id', $parts['points']->id)->get()
             ->filter(fn ($p) => (int) (((array) $p->attribute_values)['PlotID'] ?? 0) === (int) $feature->id)
             ->keyBy(fn ($p) => $place(((array) $p->geometry)['coordinates'] ?? [0, 0]));
+        $data['moves'] = $data['moves'] ?? [];
+        $data['deletes'] = $data['deletes'] ?? [];
+        if (! $data['moves'] && ! $data['deletes']) {
+            throw ValidationException::withMessages(['moves' => 'Nothing changed in the sketch.']);
+        }
+        $deletes = [];
+        foreach ($data['deletes'] as $d) {
+            $key = $place($d);
+            $pt = in_array($key, $corners, true) ? $points->get($key) : null;
+            if (! $pt) {
+                throw ValidationException::withMessages(['deletes' => 'A corner deleted is not a corner of this plot any more: reload the map and try again.']);
+            }
+            $this->abortIfSharedCorner($pt, $parts);
+            $deletes[$key] = $pt;
+        }
+        if (count($corners) - 1 - count($deletes) < 3) {
+            throw ValidationException::withMessages(['deletes' => 'A plot keeps at least three corners: delete the plot instead.']);
+        }
         $from = array_map(fn ($m) => $place($m['from']), $data['moves']);
         $moves = [];
         foreach ($data['moves'] as $i => $m) {
@@ -1038,15 +1118,20 @@ class FeatureLayerController extends Controller
             if (! $pt) {
                 throw ValidationException::withMessages(['moves' => 'Corner ' . ($i + 1) . ' has no corner point in ' . $parts['points']->name . '.']);
             }
+            if ($place($m['to']) !== $from[$i]) $this->abortIfSharedCorner($pt, $parts);
             $moves[] = [$pt, $m];
         }
-        $this->quietly(fn () => DB::connection('sqlsrv')->transaction(function () use ($moves, $fabric, $parts) {
+        $this->quietly(fn () => DB::connection('sqlsrv')->transaction(function () use ($moves, $deletes, $fabric, $parts) {
+            foreach ($deletes as $pt) {
+                $fabric->delete($pt->fresh());
+            }
             foreach ($moves as [$pt, $m]) {
                 $values = array_merge((array) $pt->attribute_values, array_filter(['x' => $m['x'] ?? null, 'y' => $m['y'] ?? null], fn ($v) => $v !== null));
                 $fabric->move($pt, ['type' => 'Point', 'coordinates' => [(float) $m['to'][0], (float) $m['to'][1]]], $this->tracked($parts['points'], $values, (array) $pt->attribute_values));
             }
         }));
-        Log::info('Plot reshaped (Edit Sketch)', ['plot' => $feature->id, 'by' => Auth::id(), 'moves' => array_map(fn ($x) => ['point' => $x[0]->id, 'from' => $x[1]['from'], 'to' => $x[1]['to']], $moves)]);
+        Log::info('Plot reshaped (Edit Sketch)', ['plot' => $feature->id, 'by' => Auth::id(), 'moves' => array_map(fn ($x) => ['point' => $x[0]->id, 'from' => $x[1]['from'], 'to' => $x[1]['to']], $moves),
+            'deleted_points' => array_values(array_map(fn ($p) => $p->id, $deletes))]);
 
         $fresh = $feature->fresh();
 
@@ -1092,6 +1177,7 @@ class FeatureLayerController extends Controller
             foreach ($updates as $u) {
                 $f = $rows[(int) $u['fid']] ?? null;
                 if (! $f) throw ValidationException::withMessages(['feature' => "Feature {$u['fid']} is not in {$layer->name}."]);
+                if (! $this->isMine($f, $layer)) throw ValidationException::withMessages(['feature' => "Feature {$u['fid']}: Only the person who drew this shape or a Super Admin can change it."]);
                 $old = (array) ($f->attribute_values ?: []);
                 $f->attribute_values = $this->tracked($layer, $this->checkedValues($layer, (array) $u['values'], $old), $old);
                 $this->quietly(fn () => $f->save());
@@ -1164,7 +1250,7 @@ class FeatureLayerController extends Controller
         $this->abortUnlessVisible($layer);
         $this->abortIfVersioned($layer);
         $this->abortUnlessPrivilege($layer, 'delete');
-        abort_unless($this->isMine($feature, $layer), 403, 'Only the person who drew this shape, the layer\'s owner or a Super Admin can delete it.');
+        abort_unless($this->isMine($feature, $layer), 403, 'Only the person who drew this shape or a Super Admin can delete it.');
         // A corner of a plotting / e-Charting layer (2026-11-29): it leaves every plot that has it; the two lines there
         // become one; refused below three corners.
         $edits = app(\App\Services\Survey\PlotFabricEdits::class);
@@ -1261,6 +1347,16 @@ class FeatureLayerController extends Controller
             $place = ['geodatabase' => $gdb, 'feature_dataset' => $fd];
         } elseif (! $layer && trim((string) ($data['feature_dataset'] ?? '')) !== '') {
             throw ValidationException::withMessages(['feature_dataset' => 'A feature dataset is inside a geodatabase: choose the geodatabase too.']);
+        }
+        // A new layer made on a department's map goes into that department's dataset of the KLAES geodatabase (Change
+        // Request 02122026 items 8-9), unless another place was chosen; a department's dataset takes its own staff only.
+        if (! $layer && ! $this->portal() && Layer::geodatabaseInstalled()) {
+            $area = \App\Services\Survey\GisAreas::fromRequest($r);
+            if (! $place && $area) $place = ['geodatabase' => \App\Services\Survey\GisAreas::GEODATABASE, 'feature_dataset' => \App\Services\Survey\GisAreas::datasetFor($area)];
+            $in = $place ? \App\Services\Survey\GisAreas::areaOf($place['geodatabase'] ?? null, $place['feature_dataset'] ?? null) : null;
+            if ($in && ! \App\Services\Survey\GisAreas::canUse(Auth::user(), $in)) {
+                throw ValidationException::withMessages(['feature_dataset' => 'The ' . \App\Services\Survey\GisAreas::AREAS[$in]['label'] . ' dataset takes that department\'s layers only.']);
+            }
         }
         // A plotting layer's own layers keep their name and type; their default fields are checked in cleanFields().
         if ($layer && $layer->plotting_role) {
@@ -1616,6 +1712,8 @@ class FeatureLayerController extends Controller
             'id' => $l->id, 'name' => $l->name, 'alias' => $l->alias, 'geometry_type' => $l->geometry_type, 'color' => $l->color,
             'parent_id' => $l->parent_id, 'plotting_role' => $l->plotting_role,
             'layer_kind' => $l->templateKind(),   // 'planning': Charting layer (Physical Planning)
+            // Preliminary / Final e-Charting (Change Request 02122026 items 6-7): the charting desks' map shows one stage.
+            'charting_stage' => $l->geometry_type === 'charting' ? $l->chartingStage() : null,
             'is_buffer' => $l->isBuffer(),   // made by the Buffer tool: listed under My saved buffers (2026-11-30)
             'gis_plots' => Layer::layerKindInstalled() && ($l->layer_kind ?? null) === Layer::GIS_PLOTS,   // the Kano GIS plots' own layer (2026-11-30)
             // Read by area (2026-11-29): no shapes here; the map asks area() for those in its view.

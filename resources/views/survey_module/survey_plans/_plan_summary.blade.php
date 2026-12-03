@@ -161,10 +161,11 @@
       <div class="sptrk-box sptrk-box-{{ $n }} {{ $spIsDone ? 'done' : ($spIsNow ? 'now' : '') }}" @if ($spIsNow) aria-current="step" @endif>
         <div class="k">Stage {{ $n }} · {{ SpPlan::STAGE_OWNERS[$n] }}</div>
         <div class="t">@if ($spIsDone)<i class="fas fa-check"></i> @endif{{ $label }}@if ($spWasReset) <span style="font-size:11px;font-weight:700;color:#b91c1c;">· reset, to redo</span>@endif</div>
-        @if (! empty(SpPlan::STAGE_STEPS[$n]))
+        {{-- The plan's own steps: stage 1 by method (manual 1 step, digital 4), stage 2 Download → Check → Upload / Sign → Upload (Kunle, 2026-12-02). --}}
+        @if (! empty($plan->stageSteps($n)))
           <ol class="sptrk-list">
             {{-- "Step 1", "Step 2" … rather than bare numbers (user, 2026-11-20). --}}
-            @foreach (SpPlan::STAGE_STEPS[$n] as $spStep)<li><span class="sptrk-n">Step {{ $loop->iteration }}:</span> {{ $spStep }}
+            @foreach ($plan->stageSteps($n) as $spStep)<li><span class="sptrk-n">Step {{ $loop->iteration }}:</span> {{ $spStep }}
               {{-- The marked plan sits under Stage 3, Step 1 (Correct), not on Stage 1 (user, 2026-11-21). --}}
               @if ($n === 3 && $loop->first && $spMarked->isNotEmpty())<br><button type="button" class="sptrk-mark" style="margin-top:4px" data-mi-open="marked" data-mi-src="{{ $fileUrl($spMarked->first()) }}"><i class="fas fa-image"></i> View marked plan ({{ $spMarked->count() }})</button>@endif</li>@endforeach
           </ol>

@@ -6,10 +6,11 @@
         <div class="sv-group"><i class="fas fa-file-upload"></i><span>Survey Plan</span></div>
         <div class="form-group">
             <label>Type <span class="required">*</span></label>
+            {{-- Stage 1 uploads the Application Plan (Kunle, 2026-12-02); the Final Survey Plan comes at stage 3. --}}
             <select name="plan_type" required>
-                <option value="">— Select —</option>
-                @foreach (Plan::TYPES as $t)<option value="{{ $t }}" @selected(old('plan_type') === $t)>{{ $t }}</option>@endforeach
+                @foreach (Plan::UPLOAD_TYPES as $t)<option value="{{ $t }}" selected>{{ $t }}</option>@endforeach
             </select>
+            <p class="helper-text">Stage 1 is the Application Plan; the Final Survey Plan is uploaded at stage 3.</p>
         </div>
         <div class="form-group">
             <label>Send To <span class="required">*</span></label>
@@ -90,12 +91,22 @@
 
         @if ($withFile)
         {{-- The plan file comes last, after Drawn By (user, 2026-11-15). --}}
+        @if ($rawUpload ?? false)
+        {{-- Digital Upload, Stage 1 step 2 (Kunle, 2026-12-02): the Raw Upload, required. --}}
+        <div class="sv-group"><i class="fas fa-file-upload"></i><span>Raw Upload</span></div>
+        <div class="form-group">
+            <label>Raw Upload <span class="required">*</span></label>
+            <input type="file" name="plan_file" id="spuFile" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,.csv,.txt,.dxf,.zip" required>
+            <p class="helper-text">The raw survey data (CSV, TXT, DXF, ZIP) or the plan (PDF, JPG, PNG, TIFF), up to 50 MB. Saving keeps the plan with you: Generate Plan (step 3) and Upload (step 4) on its page send it for checking.</p>
+        </div>
+        @else
         <div class="sv-group"><i class="fas fa-file-upload"></i><span>Plan File</span></div>
         <div class="form-group">
             <label>Plan File @if (! ($fileOptional ?? false))<span class="required">*</span>@else<span class="helper-text">(optional)</span>@endif</label>
             <input type="file" name="plan_file" id="spuFile" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff" @required(! ($fileOptional ?? false))>
             <p class="helper-text">PDF, JPG, PNG or TIFF, up to 25 MB.@if ($fileOptional ?? false) Leave it empty to send the plotting only.@endif</p>
         </div>
+        @endif
         {{-- Preview of the chosen plan, before it is saved (user, 2026-11-10). Read from the browser only. --}}
         <div id="spuPreview" hidden style="grid-column:1 / -1;border:1px solid #e5e7eb;border-radius:8px;background:#f9fafb;padding:10px 12px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">

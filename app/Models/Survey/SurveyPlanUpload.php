@@ -46,6 +46,15 @@ class SurveyPlanUpload extends SurveyModel
 
     public const TYPES = ['Final Survey Plan', 'Application Plan'];
 
+    /**
+     * What Stage 1 uploads (Kunle, 2026-12-02: "what they are uploading is application plan"; it becomes the Final
+     * Survey Plan only at stage 3). Older plans keep the type they were given.
+     */
+    public const UPLOAD_TYPES = ['Application Plan'];
+
+    /** Digital Upload's Raw Upload (2026-12-02): the plan's raw survey data as well as a plan image or PDF. */
+    public const RAW_FILE_TYPES = ['pdf', 'jpg', 'jpeg', 'png', 'tif', 'tiff', 'csv', 'txt', 'dxf', 'zip'];
+
     public const FILE_TYPES = ['pdf', 'jpg', 'jpeg', 'png', 'tif', 'tiff'];
 
     /** The coordinate systems a plan's X / Y can be in (Survey Plan Check, user 2026-11-12), by EPSG code. */
@@ -63,7 +72,7 @@ class SurveyPlanUpload extends SurveyModel
         return $this->coord_system ? (self::COORD_SYSTEMS[$this->coord_system] ?? $this->coord_system) : null;
     }
 
-    protected $casts = ['file_size' => 'integer', 'plot_data' => 'array', 'checked_at' => 'datetime'];
+    protected $casts = ['file_size' => 'integer', 'plot_data' => 'array', 'checked_at' => 'datetime', 'submitted_at' => 'datetime'];
 
     /*
      | Survey Plan Management (user, Recording 5, 2026-11-16): a Manual Upload is a scanned / hard copy plan with its
@@ -166,11 +175,24 @@ class SurveyPlanUpload extends SurveyModel
         4 => 'SG/DSG only',
     ];
 
-    /** The steps listed on a stage's box in the tracker (user, 2026-11-20). */
+    /** The steps listed on a stage's box in the tracker (user, 2026-11-20; stages 1 and 2 from Kunle, 2026-12-02). */
     public const STAGE_STEPS = [
+        2 => ['Download', 'Check', 'Upload (if corrections) or Sign (if no corrections)', 'Upload (if no corrections)'],
         3 => ['Correct (if there is correction(s))', 'Produce Final Survey Plan', 'Upload'],
         4 => ['Check/Download', 'Print', 'Sign', 'Upload'],
     ];
+
+    /** Stage 1's steps by method (Kunle, 2026-12-02): a manual plan is one upload; a digital one has four. */
+    public const STAGE1_STEPS = [
+        self::METHOD_MANUAL => ['Upload'],
+        self::METHOD_DIGITAL => ['Plotting (COGO)', 'Raw Upload', 'Generate Plan', 'Upload'],
+    ];
+
+    /** The steps of a stage for this plan. */
+    public function stageSteps(int $n): array
+    {
+        return $n === 1 ? (self::STAGE1_STEPS[$this->method] ?? []) : (self::STAGE_STEPS[$n] ?? []);
+    }
 
     /** What the plan is waiting for, by `stage`. */
     public const STAGE_STATUS = [
@@ -253,6 +275,8 @@ class SurveyPlanUpload extends SurveyModel
 
     public function isStageDone(int $n): bool
     {
+        if ($n === 1 && ! $this->isSubmitted()) return false;   // a digital plan still with its surveyor (2026-12-02)
+
         return $n <= $this->stage_no && ! in_array($n, $this->reopenedStages(), true);
     }
 
@@ -260,13 +284,25 @@ class SurveyPlanUpload extends SurveyModel
     public function isStageOpen(int $n): bool
     {
         if ($n < 2 || $n > 4) return false;
+        // A KLAES digital plan is still with its surveyor until its Application Plan is uploaded (2026-12-02).
+        if ($n === 2 && ! $this->isSubmitted()) return false;
 
         return in_array($n, $this->reopenedStages(), true) || ($n === $this->stage_no + 1);
     }
 
     /** The stage open now (1 is done on upload, so a new plan is at 2, Check); a signed plan stays on 4. A reset stage comes first. */
+    /**
+     * Sent to the checking unit (2026-12-02). Every manual plan, portal plan and plan from before is sent when uploaded;
+     * a KLAES digital plan only at Stage 1 step 4 (Upload of its Application Plan).
+     */
+    public function isSubmitted(): bool
+    {
+        return ! array_key_exists('submitted_at', $this->attributes) || $this->submitted_at !== null;
+    }
+
     public function getStepNoAttribute(): int
     {
+        if (! $this->isSubmitted()) return 1;
         if ($re = $this->reopenedStages()) return $re[0];
 
         return min(4, $this->stage_no + ($this->stage_no === self::STAGE_SIGNED ? 0 : 1));
@@ -291,11 +327,26 @@ class SurveyPlanUpload extends SurveyModel
 
     public function getStageStatusAttribute(): string
     {
+        if (! $this->isSubmitted()) return 'With the surveyor: Generate Plan, then Upload';
         if ($re = $this->reopenedStages()) {
             return 'Stage ' . implode(' and ', $re) . ' reset: awaiting ' . implode(' and ', array_map(fn ($n) => self::STAGES[$n], $re)) . ' again';
         }
 
         return self::STAGE_STATUS[$this->stage_no];
+    }
+
+    /** Stage 2's "Checked By" / "Passed By" signatures (2026-12-02), the ones not set aside by a reset. */
+    public function signatures()
+    {
+        return $this->hasMany(SurveyPlanSignature::class, 'survey_plan_upload_id')->whereNull('reset_at')->orderBy('id');
+    }
+
+    /** The current signature in a slot (checked | passed), or null. */
+    public function signatureIn(string $slot): ?SurveyPlanSignature
+    {
+        if (! SurveyPlanSignature::installed()) return null;
+
+        return $this->signatures->where('slot', $slot)->sortByDesc('id')->first();
     }
 
     /** The newest file of a kind (final / signed / correction), or null. */

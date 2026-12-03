@@ -88,10 +88,25 @@ class OssApplicationSendService
         }
 
         $op = $this->opRow($fileNumber);
+        // Older Transfers of Title (before the source OP was pinned on them) point to no OP, and their OP still sits
+        // under the temporary file number. Use it when it is the only OP there with the same serial (2026-12-03,
+        // RES-2026-2490: "The selected source is not an active Occupancy Permit").
+        if (!$op && empty($tot->source_op_id) && empty($tot->merger_group_id)) {
+            $op = $this->opOfTemporaryFile($tot);
+            if (!$op) {
+                return $this->fail("$fileNumber: its Transfer of Title is not linked to an Occupancy Permit record"
+                    . (trim((string) $tot->temp_fileno) !== '' ? ', and no single OP' . (trim((string) $tot->op_serial_number) !== '' ? ' with serial ' . trim((string) $tot->op_serial_number) : '') . ' was found under its temporary file ' . trim((string) $tot->temp_fileno) : '')
+                    . '. Capture or match the OP for this file first, then send it again.');
+            }
+        }
         $mls = $this->mlsRow($fileNumber);
 
         // Holder: the commissioned file title when there is one, else the ToT grantee.
         $holder = trim((string) ($mls->file_name ?? '')) ?: trim((string) ($tot->Grantee ?? ''));
+        // District / LGA: the first that holds them of the file, the OP, and the file's indexing (2026-12-03: many
+        // commissioned files and OPs carry none; File Indexing often does).
+        $fi = DB::connection($this->connection)->table('file_indexings')->where('file_number', $fileNumber)->first(['district', 'lga']);
+        $first = fn (...$v) => collect($v)->map(fn ($x) => trim((string) $x))->first(fn ($x) => $x !== '') ?: null;
 
         $row = [
             'full_file_number' => $fileNumber,
@@ -99,8 +114,8 @@ class OssApplicationSendService
             'plot_no'          => $mls->plot_no ?? data_get($op, 'plot_no') ?? $tot->plot_no,
             'tp_no'            => $mls->tp_no ?? data_get($op, 'tp_no') ?? $tot->tp_no,
             'location'         => $mls->location ?? data_get($op, 'location') ?? $tot->location,
-            'district'         => $mls->district ?? data_get($op, 'district'),
-            'lga'              => $mls->lga ?? data_get($op, 'lga'),
+            'district'         => $first($mls->district ?? null, data_get($op, 'district'), $fi->district ?? null),
+            'lga'              => $first($mls->lga ?? null, data_get($op, 'lga'), $fi->lga ?? null),
             'land_use'         => $mls->land_use ?? data_get($op, 'land_use') ?? $tot->land_use,
             'op_serial_number' => data_get($op, 'op_serial_number') ?: ($tot->op_serial_number ?? null),
             'source_pra_id'    => data_get($op, 'id') ?: $praId,
@@ -206,6 +221,25 @@ class OssApplicationSendService
             ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
             ->orderBy('id')
             ->first();
+    }
+
+    /** The one active OP (mother) under a ToT's temporary file number, with the ToT's serial when it has one. */
+    private function opOfTemporaryFile(object $tot): ?object
+    {
+        $temp = trim((string) ($tot->temp_fileno ?? ''));
+        if ($temp === '') {
+            return null;
+        }
+        $serial = trim((string) ($tot->op_serial_number ?? ''));
+        $ops = DB::connection($this->connection)->table('pra')
+            ->where(fn ($q) => $q->where('fileno', $temp)->orWhere('mlsFNo', $temp))
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->where('id', '<>', $tot->id)
+            ->get()
+            ->filter(fn ($r) => \App\Support\OpSerial::isMother((array) $r)
+                && ($serial === '' || trim((string) $r->op_serial_number) === $serial));
+
+        return $ops->count() === 1 ? $ops->first() : null;
     }
 
     private function activeRows(string $fileNumber)

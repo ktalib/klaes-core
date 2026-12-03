@@ -65,7 +65,8 @@
       ...collect([['ad_drawing', 'final_charting'], ['ad_information', 'first_charting'], ['ad_report', 'charting_first'], ['ad_report', 'charting_second']])
           ->mapWithKeys(fn ($q) => ['cad-chart-' . $q[0] . '-' . $q[1] => [
               ['Files', 'list', route('cadastral-dept.desks.show', ['desk' => $q[0], 'queue' => $q[1]]), 'rose'],
-              ['e-Charting (map)', 'map-pinned', route('survey-module.survey-plans.digital', ['url' => 'cadastral-charting', 'desk' => $q[0], 'queue' => $q[1]]), 'teal'],
+              // Preliminary on 1st Charting, Final on 2nd / Final Charting (Change Request 02122026 items 6-7).
+              [\App\Services\Survey\GisAreas::chartingLabel(\App\Services\Survey\GisAreas::CHARTING_QUEUE_STAGES[$q[1]] ?? null) . ' (map)', 'map-pinned', route('survey-module.survey-plans.digital', ['url' => 'cadastral-charting', 'desk' => $q[0], 'queue' => $q[1]]), 'teal'],
           ]])->all(),
 
       // Cadastral > Cadastral Information > 1st Charting Check (user, 2026-12-01): two types; "Composite Plan" is

@@ -270,7 +270,10 @@ class BeaconRequests
                 throw ValidationException::withMessages(['request' => "{$q->request_no} is {$q->status} with beacon numbers, so it cannot be deleted."]);
             }
             $q->update(['review_note' => mb_substr(trim('Deleted: ' . $reason . ($q->review_note ? " | {$q->review_note}" : '')), 0, 1000)]);
+            $q->loadMissing('account');
             $q->delete();
+            // The requester is told, with the reason (Kunle, 2026-12-02).
+            $this->notify->requestDeleted($q, $reason);
 
             return $q;
         });

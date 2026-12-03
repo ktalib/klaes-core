@@ -40,6 +40,10 @@ Route::prefix('/mls-fileno')->middleware(['auth'])->group(function () {
     Route::get('/preview-tracking-id', [MlsFileNoController::class, 'previewTrackingId'])->name('mls-fileno.preview-tracking-id');
     // Extension dropdown: land files with an approved Plot Extension application (never KANGIS).
     Route::get('/extension-land-files', [MlsFileNoController::class, 'extensionLandFiles'])->name('mls-fileno.extension-land-files');
+    // Subdivision dropdown (2026-12-02): mother files of approved Parcel Update Subdivisions with plots left.
+    Route::get('/subdivision-mother-files', [MlsFileNoController::class, 'subdivisionMotherFiles'])->name('mls-fileno.subdivision-mother-files');
+    // Separation dropdown (2026-12-02): files of approved Parcel Update Separations not yet commissioned.
+    Route::get('/separation-mother-files', [MlsFileNoController::class, 'separationMotherFiles'])->name('mls-fileno.separation-mother-files');
     // Serial initialization moved to System Admin → Configurable Entries →
     // Serial Initialization (ConfigurableEntriesController::initializeSerial).
     Route::post('/batch-records', [MlsFileNoController::class, 'getBatchRecords'])->name('mls-fileno.batch-records');

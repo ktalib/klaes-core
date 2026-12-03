@@ -100,6 +100,9 @@ class Kernel extends ConsoleKernel
         // OPs grouped by layout (CR 03112026 item 2): new spellings of a TP number join their group. Writes no Deeds row.
         $schedule->command('survey:sync-op-tp-groups --apply')->dailyAt('04:30')->withoutOverlapping();
 
+        // e-Charting plots' Original / Current Allottee follow their MLS file (Change Request 02122026 item 3).
+        $schedule->command('echarting:refresh-allottees')->dailyAt('04:45')->withoutOverlapping();
+
         /*
          | Lift caveats that have run their six months.
          |

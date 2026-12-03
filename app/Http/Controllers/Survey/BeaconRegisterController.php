@@ -388,6 +388,16 @@ class BeaconRegisterController extends Controller
             throw ValidationException::withMessages(['company_choice' => 'Choose the company.']);
         }
 
+        // The start serial is the system's, never typed (Kunle, 2026-12-02 "Beacon delete update": "it's the system that will
+        // take the start from the last", as the Deeds registration particulars): one above the last issued in its series,
+        // groups saved earlier in this batch included (they are in the register already when this one is checked).
+        $series = $a['prefix'] . '|' . $a['suffix'];
+        $next = (int) SurveyBeaconNumber::query()->where('beacon_series', $series)->where('beacon_seq', '<=', BeaconPool::MAX_SEQ)->max('beacon_seq') + 1;
+        if ((int) $a['n'] !== $next) {
+            $show = fn ($n) => SurveyBeaconRegister::display($a['prefix'] . str_pad((string) $n, 4, '0', STR_PAD_LEFT) . $a['suffix']);
+            throw ValidationException::withMessages(['beacon_from' => "The start serial is taken from the last issued: the next is {$show($next)}, not {$show((int) $a['n'])}. Open Issue again to refresh it."]);
+        }
+
         return ['beacon_from' => $g['beacon_from'], 'beacon_to' => $g['beacon_to'] ?? null];
     }
 

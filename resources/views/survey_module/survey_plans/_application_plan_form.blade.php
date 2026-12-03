@@ -263,9 +263,23 @@
     document.getElementById('apKind').addEventListener('change', apKindSwitch);
     if (window.jQuery) jQuery(form).on('change', '#apKind', apKindSwitch);
     // The row's single Plan item opens this card first (Application Plan), or the Final Survey Plan card when there is no Application Plan.
+    // By stage (Kunle, 2026-12-02): data-plan-phase "application" (until the check is done) offers only the Application
+    // Plan; "final" (stage 3 on) only the Final Survey Plan and its Composite. The other kinds are taken off both cards'
+    // Plan Type lists, so the card cannot be switched across.
     window.spOpenPlan = function (btn) {
+        var phase = btn.getAttribute('data-plan-phase') || '';
+        var limit = function (sel) {
+            if (!sel) return;
+            Array.prototype.forEach.call(sel.options, function (o) {
+                var ok = !phase || (phase === 'application' ? o.value === 'application' : o.value !== 'application');
+                o.disabled = !ok; o.hidden = !ok;
+            });
+        };
+        limit(document.getElementById('apKind'));
+        limit(document.getElementById('ppKind'));
+        if (phase === 'final') { if (window.spOpenPublicPlan) window.spOpenPublicPlan(btn); return; }
         if (btn.hasAttribute('data-ap-save')) return window.spOpenApplicationPlan(btn);
-        if (window.spOpenPublicPlan) window.spOpenPublicPlan(btn);
+        if (phase !== 'application' && window.spOpenPublicPlan) window.spOpenPublicPlan(btn);
     };
     // The printout opens in a new tab; keep what was typed on the row, so reopening shows it, and close the pop-up.
     form.addEventListener('submit', function () {

@@ -223,6 +223,8 @@
 
 <div class="flex-1 overflow-auto">
     @include('admin.header')
+    {{-- Consolidated Report (user, 2026-12-02), as on the Deeds and ST registers. --}}
+    @include('exports.consolidated_report_action', ['reportKey' => 'legal-search'])
     <div class="p-6">
 
         {{-- CDN Assets --}}

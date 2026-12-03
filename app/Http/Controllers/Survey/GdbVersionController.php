@@ -153,6 +153,7 @@ class GdbVersionController extends FeatureLayerController
         $this->abortUnlessPrivilege($layer, 'insert');
         $geometry = $this->validatedGeometry($r, $layer);
         $values = $this->measured($layer, $geometry, $this->tracked($layer, $this->validatedValues($r, $layer, []), null), $r);
+        $values = app(\App\Services\Survey\PlotAllottees::class)->withAllottees($layer, $values);   // CR 02122026 item 3
         $plan = $r->filled('plan') && ctype_digit((string) $r->input('plan')) ? (int) $r->input('plan') : null;
         [$key, $f] = $this->vs()->edit($v, $layer, 'insert', null, $geometry, $values, Auth::user(), $plan);
         $json = ['feature' => $this->versionFeatureJson($v, $layer, $key, $f, Auth::user())];
@@ -166,10 +167,12 @@ class GdbVersionController extends FeatureLayerController
         $v = $this->version($id);
         [$layer, $key, $cur] = $this->locate($v, $r, $fid);
         $this->abortUnlessPrivilege($layer, 'update');
+        abort_unless($this->versionShapeMine($layer, $cur), 403, 'Only the person who drew this shape or a Super Admin can change it.');
         $values = $this->tracked($layer, $this->validatedValues($r, $layer, (array) ($cur['v'] ?? [])), (array) ($cur['v'] ?? []));
         $geometry = $r->has('geometry') ? $this->validatedGeometry($r, $layer) : null;
         $this->abortIfPlotCorner($layer, $cur, $geometry, 'move');
         $values = $this->measured($layer, $geometry, $values, $r);   // Charting (Physical Planning) / Building (KADCA) layers
+        $values = app(\App\Services\Survey\PlotAllottees::class)->withAllottees($layer, $values);   // CR 02122026 item 3
         [$key, $f] = $this->vs()->edit($v, $layer, 'update', $key, $geometry, $values, Auth::user());
         $json = ['feature' => $this->versionFeatureJson($v, $layer, $key, $f, Auth::user())];
 
@@ -181,12 +184,17 @@ class GdbVersionController extends FeatureLayerController
         $v = $this->version($id);
         [$layer, $key, $cur] = $this->locate($v, $r, $fid);
         $this->abortUnlessPrivilege($layer, 'delete');
-        $mine = (! $this->portal() && (int) ($cur['uid'] ?? 0) === (int) Auth::id()) || $this->canManageLayer($layer);
-        abort_unless($mine, 403, 'Only the person who drew this shape, the layer\'s owner or a Super Admin can delete it.');
+        abort_unless($this->versionShapeMine($layer, $cur), 403, 'Only the person who drew this shape or a Super Admin can delete it.');
         $this->abortIfPlotCorner($layer, $cur, null, 'delete');
         $this->vs()->edit($v, $layer, 'delete', $key, null, null, Auth::user());
 
         return response()->json(['ok' => true] + $this->autoPosted($v));
+    }
+
+    /** A shape in a version: its drawer (the edit's uid) or a Super Admin (user, 2026-12-02); the portal keeps its rule. */
+    private function versionShapeMine(Layer $layer, array $cur): bool
+    {
+        return (! $this->portal() && (int) ($cur['uid'] ?? 0) === (int) Auth::id()) || $this->changesAnyShape($layer);
     }
 
     /**
@@ -330,6 +338,9 @@ class GdbVersionController extends FeatureLayerController
             $cur = $view[$key] ?? null;
             if (! $cur) {
                 throw ValidationException::withMessages(['feature' => "Feature {$u['fid']} is not in this version."]);
+            }
+            if (! $this->versionShapeMine($layer, $cur)) {
+                throw ValidationException::withMessages(['feature' => "Feature {$u['fid']}: Only the person who drew this shape or a Super Admin can change it."]);
             }
             $values = $this->tracked($layer, $this->checkedValues($layer, (array) $u['values'], (array) $cur['v']), (array) $cur['v']);
             [$k, $f] = $this->vs()->edit($v, $layer, 'update', $key, null, $values, Auth::user());

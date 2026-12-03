@@ -5,6 +5,7 @@ namespace App\Services\Survey;
 use App\Models\Survey\SurveyorPortalAccount;
 use App\Models\Survey\SurveyorPortalNotification;
 use App\Models\Survey\SurveyPlanFile as PlanFile;
+use App\Models\Survey\SurveyPlanSignature as Signature;
 use App\Models\Survey\SurveyPlanUpload as Plan;
 use App\Models\User;
 use App\Services\UserNotificationService;
@@ -77,6 +78,36 @@ class SurveyPlanStages
     }
 
     /**
+     * Stage 2's Sign step (Kunle, 2026-12-02): "Checked By" is signed by a checker of the plan's unit, "Passed By" by
+     * the unit's head (or a Super Admin); one person holding both may sign both. Never the plan's own uploader, except a
+     * Super Admin. Only while stage 2 is open.
+     */
+    public static function canSignSlot(?User $u, Plan $plan, string $slot): bool
+    {
+        if (! $u || ! $plan->isStageOpen(Plan::STAGE_CORRECTION) || ! isset(Signature::SLOTS[$slot])) return false;
+        if (self::isOwnPlan($u, $plan) && ! $u->isSuperAdmin()) return false;
+
+        return $slot === Signature::SLOT_CHECKED ? self::isChecker($u, $plan) : Plan::isUnitHead($u, (string) $plan->unit);
+    }
+
+    /**
+     * The signer's signature, as Land 12 finds it: Digital Signature Control (signing_officers) first, then
+     * users.signature. ['officer' => ?LandOfficer, 'path' => ?string (only when it can be shown), 'name', 'rank'].
+     */
+    public static function signerOf(User $u): array
+    {
+        $officer = \App\Models\LandOfficer::where('user_id', $u->id)->first();
+        $path = trim((string) ($officer->signature_file ?? '')) ?: trim((string) ($u->signature ?? ''));
+
+        return [
+            'officer' => $officer,
+            'path' => $path !== '' && \App\Support\SignatureImage::embeddable($path) !== null ? $path : null,
+            'name' => trim((string) ($officer->name ?? '')) ?: trim(($u->first_name ?? '') . ' ' . ($u->last_name ?? '')) ?: (string) $u->name,
+            'rank' => trim((string) (($u->rank ?? null) ?: ($officer->rank ?? ''))) ?: null,
+        ];
+    }
+
+    /**
      * Stage Reset (user, 2026-11-22): who may set a done stage back. The SG/DSG, the head of the plan's unit, or a
      * Super Admin; not the surveyor and not the ordinary checkers.
      */
@@ -119,6 +150,8 @@ class SurveyPlanStages
             $aside = PlanFile::where('survey_plan_upload_id', $plan->id)->whereNull('reset_at')->where('stage', $stage)->update(['reset_at' => now()]);
 
             if ($stage === Plan::STAGE_CORRECTION) {
+                // The Checked By / Passed By signatures go with the check (kept, set aside).
+                if (Signature::installed()) Signature::where('survey_plan_upload_id', $plan->id)->whereNull('reset_at')->update(['reset_at' => now()]);
                 $plan->check_result = null;
                 $plan->check_location = null;
                 $plan->check_note = null;
@@ -203,9 +236,28 @@ class SurveyPlanStages
         }
         $pngs = $corrections ? array_values(array_filter($markups, fn ($d) => is_string($d)
             && (str_starts_with($d, 'data:image/png;base64,') || str_starts_with($d, 'data:image/jpeg;base64,')))) : [];
+        // No corrections (Kunle, 2026-12-02): step 3 Sign (Checked By and Passed By, digitally) and step 4 Upload of the
+        // signed Application Plan. $file is that signed copy here; with corrections it is the marked copy.
+        $signedCopy = null;
+        if (! $corrections && Signature::installed()) {
+            $plan->unsetRelation('signatures');
+            foreach (Signature::SLOTS as $slot => $label) {
+                if (! $plan->signatureIn($slot)) {
+                    throw ValidationException::withMessages(['signatures' => "Sign {$label} first (Stage 2, step 3)."]);
+                }
+            }
+            if (! $file) {
+                throw ValidationException::withMessages(['signed_file' => 'Upload the signed Application Plan (Stage 2, step 4).']);
+            }
+            $this->checkFile($file, 'signed_file');
+            $signedCopy = $file;
+        }
         $file = $corrections ? $file : null;
 
-        return $this->write($plan, function () use ($plan, $by, $note, $pngs, $file, $result, $location, $corrections) {
+        return $this->write($plan, function () use ($plan, $by, $note, $pngs, $file, $result, $location, $corrections, $signedCopy) {
+            if ($signedCopy) {
+                $this->storeUpload($plan, Plan::STAGE_CORRECTION, PlanFile::KIND_CHECKED, $signedCopy, $note !== '' ? $note : null, $by, null);
+            }
             foreach ($pngs as $i => $data) {
                 $jpeg = str_starts_with($data, 'data:image/jpeg;');
                 $bytes = base64_decode(substr($data, strpos($data, ',') + 1), true);
@@ -239,6 +291,99 @@ class SurveyPlanStages
                 "{$plan->unit} checked {$plan->upload_ref}: {$where}; " . ($corrections ? "corrections: {$note}" : 'no corrections' . ($note !== '' ? " ({$note})" : ''))
                 . '. ' . ($corrections ? 'Correct it, produce' : 'Produce') . ' the final survey plan and upload it for the SG/DSG.');
         });
+    }
+
+    /**
+     * Stage 1 step 4 of a digital plan (Kunle, 2026-12-02): the uploader uploads the Application Plan made at step 3
+     * (Generate Plan), and only now does the plan go to its checking unit. $by is the KLAES surveyor, or null with the
+     * portal surveyor as $account (the portal's own Stage 1, same day).
+     */
+    public function submit(Plan $plan, ?User $by, UploadedFile $file, ?string $note, ?SurveyorPortalAccount $account = null): Plan
+    {
+        if ($plan->isSubmitted()) {
+            throw ValidationException::withMessages(['application_file' => "{$plan->upload_ref} was already sent to {$plan->unit}."]);
+        }
+        if (\App\Models\Survey\SurveyApplicationPlan::installed() && ! $plan->applicationPlan()->exists()) {
+            throw ValidationException::withMessages(['application_file' => 'Generate the Application Plan first (Stage 1, step 3).']);
+        }
+        $this->checkFile($file, 'application_file');
+
+        $plan = $this->write($plan, function () use ($plan, $by, $file, $note, $account) {
+            $this->storeUpload($plan, Plan::STAGE_UPLOADED, PlanFile::KIND_APPLICATION, $file, trim((string) $note) ?: null, $by, $account);
+            $plan->submitted_at = now();
+            $plan->saveQuietly();
+        });
+        app(SurveyPlanUploads::class)->notifySubmitted($plan, $by?->id);
+
+        return $plan;
+    }
+
+    /**
+     * Stage 2 step 3 (Kunle, 2026-12-02): sign "Checked By" or "Passed By" digitally, after the signer's own password or
+     * email OTP (Land 12's Digital Signature Control check). The signature image is the signer's, from Digital Signature
+     * Control (or the user's own signature); without one nothing is signed.
+     */
+    public function signSlot(Plan $plan, User $by, string $slot, string $method, ?string $otp, ?string $password): Signature
+    {
+        if (! self::canSignSlot($by, $plan, $slot)) {
+            throw ValidationException::withMessages(['signature' => 'You cannot sign ' . (Signature::SLOTS[$slot] ?? 'this') . ' on this plan.']);
+        }
+        if (! in_array($method, ['password', 'email'], true)) {
+            throw ValidationException::withMessages(['signature' => 'Confirm with your password or an email OTP.']);
+        }
+        $plan->unsetRelation('signatures');
+        if ($had = $plan->signatureIn($slot)) {
+            throw ValidationException::withMessages(['signature' => Signature::SLOTS[$slot] . " is already signed by {$had->signer_name}."]);
+        }
+        $signer = self::signerOf($by);
+        if (! $signer['path']) {
+            throw ValidationException::withMessages(['signature' => 'You have no signature image: add it in Digital Signature Control first.']);
+        }
+        if ($method === 'email' && ! $signer['officer']) {
+            throw ValidationException::withMessages(['signature' => 'Email OTP needs you in Digital Signature Control; confirm with your password.']);
+        }
+        $check = app(\App\Services\LandOfficerSignatureService::class)
+            ->verifySecondLevelAuth($signer['officer'] ?? new \App\Models\LandOfficer(['user_id' => $by->id]), $method, $otp, $password);
+        if (! ($check['success'] ?? false)) {
+            throw ValidationException::withMessages(['signature' => $check['message'] ?? 'The check failed.']);
+        }
+
+        $row = Signature::create([
+            'survey_plan_upload_id' => $plan->id, 'slot' => $slot, 'user_id' => $by->id,
+            'signer_name' => mb_substr($signer['name'], 0, 255), 'signer_rank' => $signer['rank'] ? mb_substr($signer['rank'], 0, 255) : null,
+            'signature_path' => mb_substr($signer['path'], 0, 500), 'method' => $method, 'signed_at' => now(),
+        ]);
+        Log::info('Survey plan signed', ['ref' => $plan->upload_ref, 'slot' => $slot, 'by' => $by->id, 'method' => $method]);
+
+        return $row;
+    }
+
+    /** Take a signature off before the check is sent: its signer, or a Super Admin. Kept, set aside. */
+    public function unsignSlot(Plan $plan, User $by, string $slot): void
+    {
+        $plan->unsetRelation('signatures');
+        $row = $plan->signatureIn($slot);
+        if (! $row || ! $plan->isStageOpen(Plan::STAGE_CORRECTION)) {
+            throw ValidationException::withMessages(['signature' => 'There is no signature to take off.']);
+        }
+        if ((int) $row->user_id !== (int) $by->id && ! $by->isSuperAdmin()) {
+            throw ValidationException::withMessages(['signature' => "Only {$row->signer_name} can take this signature off."]);
+        }
+        $row->update(['reset_at' => now()]);
+    }
+
+    /** The email OTP for the Sign step, sent to the signer's own email (Digital Signature Control). */
+    public function signOtp(Plan $plan, User $by, string $slot): array
+    {
+        if (! self::canSignSlot($by, $plan, $slot)) {
+            return ['success' => false, 'message' => 'You cannot sign this on this plan.'];
+        }
+        $signer = self::signerOf($by);
+        if (! $signer['officer']) {
+            return ['success' => false, 'message' => 'Email OTP needs you in Digital Signature Control; confirm with your password.'];
+        }
+
+        return app(\App\Services\LandOfficerSignatureService::class)->sendOtp($signer['officer'], 'email');
     }
 
     /** Stage 3: the surveyor's final survey plan (corrected, when there were corrections), to the SG/DSG. */

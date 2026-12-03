@@ -2033,7 +2033,7 @@
                             change_of_purpose: 'Change of Purpose', resettlement: 'Resettlement',
                             regrant: 'Re-grant', reissuance: 'Re-Issuance of FileNo', recertification: 'Recertification',
                             subdivision: 'Subdivision', merger: 'Merger', separation: 'Separation', duplex: 'Duplex',
-                            loss_of_document: 'Loss of Documents'
+                            loss_of_document: 'Loss of Document'
                         };
                         const fileOpt = String(row.file_option || '').trim().toLowerCase();
                         const fileTypeLabel = fileTypeLabels[fileOpt] || '';
@@ -8054,7 +8054,7 @@
             // select also expresses workflows (e.g. change_of_purpose) which map to an
             // applicationType rather than a fileOption. Must be reset with fileOption.
             fileTypeWorkflow: '',
-            // Loss of Documents numbers like a normal file (see applyFileTypeWorkflow) and is
+            // Loss of Document numbers like a normal file (see applyFileTypeWorkflow) and is
             // tagged as a file type by the backend from this flag.
             lossOfDocument: false,
             // Reason captured for SIT files
@@ -9876,7 +9876,11 @@
                 // must stay 'change_of_purpose' so the CoP application picker
                 // stays visible and the file still commissions through the CoP
                 // branch instead of falling into generic Conversion handling.
-                if (this.fileTypeWorkflow === 'change_of_purpose') {
+                // The shared commission pop-up (Change of Purpose page) has no File Type: it opens in Change
+                // of Purpose mode with the application already linked (copOpenCommission). Keep it there;
+                // until 2026-12-03 this fell back to appTypeRadio ('new') and the file was not linked.
+                if (this.fileTypeWorkflow === 'change_of_purpose'
+                    || (this.applicationType === 'change_of_purpose' && this.changeOfPurposeAppId)) {
                     this.applicationType = 'change_of_purpose';
                     this.updatePreview();
                     return;
@@ -9933,15 +9937,28 @@
             },
 
             openSubdivisionFileModal() {
+                const self = this;
+                // Land FC: the mother file dropdown (user, 2026-12-02); a page without it keeps the
+                // global selector, and the subdivision check below refuses any other file either way.
+                if (typeof window.openSubdivisionMotherSelect === 'function' && window.openSubdivisionMotherSelect()) return;
                 if (typeof GlobalFileNoModal === 'undefined' || typeof GlobalFileNoModal.open !== 'function') {
                     alert('File number selector is not available. Please refresh the page.');
                     return;
                 }
-                const self = this;
                 GlobalFileNoModal.open({
                     callback: function(data) {
-                        if (!data || !data.fileNumber) return;
-                        
+                        if (data && data.fileNumber) self.applySubdivisionMother(data.fileNumber);
+                    }
+                });
+            },
+
+            // The mother file picked (dropdown or selector): its approved Subdivision is looked up and
+            // its details fill the form.
+            applySubdivisionMother(fileNumber) {
+                const self = this;
+                const data = { fileNumber: fileNumber };
+                {
+                    {
                         showGlobalLoading('Verifying subdivision...');
                         fetch(`{{ route('plot-subdivision.find-by-file', '') }}/${encodeURIComponent(data.fileNumber)}`)
                             .then(response => response.json())
@@ -10091,6 +10108,7 @@
                                         });
                                     }
                                 } else {
+                                    if (window.jQuery) jQuery('#subdivisionMotherSelect').val(null).trigger('change.select2');
                                     Swal.fire('Not Found', res.message, 'warning');
                                 }
                             })
@@ -10100,27 +10118,53 @@
                                 Swal.fire('Error', 'Failed to lookup subdivision application.', 'error');
                             });
                     }
-                });
+                }
             },
 
-            openMergerFileModal() {
+            // The mother file cleared from the dropdown: the last file's details go with it (standard 5).
+            clearSubdivisionMother() {
+                this.subdivisionFileNo = '';
+                this.subdivisionAppId = '';
+                this.relatedFileNo = '';
+                this.subdivisionPlanned = 0;
+                this.subdivisionCommissioned = 0;
+                this.subdivisionRemaining = 0;
+                this.batchMode = false;
+                this.batchQuantity = 1;
+                this.locationEntries = [];
+                this.isInherited = false;
+                this.fileName = '';
+                this.houseNo = '';
+                this.streetName = '';
+                this.plotNo = '';
+                this.lga = '';
+                this.district = '';
+                this.location = '';
+                this.$nextTick(() => { if (typeof this.syncLocationSelects === 'function') this.syncLocationSelects(); });
+                if (typeof this.updatePreview === 'function') this.updatePreview();
+            },
+
+            // silent: only registers the callback, for the Merger dropdown (2026-12-02), which then calls it.
+            openMergerFileModal(silent = false) {
                 const self = this;
                 const modal = document.getElementById('mergerFileModal');
                 const searchInput = document.getElementById('mergerSearchInput');
-                
-                if (!modal) {
+
+                if (!silent && !modal) {
                     alert('Merger selection modal not found.');
                     return;
                 }
 
-                modal.classList.remove('hidden');
-                if (searchInput) {
-                    searchInput.value = '';
-                    searchInput.focus();
+                if (!silent) {
+                    modal.classList.remove('hidden');
+                    if (searchInput) {
+                        searchInput.value = '';
+                        searchInput.focus();
+                    }
+
+                    // Load initial list
+                    searchMergerFiles('');
                 }
-                
-                // Load initial list
-                searchMergerFiles('');
 
                 // Register callback
                 window._mergerCallback = (data) => {
@@ -10223,15 +10267,26 @@
             },
 
             openSeparationFileModal() {
+                const self = this;
+                // Land FC: the Separation dropdown (user, 2026-12-02); a page without it keeps the selector.
+                if (typeof window.openPuSelect === 'function' && window.openPuSelect('separationMotherSelect')) return;
                 if (typeof GlobalFileNoModal === 'undefined' || typeof GlobalFileNoModal.open !== 'function') {
                     alert('File number selector is not available. Please refresh the page.');
                     return;
                 }
-                const self = this;
                 GlobalFileNoModal.open({
                     callback: function(data) {
-                        if (!data || !data.fileNumber) return;
+                        if (data && data.fileNumber) self.applySeparationMother(data.fileNumber);
+                    }
+                });
+            },
 
+            // The Separation mother file picked (dropdown or selector): its approved application fills the form.
+            applySeparationMother(fileNumber) {
+                const self = this;
+                const data = { fileNumber: fileNumber };
+                {
+                    {
                         showGlobalLoading('Verifying separation...');
                         fetch(`{{ route('plot-separation.find-by-file', '') }}/${encodeURIComponent(data.fileNumber)}`)
                             .then(response => response.json())
@@ -10339,6 +10394,7 @@
                                         showConfirmButton: false
                                     });
                                 } else {
+                                    if (window.jQuery) jQuery('#separationMotherSelect').val(null).trigger('change.select2');
                                     Swal.fire('Not Found', res.message, 'warning');
                                 }
                             })
@@ -10348,26 +10404,29 @@
                                 Swal.fire('Error', 'Failed to lookup separation application.', 'error');
                             });
                     }
-                });
+                }
             },
 
-            openCopFileSelector() {
+            // silent: only registers the callback, for the Change of Purpose dropdown (2026-12-02).
+            openCopFileSelector(silent = false) {
                 const modal = document.getElementById('copFileModal');
                 const searchInput = document.getElementById('copSearchInput');
-                
-                if (!modal) {
+
+                if (!silent && !modal) {
                     alert('Change of Purpose selection modal not found.');
                     return;
                 }
 
-                modal.classList.remove('hidden');
-                if (searchInput) {
-                    searchInput.value = '';
-                    searchInput.focus();
+                if (!silent) {
+                    modal.classList.remove('hidden');
+                    if (searchInput) {
+                        searchInput.value = '';
+                        searchInput.focus();
+                    }
+
+                    // Load initial list
+                    searchCopFiles('');
                 }
-                
-                // Load initial list
-                searchCopFiles('');
 
                 // Register callback
                 window._copCallback = (data) => {
@@ -10552,7 +10611,107 @@
                 return !!this.duplexRecordId;
             },
 
-            openDuplexFileModal() {
+            // The dropdowns cleared (2026-12-02): the last pick's details go with it (standard 5).
+            clearPuCommon() {
+                this.relatedFileNo = '';
+                this.relatedFileTitle = '';
+                this.relatedFileTitleLocked = false;
+                this.isInherited = false;
+                this.fileName = '';
+                this.houseNo = '';
+                this.streetName = '';
+                this.plotNo = '';
+                this.lga = '';
+                this.district = '';
+                this.location = '';
+                this.$nextTick(() => { if (typeof this.syncLocationSelects === 'function') this.syncLocationSelects(); });
+                if (typeof this.updatePreview === 'function') this.updatePreview();
+            },
+            clearSeparationMother() {
+                this.separationFileNo = '';
+                this.separationAppId = '';
+                this.batchMode = false;
+                this.batchQuantity = 1;
+                this.locationEntries = [];
+                this.clearPuCommon();
+            },
+            clearMergerSelection() {
+                this.mergerFileNo = '';
+                this.mergerAppId = '';
+                this.clearPuCommon();
+            },
+            // The Change of Purpose search in the shared commission pop-up (components/partials/commission-fileno-modal-html):
+            // approved applications as you type, in #copList; picking one fills the form as the Land FC selector does.
+            // Called from the markup but never defined until 2026-12-03 (the search did nothing).
+            searchChangeOfPurposeApps(term) {
+                clearTimeout(this._copSearchT);
+                const box = document.getElementById('copDropdown'), list = document.getElementById('copList');
+                if (!box || !list) return;
+                this._copSearchT = setTimeout(() => {
+                    const q = String(term || '').trim();
+                    const row = (text, cls) => { const li = document.createElement('li'); li.className = cls; li.textContent = text; return li; };
+                    list.replaceChildren(row('Searching…', 'px-4 py-3 text-sm text-gray-500'));
+                    box.classList.remove('hidden');
+                    fetch(@json(route('change-of-purpose.search-approved')) + '?term=' + encodeURIComponent(q), { headers: { 'Accept': 'application/json' } })
+                        .then(r => r.json())
+                        .then(res => {
+                            const items = (res && res.success && Array.isArray(res.data)) ? res.data : [];
+                            if (!items.length) { list.replaceChildren(row(q ? `No approved application found for "${q}".` : 'No approved applications.', 'px-4 py-3 text-sm text-gray-500')); return; }
+                            list.replaceChildren(...items.map(item => {
+                                const li = document.createElement('li');
+                                li.className = 'px-4 py-3 cursor-pointer hover:bg-blue-50';
+                                const no = document.createElement('div'); no.className = 'font-mono font-bold text-gray-900'; no.textContent = item.file_no || '';
+                                const who = document.createElement('div'); who.className = 'text-sm text-gray-600'; who.textContent = [item.applicant_name, item.purpose].filter(Boolean).join(' · ');
+                                const where = document.createElement('div'); where.className = 'text-xs text-gray-400'; where.textContent = item.location || '';
+                                li.append(no, who, where);
+                                li.addEventListener('click', () => {
+                                    this.openCopFileSelector(true);   // registers window._copCallback
+                                    if (window._copCallback) window._copCallback(item);
+                                    box.classList.add('hidden');
+                                    const input = document.getElementById('copSearch'); if (input) input.value = item.file_no || '';
+                                });
+                                return li;
+                            }));
+                        })
+                        .catch(() => list.replaceChildren(row('The applications could not be loaded. Try again.', 'px-4 py-3 text-sm text-red-600')));
+                }, 300);
+            },
+            // The Clear Selection buttons call this name (shared pop-up and Land FC); it was never defined.
+            clearChangeOfPurposeSelection() {
+                this.clearCopSelection();
+                // Land FC: the Change of Purpose dropdown (PU_SELECTS) shows the pick until it is emptied too.
+                if (window.jQuery && jQuery('#copApplicationSelect').length) jQuery('#copApplicationSelect').val(null).trigger('change');
+                const input = document.getElementById('copSearch'); if (input) input.value = '';
+                const box = document.getElementById('copDropdown'); if (box) box.classList.add('hidden');
+            },
+            clearCopSelection() {
+                this.originalFileNo = '';
+                this.changeOfPurposeAppId = '';
+                this.copApplicantName = '';
+                this.copAppId = '';
+                this.copPlotCount = 0;
+                this.copCurrentLandUse = '';
+                this.copNewPurpose = '';
+                this.address = '';
+                this.phone_no = '';
+                this.clearPuCommon();
+            },
+            clearDuplexSelection() {
+                this.duplexRecordId = '';
+                this.duplexRef = '';
+                this.duplexFileCount = 0;
+                this.duplexSources = '';
+                this.duplexStages = [];
+                this.duplexStageIndex = 0;
+                this.batchMode = false;
+                const box = document.getElementById('duplexPlanReview');
+                if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+                this.fileName = '';
+                if (typeof this.updatePreview === 'function') this.updatePreview();
+            },
+
+            // silent: only registers the callback, for the Duplex dropdown (2026-12-02).
+            openDuplexFileModal(silent = false) {
                 window._duplexCallback = (item) => {
                     this.duplexRecordId = item.id;
                     this.duplexRef = item.duplex_id;
@@ -10571,6 +10730,7 @@
 
                     window.renderDuplexPlan(item.id);
                 };
+                if (silent) return;
 
                 document.getElementById('duplexFileModal').classList.remove('hidden');
                 window.searchDuplexFiles('');
@@ -10594,7 +10754,7 @@
                     if (bd) bd.innerHTML = '';
                 }
 
-                // Loss of Documents is always an OP: a lost OP has no file number, so one is
+                // Loss of Document is always an OP: a lost OP has no file number, so one is
                 // commissioned for it. OP is selected for the officer, who then picks the OP
                 // type and captures the details. One file at a time, so Batch Mode goes off.
                 this.lossOfDocument = val === 'loss_of_document';
@@ -10654,7 +10814,7 @@
             },
 
             updateFileOption() {
-                // Anything that moves fileOption off normal ends Loss of Documents.
+                // Anything that moves fileOption off normal ends Loss of Document.
                 if (this.fileOption !== 'normal') this.lossOfDocument = false;
 
                 // Detect a fresh transition INTO the extension file type, so the existing-file
@@ -11825,6 +11985,136 @@
         }
         return $select;
     }
+
+    // Land FC: the Subdivision mother file is a dropdown of the mother files of approved Parcel
+    // Update Subdivisions with plots left (user, 2026-12-02), not the global selector.
+    function initSubdivisionMotherSelect() {
+        const el = document.getElementById('subdivisionMotherSelect');
+        if (!el || !(window.jQuery && $.fn.select2)) return null;
+        const $select = $(el);
+        if (!$select.data('select2')) {
+            const parent = $select.closest('#generateModal');
+            const alpineData = () => {
+                const modalEl = document.querySelector('[x-data^="fileNumberGenerator"]');
+                return modalEl && window.Alpine ? window.Alpine.$data(modalEl) : null;
+            };
+            $select.select2({
+                placeholder: 'Search the mother file by file no., applicant or plot',
+                allowClear: true,
+                width: '100%',
+                dropdownParent: parent.length ? parent : undefined,
+                minimumInputLength: 0,
+                ajax: {
+                    url: @json(route('mls-fileno.subdivision-mother-files')),
+                    dataType: 'json',
+                    delay: 250,
+                    data: (params) => ({ q: params.term || '' }),
+                    processResults: (res) => ({ results: (res && res.results) || [] }),
+                },
+                language: {
+                    noResults: () => 'No approved Subdivision with plots left to commission',
+                    searching: () => 'Searching Subdivision mother files…',
+                },
+            });
+            $select.on('select2:select', (e) => { const d = alpineData(); if (d) d.applySubdivisionMother(e.params.data.id); });
+            $select.on('select2:clear', () => { const d = alpineData(); if (d) d.clearSubdivisionMother(); });
+        }
+        return $select;
+    }
+    // Opens the dropdown; false when the page has none (the caller falls back to the selector).
+    window.openSubdivisionMotherSelect = function () {
+        const $select = initSubdivisionMotherSelect();
+        if (!$select) return false;
+        setTimeout(() => $select.select2('open'), 60);
+        return true;
+    };
+    // Ready as soon as the page is, so the field is a dropdown before anyone clicks it.
+    document.addEventListener('DOMContentLoaded', () => setTimeout(initSubdivisionMotherSelect, 0));
+
+    // Land FC (user, 2026-12-02): every Parcel Update file type picks from a dropdown of its own approved
+    // applications not yet commissioned, as Subdivision does, never the global selector. Each reuses its
+    // existing list and its existing fill-in code. Land files only (Change Request 02122026 item 1):
+    // land_only=1 here, and the generator refuses a non-land mother or source.
+    const PU_SELECTS = {
+        separationMotherSelect: {
+            url: @json(route('mls-fileno.separation-mother-files')),
+            placeholder: 'Search the mother file by file no., applicant or plot',
+            none: 'No approved Separation left to commission',
+            data: (term) => ({ q: term }),
+            results: (res) => (res && res.results) || [],
+            pick: (d, it) => d.applySeparationMother(it.id),
+            clear: (d) => d.clearSeparationMother(),
+        },
+        mergerSelect: {
+            url: @json(route('plot-merger.approved-list')),
+            placeholder: 'Search the merger by file no. or applicant',
+            none: 'No approved Merger left to commission',
+            data: (term) => ({ search: term, land_only: 1 }),
+            results: (res) => ((res && res.data) || []).map(it => ({ id: String(it.id), item: it,
+                text: [it.temp_file_no, it.file_no && it.file_no !== it.temp_file_no ? it.file_no : null].filter(Boolean).join(' · ')
+                    + ' — ' + [it.applicant_name || it.file_title, ((n) => n.length ? n.length + ' files: ' + n.join(', ') : null)((it.source_file_nos || []).filter(x => String(x || '').trim() !== ''))].filter(Boolean).join(' · ') })),
+            pick: (d, it) => { d.openMergerFileModal(true); if (window._mergerCallback) window._mergerCallback(it.item); },
+            clear: (d) => d.clearMergerSelection(),
+        },
+        copApplicationSelect: {
+            url: @json(route('change-of-purpose.search-approved')),
+            placeholder: 'Search by file no., applicant or location',
+            none: 'No approved Change of Purpose left to commission',
+            data: (term) => ({ term: term, land_only: 1 }),
+            results: (res) => ((res && res.data) || []).map(it => ({ id: String(it.id), item: it,
+                text: it.file_no + ' — ' + [it.applicant_name, it.location, Number(it.plot_count) > 1 ? it.plot_count + ' plots' : null].filter(Boolean).join(' · ') })),
+            pick: (d, it) => { d.openCopFileSelector(true); if (window._copCallback) window._copCallback(it.item); },
+            clear: (d) => d.clearCopSelection(),
+        },
+        duplexSelect: {
+            url: @json(route('duplex-parcel-update.approved-list')),
+            placeholder: 'Search by duplex ID, applicant or title',
+            none: 'No approved Duplex left to commit',
+            data: (term) => ({ search: term, land_only: 1 }),
+            results: (res) => ((res && res.data) || []).map(it => ({ id: String(it.id), item: it,
+                text: it.duplex_id + ' — ' + [it.applicant || it.file_title, it.sources, it.file_count ? it.file_count + ' new files' : null].filter(Boolean).join(' · ') })),
+            pick: (d, it) => { d.openDuplexFileModal(true); if (window._duplexCallback) window._duplexCallback(it.item); },
+            clear: (d) => d.clearDuplexSelection(),
+        },
+    };
+    function initPuSelect(id) {
+        const el = document.getElementById(id), cfg = PU_SELECTS[id];
+        if (!el || !cfg || !(window.jQuery && $.fn.select2)) return null;
+        const $select = $(el);
+        if (!$select.data('select2')) {
+            const parent = $select.closest('#generateModal');
+            const alpineData = () => {
+                const modalEl = document.querySelector('[x-data^="fileNumberGenerator"]');
+                return modalEl && window.Alpine ? window.Alpine.$data(modalEl) : null;
+            };
+            $select.select2({
+                placeholder: cfg.placeholder,
+                allowClear: true,
+                width: '100%',
+                dropdownParent: parent.length ? parent : undefined,
+                minimumInputLength: 0,
+                ajax: {
+                    url: cfg.url,
+                    dataType: 'json',
+                    delay: 250,
+                    data: (params) => cfg.data(params.term || ''),
+                    processResults: (res) => ({ results: cfg.results(res) }),
+                },
+                language: { noResults: () => cfg.none, searching: () => 'Searching…' },
+            });
+            $select.on('select2:select', (e) => { const d = alpineData(); if (d) cfg.pick(d, e.params.data); });
+            $select.on('select2:clear', () => { const d = alpineData(); if (d) cfg.clear(d); });
+        }
+        return $select;
+    }
+    // Opens one of these dropdowns; false when the page has none (the caller falls back).
+    window.openPuSelect = function (id) {
+        const $select = initPuSelect(id);
+        if (!$select) return false;
+        setTimeout(() => $select.select2('open'), 60);
+        return true;
+    };
+    document.addEventListener('DOMContentLoaded', () => setTimeout(() => Object.keys(PU_SELECTS).forEach(initPuSelect), 0));
 
     window.openExtensionFileSelector = function() {
         const $select = initExtensionFileSelect();
@@ -14181,7 +14471,7 @@
         // of the single-record registration dialog. Otherwise fall through to single capture.
         const alpineRoot = document.querySelector('[x-data="fileNumberGenerator()"]');
         const alpineData = (alpineRoot && alpineRoot._x_dataStack) ? alpineRoot._x_dataStack[0] : null;
-        // Loss of Documents is one OP, so neither batch route below applies.
+        // Loss of Document is one OP, so neither batch route below applies.
         if (alpineData && alpineData.lossOfDocument) {
             openSingleOpRegistrationDialog(normalized);
             return;

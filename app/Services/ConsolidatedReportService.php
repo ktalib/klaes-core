@@ -142,6 +142,22 @@ class ConsolidatedReportService
                     'date' => $this->date($r->rofo_generated_at),
                 ]);
                 break;
+            case 'legal-search':
+                // Every logged search (the Legal Search Reports page shows one row per value; this lists them all).
+                $sources = ['legal_search.print.official' => 'Official', 'legal_search.print.onpremise' => 'On-Premise', 'legal_search.print.online' => 'Online'];
+                $query = \App\Models\LegalSearchLog::query()->with('user');
+                $this->filter($query, $filters, 'created_at', ['search_value', 'search_parameter', 'receipt_no']);
+                if (!empty($filters['status'])) $query->where('search_type', $filters['status']);
+                $labels = ['date' => 'Date Searched', 'search_type' => 'Search Type', 'parameter' => 'Searched By', 'value' => 'Search Value', 'source' => 'Source', 'result' => 'Result', 'printed' => 'Printed', 'staff' => 'Staff'];
+                $rows = $query->orderBy('created_at')->orderBy('id')->get()->map(fn ($r) => [
+                    'date' => $r->created_at ? Carbon::parse($r->created_at)->format('Y-m-d H:i') : '',
+                    'search_type' => $r->search_type, 'parameter' => $r->search_parameter, 'value' => $r->search_value,
+                    'source' => $sources[$r->search_source] ?? '',
+                    'result' => trim($r->result_status . ($r->result_status !== null ? ' (' . (int) $r->results_count . ')' : '')),
+                    'printed' => $r->printed ? 'Yes' : 'No',
+                    'staff' => $r->user ? trim($r->user->first_name . ' ' . $r->user->last_name) : '',
+                ]);
+                break;
             default:
                 throw new \InvalidArgumentException('Unknown consolidated report.');
         }

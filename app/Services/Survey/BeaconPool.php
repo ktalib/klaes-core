@@ -117,6 +117,22 @@ class BeaconPool
         return [$sql, $bind];
     }
 
+    /**
+     * Free numbers per prefix FROM THE START on (user, 2026-12-02: the card said "KDJ (7,099 free)" when the start was KDJ
+     * 7101 and 7101-9999 were all issued; the 7,099 were the numbers below the start, which are not offered).
+     *
+     * @return array<string, int> prefix => free from the start
+     */
+    public static function freeFromStart(): array
+    {
+        if (! self::installed()) return [];
+        [$where, $bind] = self::startClause();
+
+        return self::db()->table('survey_beacon_pool')->where('status', self::AVAILABLE)
+            ->when($where, fn ($w) => $w->whereRaw($where, $bind))
+            ->selectRaw('prefix, COUNT(*) AS n')->groupBy('prefix')->pluck('n', 'prefix')->map(fn ($n) => (int) $n)->all();
+    }
+
     /** The prefix numbers are coming from now, and how many free numbers there are in all (from the start on). */
     public static function status(): array
     {

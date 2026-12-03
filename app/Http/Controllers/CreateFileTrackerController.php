@@ -2115,6 +2115,11 @@ HTML;
      */
     public function quickSearchUser()
     {
+        // Its own module since 2026-12-03 (user: "File Tracking should have user role"); Master holders keep it.
+        $u = auth()->user();
+        abort_unless($u && ($u->canDo('Quick Search - User', 'view') || $u->canDo('File Tracker/Tracking', 'view')), 403,
+            'Quick Search - User is not assigned to your account. Ask an administrator for the "Quick Search - User" module.');
+
         return $this->renderQuickSearch(true);
     }
 

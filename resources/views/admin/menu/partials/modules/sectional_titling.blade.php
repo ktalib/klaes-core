@@ -397,6 +397,12 @@
         </div>
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="stGis">
+          {{-- ST's own GIS map (Change Request 02122026 item 9): the KLAES Digital Map on the ST dataset. --}}
+          <a href="{{ route('survey-module.tools.digital-map') }}?url=st"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 text-black {{ request()->routeIs('survey-module.tools.digital-map') && request('url') === 'st' ? 'active' : '' }}">
+            <i data-lucide="map" class="h-3.5 w-3.5 text-blue-500"></i>
+            <span>Digital Map</span>
+          </a>
           <a href="{{route('gis.index')}}"
             class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 text-black {{ request()->routeIs('gis.index') ? 'active' : '' }}">
             <i data-lucide="database" class="h-3.5 w-3.5 text-blue-500"></i>

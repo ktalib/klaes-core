@@ -643,6 +643,12 @@ class PlotMergerController extends Controller
             return self::withSourceLocation($record);
         });
 
+        // Land FC asks for land files only (Change Request 02122026 item 1): the merged file
+        // and every source must be land files.
+        if ($request->boolean('land_only')) {
+            $records = $records->filter(fn ($r) => \App\Support\LandFile::all(array_merge([$r->file_no], (array) $r->source_file_nos)))->values();
+        }
+
         return response()->json(['success' => true, 'data' => $records]);
     }
 

@@ -354,11 +354,21 @@
       {{-- Digital Map (Kunle, first Plot Fabric recording: "extend this digital map for physical planning"; user
            2026-11-29): the Digital Map in Physical Planning mode, where Create Feature makes a Charting layer (Physical
            Planning). Everyone who sees Physical Planning; ?url=pp lights this entry. --}}
-      <a href="{{ route('survey-module.tools.digital-map') }}?url=pp"
-        class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') && request('url') === 'pp' ? 'active' : '' }}">
-        <i data-lucide="map" class="h-4 w-4 text-red-500"></i>
-        <span>Digital Map</span>
-      </a>
+      {{-- Under a GIS group (Change Request 02122026 item 9: GIS for JSI (PP)); the map works on the JSI_PP dataset. --}}
+      <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md" data-section="ppGis">
+        <div class="flex items-center gap-2">
+          <i data-lucide="map" class="h-4 w-4 text-red-500"></i>
+          <span>GIS</span>
+        </div>
+        <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200" data-chevron="ppGis"></i>
+      </div>
+      <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="ppGis">
+        <a href="{{ route('survey-module.tools.digital-map') }}?url=pp"
+          class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') && request('url') === 'pp' ? 'active' : '' }}">
+          <i data-lucide="map" class="h-3.5 w-3.5 text-red-400"></i>
+          <span>Digital Map (JSI)</span>
+        </a>
+      </div>
 
       {{-- i. Digital Archive --}}
       @if($hasRole('PP - Digital Archive'))

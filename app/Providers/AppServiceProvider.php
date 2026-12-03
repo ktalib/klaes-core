@@ -68,6 +68,19 @@ class AppServiceProvider extends ServiceProvider
         // File-tracking notifications are mirrored to the KLAES FTM app as push notifications.
         \App\Models\Notification::observe(\App\Observers\NotificationPushObserver::class);
 
+        // A map user's own survey version is made by KLAES (CR 02122026 item 11, user 2026-12-03): a staff user given a
+        // map role, or a portal account made active. After the save commits, so a rolled-back save makes none.
+        \App\Models\User::saved(function ($u) {
+            if ($u->wasRecentlyCreated || $u->wasChanged(['assign_role', 'is_active'])) {
+                \Illuminate\Support\Facades\DB::connection('sqlsrv')->afterCommit(fn () => \App\Services\Survey\Gdb\AutoVersions::ensureQuietly($u));
+            }
+        });
+        \App\Models\Survey\SurveyorPortalAccount::saved(function ($a) {
+            if ($a->wasRecentlyCreated || $a->wasChanged('status')) {
+                \Illuminate\Support\Facades\DB::connection('sqlsrv')->afterCommit(fn () => \App\Services\Survey\Gdb\AutoVersions::ensureQuietly($a));
+            }
+        });
+
         // Only set default string length for MySQL connections
         if (config('database.default') === 'mysql') {
             Schema::defaultStringLength(191);

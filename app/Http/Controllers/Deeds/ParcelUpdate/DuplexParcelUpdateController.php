@@ -1188,6 +1188,11 @@ class DuplexParcelUpdateController extends Controller
             ->limit(50)
             ->get();
 
+        // Land FC asks for land files only (Change Request 02122026 item 1): every source file.
+        if ($request->boolean('land_only')) {
+            $records = $records->filter(fn ($d) => \App\Support\LandFile::all((array) ($d->source_file_nos ?? [])))->values();
+        }
+
         return response()->json([
             'success' => true,
             'data' => $records->map(fn ($d) => [

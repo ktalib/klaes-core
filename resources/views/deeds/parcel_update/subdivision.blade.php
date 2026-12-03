@@ -221,13 +221,14 @@
                                                  * May this application still be edited?
                                                  *
                                                  * A rejected one carries a decision, and a duplex stage's application
-                                                 * is changed through the duplex. Everything else may be added to,
-                                                 * including a fully commissioned one, which re-opens for the new plots;
-                                                 * the plots already minted are locked in the form and read past by
-                                                 * the controller.
+                                                 * is changed through the duplex. A fully commissioned one is never
+                                                 * re-opened (CR 02122026 item 2, 2026-12-03): later plots go through
+                                                 * Parcel Update - Legacy with this mother file as the backfill.
                                                  */
                                                 $fromDuplex = str_starts_with((string) $record->remarks, '[Duplex ');
-                                                $canUpdate = $record->status !== 'rejected' && !$fromDuplex;
+                                                $isDone = $record->status === 'commissioned'
+                                                    || (method_exists($record, 'commissionedCount') && $record->commissionedCount() > 0 && $record->isCommissioningComplete());
+                                                $canUpdate = $record->status !== 'rejected' && !$fromDuplex && !$isDone;
                                             @endphp
 
                                             <div class="relative inline-block text-left" id="dropdown-{{ $record->id }}">
@@ -246,7 +247,7 @@
                                                             </button>
                                                         @else
                                                             <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50"
-                                                                    title="{{ $record->status === 'rejected' ? 'A rejected application cannot be edited' : 'Created by a duplex — change it through the Duplex (APU) workflow' }}">
+                                                                    title="{{ $record->status === 'rejected' ? 'A rejected application cannot be edited' : ($isDone ? 'Already commissioned: add other plots through Parcel Update - Legacy, with this file as the mother' : 'Created by a duplex — change it through the Duplex (APU) workflow') }}">
                                                                 <i data-lucide="square-pen" class="w-4 h-4 text-slate-300"></i> Update / Add Plots
                                                             </button>
                                                         @endif
@@ -355,6 +356,8 @@
                         {{-- Land files only, from a dropdown (user, 2026-11-25), not the global selector. --}}
                         <input type="hidden" name="file_no" id="file_no">
                         <select id="file_no_select" class="w-full"></select>
+                        {{-- One Subdivision per mother file (user, 2026-12-02): said as soon as the file is picked. --}}
+                        <p id="fileNoDuplicate" class="hidden mt-2 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2"></p>
                     </div>
                     <div class="md:col-span-1">
                         <label class="block text-xs font-bold text-slate-600 uppercase mb-2">File Title <span class="text-red-500">*</span></label>
@@ -1249,7 +1252,32 @@
     // Mother file: land files only, from the dropdown (user, 2026-11-25). Same backfill
     // the global selector fed.
     // A new pick (or clearing it) drops the previous file's details first (standard 5).
+    // One Subdivision per mother file (user, 2026-12-02): the picked file is checked at once and
+    // Submit says why it is refused. The server checks again on save.
+    let motherFileDuplicate = null;
+    function showMotherDuplicate(message) {
+        motherFileDuplicate = message || null;
+        const el = document.getElementById('fileNoDuplicate');
+        if (!el) return;
+        el.textContent = message || '';
+        el.classList.toggle('hidden', !message);
+    }
+    async function checkMotherDuplicate(fileNo) {
+        showMotherDuplicate(null);
+        const no = String(fileNo || '').trim();
+        if (no === '') return;
+        try {
+            const params = new URLSearchParams({ file_no: no });
+            if (editingId !== null) params.set('except', editingId);
+            const res = await fetch('{{ route("plot-subdivision.check-duplicate") }}?' + params.toString(), { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' });
+            if (!res.ok) return;
+            const d = await res.json();
+            if (d.duplicate && String(document.getElementById('file_no')?.value || '').trim() === no) showMotherDuplicate(d.message);
+        } catch (e) { /* the save checks again */ }
+    }
+
     function clearMotherFile() {
+        showMotherDuplicate(null);
         ['file_no', 'file_title', 'applicant_name', 'loc_plot_no', 'loc_house_no'].forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.value = '';
@@ -1265,6 +1293,7 @@
         clearMotherFile();
                     if (data.fileNumber) {
                         document.getElementById('file_no').value = data.fileNumber;
+                        checkMotherDuplicate(data.fileNumber);
                         if (data.record) {
                             let commonName = data.record.file_name || data.record.applicant_name || '';
                             document.getElementById('file_title').value = commonName;
@@ -1547,6 +1576,11 @@
         formData.append('state', document.getElementById('loc_state')?.value || '');
 
         const plotCount = parseInt(document.getElementById('num_plots')?.value) || 0;
+
+        if (motherFileDuplicate) {
+            Swal.fire({ icon: 'warning', title: 'Already has a Subdivision', text: motherFileDuplicate });
+            return;
+        }
 
         {{-- The floor, checked here so the officer is told before a 1000-plot body goes
              up the wire. The server checks it again and is the one that decides. --}}

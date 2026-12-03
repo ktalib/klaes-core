@@ -33,6 +33,22 @@ class DesktopFeatureLayerController extends FeatureLayerController
         abort(403, 'You do not have permission to delete in Survey.');
     }
 
+    /**
+     * The web list, plus the maps this person may open (the desktop's map drop-down, user 2026-12-03: "on the desktop we
+     * do not have department like we have under the web ... based on what they select"). The desktop sends the chosen
+     * map as X-GIS-Area, as the web's department maps do, so the list is that map's layers.
+     */
+    public function index()
+    {
+        $res = parent::index();
+        $data = $res->getData(true);
+        $u = Auth::user();
+        $data['gis_areas'] = array_values(array_filter(array_keys(\App\Services\Survey\GisAreas::AREAS),
+            fn ($a) => ! in_array($a, ['kamma', 'kadca'], true) && \App\Services\Survey\GisAreas::canUse($u, $a)));
+
+        return $res->setData($data);
+    }
+
     public function destroy(Layer $layer)
     {
         $this->abortUnlessMayDelete();

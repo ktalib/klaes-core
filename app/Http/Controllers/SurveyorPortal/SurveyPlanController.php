@@ -4,6 +4,8 @@ namespace App\Http\Controllers\SurveyorPortal;
 
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Survey\LookupController;
+use App\Models\Survey\SurveyApplicationPlan as AP;
+use App\Models\Survey\SurveyPlanFile as PlanFile;
 use App\Models\Survey\SurveyPlanUpload as Plan;
 use App\Services\Survey\CompensationListReader;
 use App\Services\Survey\SurveyPlanUploads;
@@ -122,8 +124,210 @@ class SurveyPlanController extends Controller
             }
         }
 
+        if (! $plan->isSubmitted()) {
+            // Digital Upload (Kunle, 2026-12-02; the portal too, same day): plotting and raw upload done; Generate Plan
+            // and Upload are on the plan's page.
+            return redirect()->route('surveyor-portal.survey-plans.show', $plan->id)
+                ->with('status', "{$plan->upload_ref} saved: Plotting and Raw Upload done. Now Generate Plan (step 3) and Upload it (step 4) to send it to {$plan->unit}." . $also);
+        }
+
         return redirect()->route('surveyor-portal.survey-plans.index', ['method' => $method])
             ->with('status', "{$plan->upload_ref} " . ($plan->isDigital() ? 'plotted' : 'uploaded') . " and sent to {$plan->unit}." . $also);
+    }
+
+    /*
+     | Digital Upload, Stage 1 on the portal (Kunle, 2026-12-02; user, same day: "we have to update the portal too"), as in
+     | KLAES: 1 Plotting (COGO) and 2 Raw Upload on save, 3 Generate Plan (the Application Plan), 4 Upload, which sends the
+     | plan to its checking unit. The surveyor fills in the application's details; the office-use entries (Checked by,
+     | Passed by, Rank, Date, Amount Paid, Receipt No.) are the office's and are not shown here. The file is looked up by
+     | its number only: the records' plot comes back, never the owner (user's pick, 2026-12-02).
+     */
+
+    /** The office's entries on the Application Plan: kept as they are by the portal's save. */
+    private const AP_OFFICE = ['checked_by', 'amount_paid', 'receipt_no', 'passed_by', 'rank', 'date'];
+
+    /** The surveyor's own digital plan, for its Application Plan. */
+    private function ownForApplicationPlan(int $plan): Plan
+    {
+        abort_unless(AP::installed(), 404);
+        $p = Plan::with(['files', 'referenceBeacons'])->where('surveyor_portal_account_id', $this->me()->id)->findOrFail($plan);
+        abort_unless($p->isDigital(), 404);
+
+        return $p;
+    }
+
+    /** Stage 1 step 3: the Application Plan's details (only before the check is done, as in KLAES). */
+    public function applicationPlanForm(int $plan)
+    {
+        $p = $this->ownForApplicationPlan($plan);
+        if ($p->isStageDone(Plan::STAGE_CORRECTION)) {
+            return redirect()->route('surveyor-portal.survey-plans.show', $p->id)->withErrors(['plan' => "{$p->upload_ref} is past the check: the Application Plan can no longer be changed."]);
+        }
+        $ap = AP::entriesFor($p);
+        if (trim((string) ($ap['surveyed_by'] ?? '')) === '') $ap['surveyed_by'] = (string) $this->me()->name;
+
+        return view('surveyor_portal.survey_plans.application_plan_form', [
+            'plan' => $p,
+            'ap' => $ap,
+            'road' => ['sides' => \App\Services\Survey\PlanAccessRoad::sides($p), 'on' => \App\Services\Survey\PlanAccessRoad::selected($p), 'style' => \App\Services\Survey\PlanAccessRoad::style($p)],
+        ]);
+    }
+
+    /** Stage 1 step 3: save the details; the printout is then on the plan's page (Print), as KLAES's Save & Print. */
+    public function saveApplicationPlan(Request $r, int $plan)
+    {
+        $p = $this->ownForApplicationPlan($plan);
+        if ($p->isStageDone(Plan::STAGE_CORRECTION)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['plan' => "{$p->upload_ref} is past the check: the Application Plan can no longer be changed."]);
+        }
+        $mine = array_values(array_diff(array_keys(AP::FIELDS), self::AP_OFFICE));
+        $rules = [];
+        foreach ($mine as $k) {
+            $rules[$k] = ['nullable', 'string', 'max:' . (in_array($k, ['address', 'location', 'purpose'], true) ? 300 : 120)];
+        }
+        $rules['scale'] = ['nullable', 'in:' . implode(',', AP::SCALES)];
+        $rules['ground_open'] = ['nullable', 'in:Yes,No'];
+        // Purpose and Plan No.: the lists, or one Other with the value specified (development standard 6).
+        $planNos = AP::planNoChoices();
+        $rules['purpose'] = ['nullable', \Illuminate\Validation\Rule::in([...AP::PURPOSES, AP::OTHER])];
+        $rules['purpose_other'] = ['nullable', 'required_if:purpose,' . AP::OTHER, 'string', 'max:300'];
+        $rules['plan_no'] = ['nullable', \Illuminate\Validation\Rule::in([...$planNos, AP::OTHER])];
+        $rules['plan_no_other'] = ['nullable', 'required_if:plan_no,' . AP::OTHER, 'string', 'max:120'];
+        $rules['ap_sheet_metric'] = ['nullable', \Illuminate\Validation\Rule::in(\App\Services\Survey\MapSheets::METRIC)];
+        $rules['ap_sheet_imperial'] = ['nullable', \Illuminate\Validation\Rule::in(array_keys(\App\Services\Survey\MapSheets::IMPERIAL))];
+        $d = $r->validate($rules, [
+            'ap_sheet_metric.in' => 'Choose the Metric map sheet from the list.',
+            'ap_sheet_imperial.in' => 'Choose the Imperial map sheet from the list.',
+            'scale.in' => 'Choose a scale from the list, or Auto.',
+            'purpose.in' => 'Choose the purpose from the list, or Other.',
+            'purpose_other.required_if' => 'Specify the purpose.',
+            'plan_no.in' => 'Choose the Plan No. from the list, or Other.',
+            'plan_no_other.required_if' => 'Specify the Plan No.',
+        ], AP::FIELDS + ['purpose_other' => 'Specify purpose', 'plan_no_other' => 'Specify Plan No.']);
+        // The file number must be one the records hold; it is kept exactly as typed (an identifier).
+        $fileNo = trim((string) ($d['file_number'] ?? ''));
+        if ($fileNo !== '' && ! $this->fileKnown($fileNo)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['file_number' => "File number {$fileNo} is not in the records. Check it, or leave it blank."]);
+        }
+        $d['map_sheet'] = collect([$d['ap_sheet_metric'] ?? null, $d['ap_sheet_imperial'] ?? null])->filter()->implode(' / ');
+        \App\Services\Survey\PlanAccessRoad::saveFromForm($p, $r->input('road_sides'));
+        \App\Services\Survey\PlanAccessRoad::saveStyleFromForm($p, $r->only(['road_label', 'road_width', 'road_pos', 'road_offset', 'road_size']));
+        $N = \App\Services\CadastralDept\Normalise::class;
+        if (($d['purpose'] ?? null) === AP::OTHER) $d['purpose'] = AP::matchChoice($N::text($d['purpose_other']), AP::PURPOSES);
+        if (($d['plan_no'] ?? null) === AP::OTHER) $d['plan_no'] = AP::matchChoice($N::text($d['plan_no_other']), $planNos);
+
+        $row = AP::query()->firstOrNew(['survey_plan_upload_id' => $p->id]);
+        $before = $row->exists ? $row->fields : null;
+        $fields = array_fill_keys(array_keys(AP::FIELDS), '');
+        foreach (self::AP_OFFICE as $k) $fields[$k] = (string) (((array) $before)[$k] ?? '');
+        foreach ($mine as $k) {
+            $v = $k === 'file_number' ? $fileNo : $N::text($d[$k] ?? null);
+            // People's names in title case (initials kept), as KLAES saves them.
+            $fields[$k] = in_array($k, ['applicant', 'surveyed_by', 'drawn_by'], true) ? app(CompensationListReader::class)->personName($v) : $v;
+        }
+        if ($fields['ground_open'] !== 'No') {
+            foreach (AP::LIES_ON as $k) $fields[$k] = '';
+        }
+        $row->fields = $fields;
+        $row->save();
+        \Illuminate\Support\Facades\Log::info('Application Plan details saved (portal)', ['plan' => $p->upload_ref, 'portal_account' => $this->me()->id, 'before' => $before, 'after' => $fields]);
+
+        // Back to the plan's page: Print is on step 3 there, and the printed plan is uploaded at step 4.
+        return redirect()->route('surveyor-portal.survey-plans.show', $p->id)
+            ->with('status', "Application Plan of {$p->upload_ref} saved. Print it (step 3), then upload it (step 4)" . ($p->isSubmitted() ? '.' : " to send the plan to {$p->unit}."));
+    }
+
+    /** The Application Plan printout of the surveyor's own plan: the same form KLAES prints. */
+    public function applicationPlan(int $plan)
+    {
+        $p = $this->ownForApplicationPlan($plan);
+        $kind = fn (?string $mime, ?string $name) => match (true) {
+            str_starts_with((string) $mime, 'image/') && ! str_contains((string) $mime, 'tif') => 'image',
+            $mime === 'application/pdf' || str_ends_with(strtolower((string) $name), '.pdf') => 'pdf',
+            default => null,
+        };
+        $planImage = null;
+        foreach ([PlanFile::KIND_SIGNED, PlanFile::KIND_FINAL] as $k) {
+            $f = $p->latestFile($k);
+            if ($f && $f->file_path && ($t = $kind($f->file_mime, $f->file_name))) {
+                $planImage = ['url' => route('surveyor-portal.survey-plans.stage-file', [$p->id, $f->id]), 'type' => $t, 'name' => $f->file_name];
+                break;
+            }
+        }
+        if (! $planImage && $p->file_path && ($t = $kind($p->file_mime, $p->file_name))) {
+            $planImage = ['url' => route('surveyor-portal.survey-plans.file', $p->id), 'type' => $t, 'name' => $p->file_name];
+        }
+        $ap = AP::entriesFor($p);
+        $trackingId = $this->trackingIdFor($ap['file_number'] ?? '');
+        $qrPayload = collect([
+            'KLAES Application Plan',
+            $trackingId ? 'Tracking ID: ' . $trackingId : null,
+            ($ap['file_number'] ?? '') !== '' ? 'File No: ' . $ap['file_number'] : null,
+            'Ref: ' . $p->upload_ref,
+            $ap['plan_no'] !== '' ? 'Plan No: ' . $ap['plan_no'] : null,
+            $ap['plot_no'] !== '' ? 'Plot No: ' . $ap['plot_no'] : null,
+            $ap['location'] !== '' ? 'Location: ' . $ap['location'] : null,
+            route('survey-module.survey-plans.show', $p),
+        ])->filter()->implode("\n");
+
+        return view('survey_module.survey_plans.application_plan', [
+            'planImage' => $planImage,
+            'qrPayload' => $qrPayload,
+            'ap' => $ap,
+            'beacons' => $p->referenceBeacons->map(fn ($b) => ['no' => (string) $b->beacon_no, 'e' => $b->coord_x, 'n' => $b->coord_y])->all(),
+            'coordSystem' => $p->coord_system ?: '26332',
+            'coordSystemLabel' => $p->coord_system_label ?: Plan::COORD_SYSTEMS['26332'],
+            'printGraphics' => null,   // Map Graphics are edited in KLAES only
+            'signatures' => \App\Models\Survey\SurveyPlanSignature::installed()
+                ? collect(\App\Models\Survey\SurveyPlanSignature::SLOTS)->mapWithKeys(fn ($l, $k) => [$k => $p->signatureIn($k)])->all() : [],
+            'roadSides' => \App\Services\Survey\PlanAccessRoad::selected($p),
+            'roadStyle' => \App\Services\Survey\PlanAccessRoad::style($p),
+        ]);
+    }
+
+    /** Stage 1 step 4: upload the Application Plan; the plan goes to its checking unit. */
+    public function submit(Request $r, int $plan, \App\Services\Survey\SurveyPlanStages $stages)
+    {
+        $p = $this->ownForApplicationPlan($plan);
+        $r->validate(['application_file' => 'required|file|max:25600', 'note' => 'nullable|string|max:2000'],
+            ['application_file.required' => 'Choose the Application Plan to upload.']);
+        $stages->submit($p, null, $r->file('application_file'), $r->input('note'), $this->me());
+
+        return redirect()->route('surveyor-portal.survey-plans.show', $p->id)->with('status', "{$p->upload_ref} sent to {$p->unit} for checking.");
+    }
+
+    /** The file number looked up by number only: found or not, and the plot the records hold. Never the owner. */
+    public function lookupFile(Request $r)
+    {
+        $no = trim(mb_substr((string) $r->query('file_number', ''), 0, 100));
+        if ($no === '') return response()->json(['found' => false]);
+        $found = $this->fileKnown($no);
+
+        return response()->json(['found' => $found, 'file_number' => $no, 'plot' => $found ? (AP::plotForFile($no) ?? '') : '']);
+    }
+
+    /** Is the file number in the records (indexing, or File Commissioning not deleted)? */
+    private function fileKnown(string $no): bool
+    {
+        $db = \Illuminate\Support\Facades\DB::connection('sqlsrv');
+        if ($db->table('file_indexings')->where(fn ($q) => $q->where('file_number', $no)->orWhere('temp_file_no', $no))->exists()) return true;
+
+        return $db->table('fileNumber')->where(fn ($q) => $q->where('mlsfNo', $no)->orWhere('kangisFileNo', $no)->orWhere('NewKANGISFileNo', $no))
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))->exists();
+    }
+
+    /** The land file's tracking ID for the QR, as KLAES's print. */
+    private function trackingIdFor(string $fileNo): ?string
+    {
+        $fileNo = trim($fileNo);
+        if ($fileNo === '') return null;
+        $id = \Illuminate\Support\Facades\DB::connection('sqlsrv')->table('file_indexings')
+            ->where(fn ($q) => $q->where('file_number', $fileNo)->orWhere('temp_file_no', $fileNo))
+            ->whereNotNull('tracking_id')->where('tracking_id', '<>', '')
+            ->when(\Illuminate\Support\Facades\Schema::connection('sqlsrv')->hasColumn('file_indexings', 'deleted_at'), fn ($q) => $q->whereNull('deleted_at'))
+            ->orderByDesc('id')->value('tracking_id');
+
+        return $id !== null ? (string) $id : null;
     }
 
     /** The surveyor's own plan: its stage, reference beacons, corrections and signed copy (CR 11112026-2). */

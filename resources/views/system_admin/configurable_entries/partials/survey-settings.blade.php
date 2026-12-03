@@ -19,7 +19,7 @@
         'land-rates' => ['title' => 'Land Rates', 'icon' => 'map', 'tone' => 'yellow', 'rows' => $svLandRates,
             'sub' => 'Fills each land line in the Monetary Compensation calculator (rate × land size); the officer can still change it on the line.',
             'cols' => ['Name', 'Rate', 'Unit', 'Default', 'Status']],
-        'beacon-prefixes' => ['title' => 'Beacon Prefixes', 'icon' => 'map-pin', 'tone' => 'red', 'rows' => $svPrefixes,
+        'beacon-prefixes' => ['title' => 'Beacon Prefix', 'icon' => 'map-pin', 'tone' => 'red', 'rows' => $svPrefixes,
             'sub' => 'Offered when a beacon number is issued on the Beacon Register, for its beacon type.',
             'cols' => ['Prefix', 'Beacon Type', 'Description', 'Status']],
         'survey-types' => ['title' => 'Survey Types', 'icon' => 'compass', 'tone' => 'blue', 'rows' => $svTypes ?? collect(),
@@ -50,6 +50,8 @@
     $bpAt = $bpNext ? \App\Models\Survey\SurveyBeaconRegister::parseBeacon($bpNext) : null;
     $bpBoxPrefix = $bpAt['prefix'] ?? ($bpInstalled ? \App\Services\Survey\BeaconPool::nextInChain() : $bpPrefix);
     $bpBoxSeq = $bpAt['n'] ?? 1;
+    // Free from the start only; the free numbers below it are named apart (user, 2026-12-02: "what is that label").
+    $bpFree = $bpInstalled ? \App\Services\Survey\BeaconPool::freeFromStart() : [];
 @endphp
 @if($bpInstalled && $bpPrefixes)
 <div class="iw-card mb-5">
@@ -68,7 +70,7 @@
                 title="Letters only, one to four (e.g. KDL)" autocomplete="off" class="iw-input" style="text-transform:uppercase"
                 oninput="this.value=this.value.toUpperCase().replace(/[^A-Z]/g,'')">
             <datalist id="bp-prefixes">
-                @foreach($bpPrefixes as $p)<option value="{{ $p->prefix }}">{{ number_format((int) $p->available) }} free</option>@endforeach
+                @foreach($bpPrefixes as $p)<option value="{{ $p->prefix }}">{{ number_format($bpFree[$p->prefix] ?? 0) }} free from the start</option>@endforeach
             </datalist>
         </div>
         <div class="iw-field" style="min-width:140px">
@@ -77,7 +79,7 @@
         </div>
         <button class="iw-btn iw-btn-success iw-btn-sm" style="height:42px">Save</button>
         <div class="ce-muted" style="flex-basis:100%">
-            In the pool: @foreach($bpPrefixes as $p){{ $p->prefix }} ({{ number_format((int) $p->available) }} free)@if(! $loop->last), @endif @endforeach. A prefix not in the pool is added when you save; the next ones follow on automatically.<br>
+            In the pool, free from the start: @foreach($bpPrefixes as $p){{ $p->prefix }} ({{ number_format($bpFree[$p->prefix] ?? 0) }} free{{ ((int) $p->available - ($bpFree[$p->prefix] ?? 0)) > 0 ? ' · ' . number_format((int) $p->available - ($bpFree[$p->prefix] ?? 0)) . ' below the start, not offered' : '' }})@if(! $loop->last), @endif @endforeach. A prefix not in the pool is added when you save; the next ones follow on automatically.<br>
             @if($bpNext)
                 Next Public number: <strong>{{ $bpNext }}</strong> · {{ number_format($bpStatus['available']) }} free from the start.
             @else
@@ -87,6 +89,67 @@
         </div>
     </form>
 </div>
+@endif
+{{-- Private Beacon Prefix (user, 2026-12-02): Manual Assign Beacon Prefix, as Land FC's missing serial numbers. The single
+     letters left out of the list given to us (F, J, L ...) are offered by hand; a typed prefix is checked for duplicates
+     too. The same pop-up is "Assign beacon prefix…" on the Companies row menu (MLPP-SG Registrations). SG / DSG only. --}}
+@php
+    $paUser = auth()->user();
+    $paCan = $paUser && ($paUser->canDo(\App\Services\Survey\SurveyorPortalNotifier::SG_ROLE, 'view') || $paUser->canDo('Survey - DSG', 'view'));
+    $paCompanies = $paCan && \Illuminate\Support\Facades\Schema::connection('sqlsrv')->hasColumn('survey_companies', 'status')
+        ? \Illuminate\Support\Facades\DB::connection('sqlsrv')->table('survey_companies')->where('status', 'approved')
+            ->orderByRaw("CASE WHEN beacon_letters IS NULL OR LTRIM(RTRIM(beacon_letters)) = '' THEN 1 ELSE 0 END")
+            ->orderByRaw('LEN(beacon_letters)')->orderBy('beacon_letters')->orderBy('name')->get(['id', 'name', 'beacon_letters', 'is_active'])
+        : collect();
+    $paReg = app(\App\Services\Survey\SurveyCompanyRegistry::class);
+    $paIssued = $paCan ? $paReg->issuedByPrefix($paCompanies->pluck('beacon_letters')->all()) : [];
+    $paMissingList = $paCan ? $paReg->missingLetters() : [];
+@endphp
+@if($paCan)
+<div class="iw-card mb-5" x-data="{ menu: null, top: 0, left: 0 }" @keydown.escape.window="menu = null">
+    <div class="iw-card-head" style="align-items:center">
+        <div>
+            <div class="iw-card-title"><span class="iw-icon-tile red"><i data-lucide="map-pin" class="h-5 w-5"></i></span> Private Beacon Prefix</div>
+            <div class="iw-card-sub">Each approved company's prefix for its Private beacons. New companies get the next two-letter prefix (AA, AB …) when approved; the missing single letters are given only here, by hand.</div>
+        </div>
+        <button type="button" class="iw-btn iw-btn-primary iw-btn-sm" onclick="svPrefixAssign()"><i data-lucide="pencil-line" class="h-4 w-4"></i> Manual Assign Beacon Prefix</button>
+    </div>
+    <div style="padding:0 22px 12px" class="ce-muted">
+        Missing prefixes (no company, issued beacon, pool or Beacon Prefix row holds them):
+        @forelse($paMissingList as $l)<span class="ce-pill" style="font-family:ui-monospace,Consolas,monospace;font-weight:700">{{ $l }}</span> @empty <strong>none</strong> @endforelse
+    </div>
+    <div style="overflow-x:auto">
+        <table class="ce-table">
+            <thead><tr><th style="width:50px">S/N</th><th>Prefix</th><th>Company</th><th>Beacons issued</th><th>Status</th><th style="width:50px"></th></tr></thead>
+            <tbody>
+                @forelse($paCompanies as $c)
+                    @php $paL = mb_strtoupper(trim((string) $c->beacon_letters)); @endphp
+                    <tr>
+                        <td>{{ $loop->iteration }}</td>
+                        <td style="font-family:ui-monospace,Consolas,monospace;font-weight:700">{{ $paL !== '' ? $paL : '—' }}</td>
+                        <td>{{ $c->name }}</td>
+                        <td>{{ number_format($paIssued[$paL] ?? 0) }}</td>
+                        <td>@if((int) $c->is_active === 1)<span class="ce-pill green">Active</span>@else<span class="ce-pill">Suspended</span>@endif</td>
+                        <td class="text-right">
+                            <button type="button" class="iw-btn iw-btn-light iw-btn-sm" aria-label="Actions" aria-haspopup="menu"
+                                @click.stop="const r = $el.getBoundingClientRect(); top = r.bottom + 4; left = Math.max(8, r.right - 224); menu = menu === {{ (int) $c->id }} ? null : {{ (int) $c->id }}">
+                                <i data-lucide="more-vertical" class="h-4 w-4"></i>
+                            </button>
+                            <div x-show="menu === {{ (int) $c->id }}" x-cloak @click.outside="menu = null" @scroll.window="menu = null" :style="'position:fixed;z-index:60;width:224px;top:' + top + 'px;left:' + left + 'px'"
+                                class="rounded-lg border border-gray-200 bg-white shadow-lg py-1 text-left">
+                                <button type="button" class="w-full flex items-center gap-2 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+                                    @click="menu = null; svPrefixAssign({ id: {{ (int) $c->id }}, name: @js($c->name), letters: @js($paL) })"><i data-lucide="map-pin" class="h-4 w-4 text-gray-500"></i> Assign beacon prefix…</button>
+                            </div>
+                        </td>
+                    </tr>
+                @empty
+                    <tr><td colspan="6" class="ce-muted text-center" style="padding:20px">No approved companies yet.</td></tr>
+                @endforelse
+            </tbody>
+        </table>
+    </div>
+</div>
+@include('survey_module.beacon_requests._prefix_assign', ['paCompanies' => $paCompanies])
 @endif
 <div class="grid gap-5" style="grid-template-columns:repeat(auto-fit,minmax(520px,1fr))"
     x-data="{ editing: null, menu: null, menuTop: 0, menuLeft: 0,

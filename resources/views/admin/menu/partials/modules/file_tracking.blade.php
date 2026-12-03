@@ -1,4 +1,10 @@
-    <!-- 2b. File Tracking (standalone, un-scoped / corporate). Always shown: Quick Search - User is open to every KLAES-CORE user (user, 2026-11-27). -->
+    <!-- 2b. File Tracking (standalone, un-scoped / corporate). Role-gated again (user, 2026-12-03): Quick Search - User has
+         its own module "Quick Search - User"; the menu shows to holders of any File Tracking module. -->
+    @php
+      $ftQsUser = $hasRole('Quick Search - User') || $hasRole('File Tracker/Tracking');
+      $ftTracker = $hasRole('File Tracker/Tracking') || $ftQsUser || $hasRole('Log a File');
+    @endphp
+    @if($ftTracker || $hasRole('File Movement (Department)'))
     <div class="py-1 px-3 mb-0.5 border-t border-slate-100">
       <div class="sidebar-module-header flex items-center justify-between py-2 px-3 mb-0.5 cursor-pointer hover:bg-slate-50 rounded-md" data-module="fileTracking">
         <div class="flex items-center gap-2">
@@ -25,7 +31,8 @@
         </a>
         @endif
 
-        <!-- c. File Tracker: i. Quick Search - Master, ii. Quick Search - User (everyone), iii. Log a File -->
+        <!-- c. File Tracker: i. Quick Search - Master, ii. Quick Search - User, iii. Log a File -->
+        @if($ftTracker)
         <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md" data-section="fileTracking-tracker">
           <div class="flex items-center gap-2">
             <i data-lucide="folder-search" class="h-4 w-4 text-teal-500"></i>
@@ -40,10 +47,12 @@
             <span>Quick Search – Master</span>
           </a>
           @endif
+          @if($ftQsUser)
           <a href="{{ route('create-file-tracker.quick-search.user') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('create-file-tracker.quick-search.user') ? 'active' : '' }}">
             <i data-lucide="user-search" class="h-3.5 w-3.5 text-teal-400"></i>
             <span>Quick Search - User</span>
           </a>
+          @endif
           @if($hasRole('Log a File'))
           <a href="{{ route('create-file-tracker.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('create-file-tracker.index') && !request('url') ? 'active' : '' }}">
             <i data-lucide="file-plus" class="h-3.5 w-3.5 text-teal-400"></i>
@@ -51,6 +60,8 @@
           </a>
           @endif
         </div>
+
+        @endif
 
         <!-- d. Mail/File Movement (Departments) — in/out register for HC / PS / Directors' offices -->
         @if($hasRole('File Movement (Department)'))
@@ -61,3 +72,4 @@
         @endif
       </div>
     </div>
+    @endif

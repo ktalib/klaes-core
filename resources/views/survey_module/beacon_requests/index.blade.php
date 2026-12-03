@@ -248,8 +248,9 @@
                 <p class="helper-text" id="brqNextNote"></p>
             </div>
             <div class="form-group">
-                <label>Start Serial <span class="required">*</span></label>
-                <input type="number" name="start" id="brqStart" min="1" max="9999" style="width:120px;" />
+                {{-- Taken from the last issued, never typed (Kunle, 2026-12-02); the save checks it again. --}}
+                <label>Start Serial <span class="helper-text" style="font-weight:400;">(from the last issued)</span></label>
+                <input type="number" name="start" id="brqStart" min="1" max="9999" readonly tabindex="-1" style="width:120px;background:var(--gray-100);cursor:not-allowed;" />
                 <p class="helper-text" id="brqPreview" style="font-weight:600;"></p>
             </div>
         </div>
@@ -355,7 +356,7 @@
                 el('brqStart').value = d.next;
                 el('brqNextNote').textContent = d.last ? 'Last issued: ' + letters + pad(d.last) + '.' : 'None issued yet with ' + letters + '.';
                 preview();
-            }).catch(function () { el('brqNextNote').textContent = 'The last serial could not be checked; type the serial.'; });
+            }).catch(function () { el('brqStart').value = ''; el('brqNextNote').textContent = 'The last serial could not be checked; close and open Issue again.'; });
     }
     function companyChanged() {
         var s = el('brqCompany'), o = s.options[s.selectedIndex], other = s.value === 'other';
@@ -415,6 +416,7 @@
 </script>
 @else
 @if ($registrationTab === 'companies')
+@include('survey_module.beacon_requests._prefix_assign')
 <section class="mb-6">
     <div class="flex items-center justify-between mb-3">
         <h2 class="text-lg font-semibold">Company Registrations · {{ $approvalTab === 'approved' ? 'Approved' : 'Awaiting Approval' }}</h2>
@@ -458,6 +460,10 @@
                                         <button type="button" class="{{ $item }}" @click="open = false" data-acc-profile data-modal="coProfile" data-url="{{ route('survey-module.beacon-requests.companies.profile', $c->id) }}"><i data-lucide="building-2" class="w-4 h-4 text-gray-500"></i> View profile</button>
                                         <a href="{{ request()->fullUrlWithQuery(['edit' => $c->id]) }}" class="{{ $item }}"><i data-lucide="pencil" class="w-4 h-4 text-gray-500"></i> Edit company</a>
                                         <button type="button" class="{{ $item }}" @click="open = false" data-acc-contact data-company="1" data-url="{{ route('survey-module.beacon-requests.companies.contact', $c->id) }}" data-name="{{ $c->name }}" data-phone="{{ $c->phone }}" data-email="{{ $c->email }}"><i data-lucide="phone" class="w-4 h-4 text-gray-500"></i> Update contact</button>
+                                        {{-- Manual Assign Beacon Prefix (user, 2026-12-02): a missing prefix (F, J, L ...) or a typed one, duplicate-checked. --}}
+                                        @if ($c->status === 'approved')
+                                            <button type="button" class="{{ $item }}" @click="open = false; svPrefixAssign({ id: {{ (int) $c->id }}, name: @js($c->name), letters: @js((string) $c->beacon_letters) })"><i data-lucide="map-pin" class="w-4 h-4 text-gray-500"></i> Assign beacon prefix…</button>
+                                        @endif
                                         @if ($companyStatus === 'approved')
                                             <form method="POST" action="{{ route('survey-module.beacon-requests.companies.slip', $c->id) }}" target="_blank" data-co-slip data-name="{{ $c->name }}">
                                                 @csrf

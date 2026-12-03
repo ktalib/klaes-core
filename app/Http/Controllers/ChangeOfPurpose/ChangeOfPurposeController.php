@@ -650,6 +650,11 @@ class ChangeOfPurposeController extends Controller
             ->limit($limit)
             ->get();
 
+        // Land FC asks for land files only (Change Request 02122026 item 1).
+        if ($request->boolean('land_only')) {
+            $results = $results->filter(fn ($record) => \App\Support\LandFile::is($record->file_no))->values();
+        }
+
         // The modal needs to know how many numbers choosing this will mint, so the
         // count travels with the row rather than being looked up again.
         $results->each(fn ($record) => $record->setAttribute('plot_count', $record->plotCount()));

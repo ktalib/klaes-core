@@ -11,7 +11,10 @@
   $spcMode = $spcMode ?? 'upload';
   // Which department's map (?url): cadastral and cadastral-charting (1st Charting's map tab) are both Cadastral e-Charting.
   $spcUrl = (string) request('url');
-  $spcArea = str_starts_with($spcUrl, 'cadastral') ? 'cadastral' : (in_array($spcUrl, ['pp', 'kamma', 'kadca'], true) ? $spcUrl : null);
+  $spcArea = str_starts_with($spcUrl, 'cadastral') ? 'cadastral' : (in_array($spcUrl, ['pp', 'kamma', 'kadca', 'sltr', 'st'], true) ? $spcUrl : null);   // sltr, st: CR 02122026 item 9
+  // A charting desk's map tab charts into one stage (Change Request 02122026 items 6-7): 1st Charting -> Preliminary,
+  // 2nd / Final Charting -> Final. GIS › e-Charting keeps both.
+  $spcChtStage = \App\Services\Survey\GisAreas::chartingStage($spcUrl, request('queue'));
   $spcPrefill = $spcPrefill ?? null;
   // After a failed upload, the entered system and reference come back.
   if ($spcMode === 'upload' && ! $spcPrefill && (old('coord_system') || old('beacons'))) {
@@ -51,7 +54,7 @@
         ? route('surveyor-portal.survey-plans.gis-tables', ['layer' => '__LAYER__'])
         : route('survey-module.survey-plans.gis-tables', ['layer' => '__LAYER__']);
 @endphp
-<div class="spc @if ($spcReview) spc-review @endif" id="spc" @if ($spcFlUrl) data-fl="{{ $spcFlUrl }}" data-fl-plan="{{ $spcFlPortal ? '' : $spcFlPlan }}" @if ($spcFlPortal) data-fl-portal="1" @endif @endif data-review="{{ $spcReview ? '1' : '0' }}" @if ($spcFlPlan !== '' && ! $spcFlPortal && \App\Models\Survey\SurveyPlanLayout::installed()) data-layout="{{ route('survey-module.survey-plans.layout', $spcFlPlan) }}" @endif data-gdb-catalog="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog') : route('survey-module.survey-plans.gdb-catalog') }}" data-gdb-read="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog.read') : route('survey-module.survey-plans.gdb-catalog.read') }}" @if (! request()->routeIs('surveyor-portal.*') && \Illuminate\Support\Facades\Route::has('survey-module.survey-plans.gdb.connections.index')) data-gdb-conn="{{ route('survey-module.survey-plans.gdb.connections.index') }}" @endif @if (request()->routeIs('surveyor-portal.*') && \Illuminate\Support\Facades\Route::has('surveyor-portal.survey-plans.gdb.versions.index')) data-gdb-ver="{{ preg_replace('#/versions$#', '', route('surveyor-portal.survey-plans.gdb.versions.index')) }}" @endif @if (! request()->routeIs('surveyor-portal.*') && auth()->user() && method_exists(auth()->user(), 'isSuperAdmin') && auth()->user()->isSuperAdmin()) data-gis-admin="1" @endif @if (! empty($spcPp) || request('url') === 'pp') data-pp="1" @endif @if ($spcArea) data-fl-area="{{ $spcArea }}" @endif data-csrf="{{ csrf_token() }}" @if (! request()->routeIs('surveyor-portal.*') && auth()->user()) data-me="{{ auth()->user()->username ?? auth()->user()->name }}" @endif data-column-picker="off" data-mode="{{ $spcMode }}" data-search="{{ $spcSearchUrl }}" data-gis="{{ $spcGisUrl }}" data-plot-colours="{{ json_encode(\App\Services\Survey\SurveySettings::plotTypeColourRules()) }}" data-sheet-tiles="{{ request()->routeIs('surveyor-portal.*') ? '' : dirname(route('survey-module.survey-plans.sheet-tiles.info', [], false)) }}" data-gis-table="{{ $spcGisTableUrl }}"data-gis-full="{{ request()->routeIs('surveyor-portal.*') ? '0' : '1' }}" data-prefill='@json($spcPrefill)'>
+<div class="spc @if ($spcReview) spc-review @endif" id="spc" @if ($spcFlUrl) data-fl="{{ $spcFlUrl }}" data-fl-plan="{{ $spcFlPortal ? '' : $spcFlPlan }}" @if ($spcFlPortal) data-fl-portal="1" @endif @endif data-review="{{ $spcReview ? '1' : '0' }}" @if ($spcFlPlan !== '' && ! $spcFlPortal && \App\Models\Survey\SurveyPlanLayout::installed()) data-layout="{{ route('survey-module.survey-plans.layout', $spcFlPlan) }}" @endif data-gdb-catalog="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog') : route('survey-module.survey-plans.gdb-catalog') }}" data-gdb-read="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog.read') : route('survey-module.survey-plans.gdb-catalog.read') }}" @if (! request()->routeIs('surveyor-portal.*') && \Illuminate\Support\Facades\Route::has('survey-module.survey-plans.gdb.connections.index')) data-gdb-conn="{{ route('survey-module.survey-plans.gdb.connections.index') }}" @endif @if (request()->routeIs('surveyor-portal.*') && \Illuminate\Support\Facades\Route::has('surveyor-portal.survey-plans.gdb.versions.index')) data-gdb-ver="{{ preg_replace('#/versions$#', '', route('surveyor-portal.survey-plans.gdb.versions.index')) }}" @endif @if (! request()->routeIs('surveyor-portal.*') && auth()->user() && method_exists(auth()->user(), 'isSuperAdmin') && auth()->user()->isSuperAdmin()) data-gis-admin="1" @endif @if (! empty($spcPp) || request('url') === 'pp') data-pp="1" @endif @if ($spcArea) data-fl-area="{{ $spcArea }}" @endif @if ($spcChtStage) data-cht-stage="{{ $spcChtStage }}" @endif data-csrf="{{ csrf_token() }}" @if (! request()->routeIs('surveyor-portal.*') && auth()->user()) data-me="{{ auth()->user()->username ?? auth()->user()->name }}" @endif data-column-picker="off" data-mode="{{ $spcMode }}" data-search="{{ $spcSearchUrl }}" data-gis="{{ $spcGisUrl }}" data-plot-colours="{{ json_encode(\App\Services\Survey\SurveySettings::plotTypeColourRules()) }}" data-sheet-tiles="{{ request()->routeIs('surveyor-portal.*') ? '' : dirname(route('survey-module.survey-plans.sheet-tiles.info', [], false)) }}" data-gis-table="{{ $spcGisTableUrl }}"data-gis-full="{{ request()->routeIs('surveyor-portal.*') ? '0' : '1' }}" data-prefill='@json($spcPrefill)'>
   {{-- Coloured top bar with Refresh and Reset, as on the FC commissioning card (user, 2026-11-15).
        Refresh reloads the Beacon Register and redraws, keeping what is typed; Reset clears what was entered. --}}
   <div class="spc-topbar">
@@ -59,10 +62,12 @@
       @php
         // The banner follows the sidebar entry that opened the map (2026-11-29).
         $spcBanner = match (request('url')) {
-            'cadastral', 'cadastral-charting' => ['e-Charting', 'Choose the plan, then draw the plot (or its sides) on the map'],
+            'cadastral', 'cadastral-charting' => [\App\Services\Survey\GisAreas::chartingLabel($spcChtStage), 'Choose the plan, then draw the plot (or its sides) on the map'],
             'pp' => ['Digital Map · Physical Planning', 'Draw the plot: its sides and area show, then its details'],
             'kamma' => ['Digital Map · KAMMA', 'Draw the plot: its sides and area show, then its details'],
             'kadca' => ['Digital Map · KADCA', 'Place the building site plan, then draw the buildings inside their plots'],
+            'sltr' => ['Digital Map · SLTR', 'Draw the plot: its sides and area show, then its details'],
+            'st' => ['Digital Map · Sectional Titling', 'Draw the plot: its sides and area show, then its details'],
             default => null,
         };
       @endphp
@@ -181,8 +186,8 @@
     {{-- Cadastral charts on the map (user, 2026-11-29): "e-CHARTING". The X / Y and bearing and distance entry is back
          (user, 2026-11-30: "they use coordinates and they use traverse sometimes"): the closed plot goes into the
          e-Charting layer chosen in Chart into (Preliminary or Final e-Charting). --}}
-    <div class="spc-group"><span class="n">{{ $spcN['beacons'] }}</span><span>e-Charting</span><span class="aside" id="spc-data-note">Loading the Beacon Register…</span></div>
-    <p class="spc-note">Choose Preliminary or Final e-Charting in Chart into. Then draw the plot on the map (Polygon, or its sides with Line, on the Features toolbar), or type its corners below by X / Y or by bearing and distance and press Create polygon: its corner points, lines and keys are made for you.</p>
+    <div class="spc-group"><span class="n">{{ $spcN['beacons'] }}</span><span>{{ \App\Services\Survey\GisAreas::chartingLabel($spcChtStage) }}</span><span class="aside" id="spc-data-note">Loading the Beacon Register…</span></div>
+    <p class="spc-note">{{ $spcChtStage ? 'This desk charts into ' . \App\Services\Survey\GisAreas::chartingLabel($spcChtStage) . ' only.' : 'Choose Preliminary or Final e-Charting in Chart into.' }} Then draw the plot on the map (Polygon, or its sides with Line, on the Features toolbar), or type its corners below by X / Y or by bearing and distance and press Create polygon: its corner points, lines and keys are made for you.</p>
     <div id="spc-chartAnchor"></div>
     <div>
   @elseif ($spcDigital)
@@ -278,6 +283,9 @@
         <label class="mb tg" title="Coordinate grid in the chosen system"><input type="checkbox" id="spc-gridOn"><i class="fas fa-border-all"></i><span class="sr">Grid</span></label>
         <span class="sep" aria-hidden="true"></span>
         <button type="button" class="mb" id="spc-mapFit" title="Full extent: zoom to the beacons" aria-label="Full extent"><i class="fas fa-expand"></i></button>
+        {{-- Previous / Next Extent, as ArcMap's Tools toolbar (user, 2026-12-03); keys < and >. --}}
+        <button type="button" class="mb" id="spc-extBack" disabled title="Go Back To Previous Extent: back to the previous extent of the map after navigating (key <)" aria-label="Go back to previous extent"><i class="fas fa-arrow-left"></i></button>
+        <button type="button" class="mb" id="spc-extFwd" disabled title="Go To Next Extent: forward again through the extents you have been viewing (key >)" aria-label="Go to next extent"><i class="fas fa-arrow-right"></i></button>
       </div>
       <div class="tb" id="spc-tools" role="group" aria-label="Features">
         <span class="grip" aria-hidden="true"></span>

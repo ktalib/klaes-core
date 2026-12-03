@@ -303,6 +303,21 @@ class ManualFileLinkageController extends Controller
                 })
                 ->get(['workflow_type', 'new_file_number', 'old_file_numbers', 'created_at']);
 
+            // A Subdivision mother is backfilled again when more plots turn up (Change Request 02122026 item 2, user
+            // 2026-12-03): its earlier Subdivision linkages do not block a new one, but a child it already has is refused.
+            if ($workflowType === 'Subdivision') {
+                $known = $alreadyLinked->where('workflow_type', 'Subdivision')
+                    ->map(fn ($l) => strtoupper(trim((string) $l->new_file_number)))->filter()->unique()->values()->all();
+                $again = array_values(array_intersect(array_column($children, 'new_file_number'), $known));
+                if ($again) {
+                    return back()
+                        ->withErrors(['error' => 'Already a child of ' . implode(', ', $oldFileNumbers) . ' (an earlier Subdivision backfill): ' . implode(', ', $again)
+                            . '. Take it off the list and save the new plots only.'])
+                        ->withInput();
+                }
+                $alreadyLinked = $alreadyLinked->reject(fn ($l) => $l->workflow_type === 'Subdivision');
+            }
+
             if ($alreadyLinked->isNotEmpty()) {
                 $conflicts = $alreadyLinked->map(fn ($l) =>
                     implode(', ', json_decode($l->old_file_numbers, true) ?? [$l->old_file_numbers])
@@ -1628,10 +1643,22 @@ class ManualFileLinkageController extends Controller
         }
     }
 
+    /**
+     * Forget only the cached figures a linkage changes. This used to run `cache:clear`,
+     * which also wiped every live OTP and import session on the server (user, 2026-12-03).
+     */
     private function clearCache(): void
     {
         try {
-            \Illuminate\Support\Facades\Artisan::call('cache:clear');
+            foreach ([
+                'manual_linkage.range_prefixes.mls_file_no',
+                'mls_fileno_page_stats_v2',
+                'mls_fileno_total_count',
+                'mls_fileno_stats',
+                'property-search:stats',
+            ] as $key) {
+                \Illuminate\Support\Facades\Cache::forget($key);
+            }
         } catch (\Throwable $e) {
             // non-fatal
         }

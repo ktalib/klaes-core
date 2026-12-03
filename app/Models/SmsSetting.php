@@ -90,6 +90,10 @@ class SmsSetting extends Model
     public const KEY_SURVEY_PORTAL_ACTIVE = 'survey_portal_active';
     public const KEY_SURVEY_PORTAL_DECLINED = 'survey_portal_declined';
     public const KEY_SURVEY_COMPANY_APPROVED = 'survey_company_approved';
+    /** Manual Assign Beacon Prefix (user, 2026-12-02: the company "should get sms or email"). */
+    public const KEY_SURVEY_COMPANY_PREFIX_CHANGED = 'survey_company_prefix_changed';
+    /** A beacon request deleted by the SG/DSG (Kunle, 2026-12-02 "Beacon delete update"): the requester is told why. */
+    public const KEY_SURVEY_BEACON_DELETED = 'survey_beacon_deleted';
     public const KEY_SURVEY_BEACON_REQUEST = 'survey_beacon_request';
     public const KEY_SURVEY_BEACON_RECEIVED = 'survey_beacon_received';
     public const KEY_SURVEY_BEACON_READY = 'survey_beacon_ready';

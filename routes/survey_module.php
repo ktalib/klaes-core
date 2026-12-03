@@ -222,6 +222,11 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::post('/{plan}/pass', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'pass'])->whereNumber('plan')->name('pass');
         Route::post('/{plan}/final', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'final'])->whereNumber('plan')->name('final');
         Route::post('/{plan}/reset-stage', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'resetStage'])->whereNumber('plan')->name('reset-stage');
+        // Stage 1 step 4 of a digital plan, and stage 2's Sign step (Kunle, 2026-12-02).
+        Route::post('/{plan}/submit', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'submit'])->whereNumber('plan')->name('submit');
+        Route::post('/{plan}/signatures/{slot}/otp', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'signOtp'])->whereNumber('plan')->whereIn('slot', ['checked', 'passed'])->middleware('throttle:10,1')->name('signatures.otp');
+        Route::post('/{plan}/signatures/{slot}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'signSlot'])->whereNumber('plan')->whereIn('slot', ['checked', 'passed'])->middleware('throttle:20,1')->name('signatures.sign');
+        Route::delete('/{plan}/signatures/{slot}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'unsignSlot'])->whereNumber('plan')->whereIn('slot', ['checked', 'passed'])->name('signatures.unsign');
         Route::post('/{plan}/sign', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'sign'])->whereNumber('plan')->name('sign');
         Route::get('/{plan}/files/{file}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'stageFile'])->whereNumber(['plan', 'file'])->name('stage-file');
         // A Digital Plotting's traverse + reference beacon details, CSV (Kunle, 2026-11-17).
@@ -692,6 +697,9 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::post('/companies/{company}/contact', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'companyContact'])->whereNumber('company')->name('companies.contact');
         Route::post('/companies/{company}/slip', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'companySlip'])->whereNumber('company')->name('companies.slip');
         Route::post('/companies/{company}/toggle', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'companyToggle'])->whereNumber('company')->name('companies.toggle');
+        // Manual Assign Beacon Prefix (user, 2026-12-02): the missing prefixes (F, J, L ...) or a typed one, duplicate-checked.
+        Route::get('/companies/prefix-check', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'companyPrefixCheck'])->middleware('throttle:120,1')->name('companies.prefix-check');
+        Route::post('/companies/{company}/prefix', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'companyPrefix'])->whereNumber('company')->name('companies.prefix');
         Route::delete('/companies/{company}', [\App\Http\Controllers\Survey\BeaconRequestController::class, 'companyDestroy'])->whereNumber('company')->name('companies.destroy');
     });
 

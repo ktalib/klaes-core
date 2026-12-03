@@ -610,7 +610,7 @@
                                             <option value="merger">Merger</option>
                                             <option value="separation">Separation</option>
                                             <option value="duplex">Duplex</option>
-                                            <option value="loss_of_document">Loss of Documents</option>
+                                            <option value="loss_of_document">Loss of Document</option>
                                         </select>
                                         <input type="hidden" name="loss_of_document" :value="lossOfDocument ? 1 : 0">
                                     </div>
@@ -1373,26 +1373,20 @@
                                         <!-- Change of Purpose Selection -->
                                         <!-- Only shown when the File Type is Change of Purpose. -->
                                         <div id="change-of-purpose-section" x-show="applicationType === 'change_of_purpose'"
-                                             class="mb-4 border border-blue-200 rounded-lg p-4 bg-blue-50/30 shadow-sm" x-transition x-cloak>
-                                            
+                                             class="mb-4 border border-blue-200 rounded-lg p-4 bg-blue-50/30 shadow-sm" x-transition x-cloak
+                                             x-init="$watch('changeOfPurposeAppId', v => { if (!v && window.jQuery) jQuery('#copApplicationSelect').val(null).trigger('change.select2'); })">
+
                                             <label class="block text-sm font-medium text-gray-700 mb-2">
                                                 <i data-lucide="repeat" class="w-4 h-4 inline mr-1 text-blue-600"></i>
                                                 Select Approved Change of Purpose Application
                                             </label>
-                                            
-                                            <div class="flex items-center space-x-3">
-                                                <div class="flex-grow">
-                                                    <input type="text" id="displayCopFileNo" readonly
-                                                           placeholder="No application selected"
-                                                           :value="originalFileNo ? originalFileNo + ' - ' + copApplicantName : ''"
-                                                           class="w-full px-3 py-2 bg-white border border-gray-300 rounded-md focus:outline-none cursor-not-allowed">
-                                                </div>
-                                                <button type="button" @click="openCopFileSelector()"
-                                                        class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors flex items-center gap-2 text-sm font-medium whitespace-nowrap">
-                                                    <i data-lucide="search" class="w-4 h-4"></i>
-                                                    Select FileNo
-                                                </button>
+
+                                            {{-- A dropdown of the approved Change of Purpose applications not yet commissioned
+                                                 (user, 2026-12-02), like Subdivision. Select2 owns this markup, so Alpine keeps out. --}}
+                                            <div x-ignore>
+                                                <select id="copApplicationSelect" class="w-full"></select>
                                             </div>
+                                            <p class="mt-1 text-xs text-gray-500">Only approved Change of Purpose applications not yet commissioned are listed.</p>
 
                                             <!-- Selected Application Details -->
                                             <div id="selectedCopDetails" x-show="changeOfPurposeAppId" 
@@ -1649,25 +1643,25 @@
                                         </div>
 
                                         <!-- Subdivision Related Section -->
-                                        <div x-show="fileOption === 'subdivision'" x-transition class="mb-4">
+                                        <div x-show="fileOption === 'subdivision'" x-transition class="mb-4"
+                                             x-init="$watch('subdivisionFileNo', v => { if (!v && window.jQuery) jQuery('#subdivisionMotherSelect').val(null).trigger('change.select2'); })">
                                             <div class="bg-indigo-50 p-4 rounded-lg border border-indigo-200 shadow-sm">
                                                 <div class="flex items-center justify-between mb-3">
                                                     <label class="block text-sm font-semibold text-gray-700">
                                                         <i data-lucide="split" class="w-4 h-4 inline mr-1 text-indigo-600"></i>
                                                         Subdivision Selection
                                                     </label>
-                                                    <button type="button" @click="openSubdivisionFileModal()"
-                                                            class="px-3 py-1.5 bg-indigo-600 text-white text-xs font-semibold rounded-md hover:bg-indigo-700 transition-colors flex items-center gap-1.5">
-                                                        <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                                                        Select Subdivision File
-                                                    </button>
                                                 </div>
                                                 <div class="grid grid-cols-2 gap-4">
-                                                    <div>
-                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Source File Number</label>
-                                                        <input type="text" readonly x-model="subdivisionFileNo"
-                                                            class="w-full px-3 py-2 border border-gray-200 rounded-md bg-gray-50 text-gray-700 font-mono"
-                                                            placeholder="No file selected">
+                                                    {{-- A dropdown of the mother files registered through the Parcel Update workflow,
+                                                         approved and not yet fully commissioned (user, 2026-12-02), not the global
+                                                         selector. Select2 owns this markup, so Alpine keeps out. --}}
+                                                    <div class="col-span-2">
+                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Mother File (Subdivision)</label>
+                                                        <div x-ignore>
+                                                            <select id="subdivisionMotherSelect" class="w-full"></select>
+                                                        </div>
+                                                        <p class="mt-1 text-xs text-gray-500">Only files with an approved Subdivision under Parcel Update that still has plots to commission are listed.</p>
                                                     </div>
                                                     <div>
                                                         <label class="block text-xs font-medium text-gray-600 mb-1">No. of Plots (Batch Size)</label>
@@ -1686,18 +1680,23 @@
                                         <!-- Duplex Related Section. A duplex carries several parcel
                                              updates at once, so the panel shows the whole plan rather
                                              than a single source file and a plot count. -->
-                                        <div x-show="fileOption === 'duplex'" x-transition class="mb-4">
+                                        <div x-show="fileOption === 'duplex'" x-transition class="mb-4"
+                                             x-init="$watch('duplexRecordId', v => { if (!v && window.jQuery) jQuery('#duplexSelect').val(null).trigger('change.select2'); })">
                                             <div class="bg-blue-50 p-4 rounded-lg border border-blue-200 shadow-sm">
                                                 <div class="flex items-center justify-between mb-3">
                                                     <label class="block text-sm font-semibold text-gray-700">
                                                         <i data-lucide="layers" class="w-4 h-4 inline mr-1 text-blue-600"></i>
                                                         Duplex Selection
                                                     </label>
-                                                    <button type="button" @click="openDuplexFileModal()"
-                                                            class="px-3 py-1.5 bg-blue-600 text-white text-xs font-semibold rounded-md hover:bg-blue-700 transition-colors flex items-center gap-1.5">
-                                                        <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                                                        Select Duplex
-                                                    </button>
+                                                </div>
+                                                {{-- A dropdown of the approved duplexes not yet committed (user, 2026-12-02), like
+                                                     Subdivision. Select2 owns this markup, so Alpine keeps out. --}}
+                                                <div class="mb-3">
+                                                    <label class="block text-xs font-medium text-gray-600 mb-1">Duplex (approved)</label>
+                                                    <div x-ignore>
+                                                        <select id="duplexSelect" class="w-full"></select>
+                                                    </div>
+                                                    <p class="mt-1 text-xs text-gray-500">Only approved duplexes under Parcel Update not yet committed are listed.</p>
                                                 </div>
                                                 {{-- Source files lead: they are the parcels being acted on,
                                                      and the officer checks those first. The duplex reference is
@@ -1732,25 +1731,24 @@
                                         </div>
 
                                         <!-- Merger Related Section -->
-                                        <div x-show="fileOption === 'merger'" x-transition class="mb-4">
+                                        <div x-show="fileOption === 'merger'" x-transition class="mb-4"
+                                             x-init="$watch('mergerAppId', v => { if (!v && window.jQuery) jQuery('#mergerSelect').val(null).trigger('change.select2'); })">
                                             <div class="bg-orange-50 p-4 rounded-lg border border-orange-200 shadow-sm">
                                                 <div class="flex items-center justify-between mb-3">
                                                     <label class="block text-sm font-semibold text-gray-700">
                                                         <i data-lucide="merge" class="w-4 h-4 inline mr-1 text-orange-600"></i>
                                                         Merger Selection
                                                     </label>
-                                                    <button type="button" @click="openMergerFileModal()"
-                                                            class="px-3 py-1.5 bg-orange-600 text-white text-xs font-semibold rounded-md hover:bg-orange-700 transition-colors flex items-center gap-1.5">
-                                                        <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                                                        Select Merger File
-                                                    </button>
                                                 </div>
                                                 <div class="grid grid-cols-1 gap-4">
+                                                    {{-- A dropdown of the approved Mergers not yet commissioned (user, 2026-12-02),
+                                                         like Subdivision. Select2 owns this markup, so Alpine keeps out. --}}
                                                     <div>
-                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Source File Number</label>
-                                                        <input type="text" readonly x-model="mergerFileNo"
-                                                            class="w-full px-3 py-2 border border-gray-200 rounded-md bg-gray-50 text-gray-700 font-mono"
-                                                            placeholder="No file selected">
+                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Merger File (approved)</label>
+                                                        <div x-ignore>
+                                                            <select id="mergerSelect" class="w-full"></select>
+                                                        </div>
+                                                        <p class="mt-1 text-xs text-gray-500">Only approved Mergers under Parcel Update not yet commissioned are listed.</p>
                                                     </div>
                                                     <div x-show="relatedFileNo">
                                                         <label class="block text-xs font-medium text-gray-600 mb-1">Related File Number</label>
@@ -1761,25 +1759,24 @@
                                         </div>
 
                                         <!-- Separation Related Section -->
-                                        <div x-show="fileOption === 'separation'" x-transition class="mb-4">
+                                        <div x-show="fileOption === 'separation'" x-transition class="mb-4"
+                                             x-init="$watch('separationFileNo', v => { if (!v && window.jQuery) jQuery('#separationMotherSelect').val(null).trigger('change.select2'); })">
                                             <div class="bg-violet-50 p-4 rounded-lg border border-violet-200 shadow-sm">
                                                 <div class="flex items-center justify-between mb-3">
                                                     <label class="block text-sm font-semibold text-gray-700">
                                                         <i data-lucide="split" class="w-4 h-4 inline mr-1 text-violet-600"></i>
                                                         Separation Selection
                                                     </label>
-                                                    <button type="button" @click="openSeparationFileModal()"
-                                                            class="px-3 py-1.5 bg-violet-600 text-white text-xs font-semibold rounded-md hover:bg-violet-700 transition-colors flex items-center gap-1.5">
-                                                        <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                                                        Select Separation File
-                                                    </button>
                                                 </div>
                                                 <div class="grid grid-cols-2 gap-4">
-                                                    <div>
-                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Source File Number</label>
-                                                        <input type="text" readonly x-model="separationFileNo"
-                                                            class="w-full px-3 py-2 border border-gray-200 rounded-md bg-gray-50 text-gray-700 font-mono"
-                                                            placeholder="No file selected">
+                                                    {{-- A dropdown of the files with an approved Separation not yet commissioned
+                                                         (user, 2026-12-02), not the global selector. Select2 owns this markup. --}}
+                                                    <div class="col-span-2">
+                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Mother File (Separation)</label>
+                                                        <div x-ignore>
+                                                            <select id="separationMotherSelect" class="w-full"></select>
+                                                        </div>
+                                                        <p class="mt-1 text-xs text-gray-500">Only files with an approved Separation under Parcel Update not yet commissioned are listed.</p>
                                                     </div>
                                                     <div>
                                                         <label class="block text-xs font-medium text-gray-600 mb-1">No. of Plots (Batch Size)</label>

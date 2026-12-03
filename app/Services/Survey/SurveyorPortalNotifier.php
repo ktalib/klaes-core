@@ -142,6 +142,40 @@ class SurveyorPortalNotifier
         });
     }
 
+    /**
+     * Manual Assign Beacon Prefix (user, 2026-12-02: "they should get sms or email"): the company is told its new prefix by
+     * SMS, by email and on its portal notices. A failed email is logged; the change stands.
+     */
+    public function companyPrefixChanged(\stdClass $company, string $old): void
+    {
+        $this->afterCommit(function () use ($company, $old) {
+            $was = $old !== '' ? $old : 'none';
+            $body = "{$company->name}'s beacon prefix is now {$company->beacon_letters} (was {$was}). Use {$company->beacon_letters} for new beacons; beacons already issued keep their numbers.";
+            SurveyorPortalNotification::create([
+                'company_id' => $company->id,
+                'title' => 'Beacon prefix changed',
+                'body' => $body,
+                'link' => null,
+            ]);
+
+            $this->sms->queue(SmsSetting::KEY_SURVEY_COMPANY_PREFIX_CHANGED, $company->phone ?? null, [
+                'Company' => $company->name,
+                'Prefix' => $company->beacon_letters,
+                'Old' => $was,
+            ], ['dedupe_key' => 'kssgof-company-prefix:' . $company->id . ':' . $company->beacon_letters, 'phone_confirmed' => true]);
+
+            $email = trim((string) ($company->email ?? ''));
+            if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                try {
+                    \Illuminate\Support\Facades\Mail::raw("Dear {$company->name},\n\n{$body}\n\nOffice of the Surveyor General, Kano State (KN-MLPP-SG).",
+                        fn ($m) => $m->to($email)->subject('KN-MLPP-SG: your beacon prefix is now ' . $company->beacon_letters));
+                } catch (\Throwable $e) {
+                    \Illuminate\Support\Facades\Log::warning('Beacon prefix email not sent', ['company' => $company->id, 'error' => $e->getMessage()]);
+                }
+            }
+        });
+    }
+
     public function requestSubmitted(SurveyBeaconRequest $q): void
     {
         $this->afterCommit(function () use ($q) {
@@ -178,6 +212,24 @@ class SurveyorPortalNotifier
                 }
             } elseif ($q->created_by) {
                 $this->bell->create((int) $q->created_by, 'survey_beacon_request', "Beacons issued: {$q->request_no}", (string) $q->issued_numbers,
+                    ['open_path' => $this->jobPath($q)], ['module' => 'cadastral']);
+            }
+        });
+    }
+
+    /**
+     * Kunle, 2026-12-02 ("Beacon delete update"): a deleted request is told to whoever made it, with the reason, by SMS
+     * and the portal notices (or the staff bell for a KLAES request), since they may not have asked for it.
+     */
+    public function requestDeleted(SurveyBeaconRequest $q, string $reason): void
+    {
+        $this->afterCommit(function () use ($q, $reason) {
+            $body = "{$q->request_no} ({$q->quantity} beacon(s)) was deleted by the Office of the Surveyor General. Reason: {$reason}. If you did not ask for this, contact the office.";
+            if ($q->account) {
+                $this->toAccount($q->account, "Request {$q->request_no} deleted", $body, route('surveyor-portal.requests.index'),
+                    SmsSetting::KEY_SURVEY_BEACON_DELETED, ['Ref' => $q->request_no, 'Reason' => $reason], 'brq-deleted:' . $q->id);
+            } elseif ($q->created_by) {
+                $this->bell->create((int) $q->created_by, 'survey_beacon_request', "Request {$q->request_no} deleted", $body,
                     ['open_path' => $this->jobPath($q)], ['module' => 'cadastral']);
             }
         });

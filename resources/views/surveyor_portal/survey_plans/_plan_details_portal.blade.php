@@ -23,9 +23,9 @@
         <div class="grid sm:grid-cols-2 gap-4">
             <div>
                 <label class="ks-label" for="plan_type">Type <span class="ks-req">*</span></label>
+                {{-- Stage 1 uploads the Application Plan (Kunle, 2026-12-02); the Final Survey Plan comes at stage 3. --}}
                 <select class="ks-input" id="plan_type" name="plan_type" required>
-                    <option value="">Select…</option>
-                    @foreach (Plan::TYPES as $t)<option value="{{ $t }}" @selected(old('plan_type') === $t)>{{ $t }}</option>@endforeach
+                    @foreach (Plan::UPLOAD_TYPES as $t)<option value="{{ $t }}" selected>{{ $t }}</option>@endforeach
                 </select>
                 @error('plan_type')<p class="ks-error">{{ $message }}</p>@enderror
             </div>
@@ -106,7 +106,15 @@
                 <p class="ks-help" style="margin-top:4px;">Who drew the plan. Change it if it was not you.</p>
                 @error('drawn_by')<p class="ks-error">{{ $message }}</p>@enderror
             </div>
-            @if ($withFile)
+            @if ($withFile && ($rawUpload ?? false))
+            {{-- Digital Upload, Stage 1 step 2 (Kunle, 2026-12-02; the portal too, same day): the Raw Upload, required. --}}
+            <div>
+                <label class="ks-label" for="plan_file">Raw Upload <span class="ks-req">*</span></label>
+                <input class="ks-input" id="plan_file" type="file" name="plan_file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,.csv,.txt,.dxf,.zip" required>
+                <p class="ks-help" style="margin-top:4px;">The raw survey data (CSV, TXT, DXF, ZIP) or the plan (PDF, JPG, PNG, TIFF), up to 50 MB. Saving keeps the plan with you: Generate Plan (step 3) and Upload (step 4) on its page send it for checking.</p>
+                @error('plan_file')<p class="ks-error">{{ $message }}</p>@enderror
+            </div>
+            @elseif ($withFile)
             <div>
                 <label class="ks-label" for="plan_file">Plan File @if (! ($fileOptional ?? false))<span class="ks-req">*</span>@else<span class="ks-help">(optional)</span>@endif</label>
                 <input class="ks-input" id="plan_file" type="file" name="plan_file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff" @required(! ($fileOptional ?? false))>

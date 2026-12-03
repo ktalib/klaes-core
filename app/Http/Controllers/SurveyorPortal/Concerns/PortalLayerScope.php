@@ -64,6 +64,12 @@ trait PortalLayerScope
         return $this->inScope($l);
     }
 
+    /** On the portal the company that owns a layer changes any shape in it (unchanged by the KLAES rule of 2026-12-02). */
+    protected function changesAnyShape(Layer $l): bool
+    {
+        return $this->canManageLayer($l);
+    }
+
     protected function isMine(Feature $f, Layer $l): bool
     {
         // In the general plotting layer a surveyor changes only the shapes they plotted.

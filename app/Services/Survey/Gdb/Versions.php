@@ -115,8 +115,21 @@ class Versions
         return self::isPortal($user) && $user->company_id && (int) ($v->owner_portal_company_id ?? 0) === (int) $user->company_id;
     }
 
+    /**
+     * A version KLAES made for its owner (AutoVersions) whose owner has since lost the map role, or whose portal account
+     * is no longer active: it stays, with its edits, but they cannot use it (user 2026-12-03). A Super Admin still can.
+     */
+    private function autoRetired(object $v, $user): bool
+    {
+        return ! empty($v->auto_made_at ?? null) && ! $this->isSuperAdmin($user) && $this->isOwner($v, $user)
+            && ! AutoVersions::qualifies($user);
+    }
+
     public function canSee(object $v, $user): bool
     {
+        if ($this->autoRetired($v, $user)) {
+            return false;
+        }
         // A portal surveyor sees DEFAULT and their company's versions, never KLAES staff versions.
         if (self::isPortal($user)) {
             return (int) $v->id === self::DEFAULT_ID || $this->isOwner($v, $user) || ($v->access !== 'private' && $this->sameCompany($v, $user));
@@ -130,6 +143,9 @@ class Versions
         if ((int) $v->id === self::DEFAULT_ID) {
             return false;   // DEFAULT changes only by Post (decision 3, 2026-11-27)
         }
+        if ($this->autoRetired($v, $user)) {
+            return false;
+        }
         if (self::isPortal($user)) {
             return $this->isOwner($v, $user) || ($v->access === 'public' && $this->sameCompany($v, $user));
         }
@@ -139,7 +155,7 @@ class Versions
 
     public function canManage(object $v, $user): bool
     {
-        return (int) $v->id !== self::DEFAULT_ID && ($this->isSuperAdmin($user) || $this->isOwner($v, $user));
+        return (int) $v->id !== self::DEFAULT_ID && ($this->isSuperAdmin($user) || ($this->isOwner($v, $user) && ! $this->autoRetired($v, $user)));
     }
 
     private static function portalColumns(): bool
@@ -198,6 +214,33 @@ class Versions
                 ? ['owner_portal_account_id' => (int) $user->id, 'owner_portal_company_id' => $user->company_id ? (int) $user->company_id : null] : [])
               + ($planRow ? ['survey_plan_upload_id' => $planRow[0]] : []));
             $s = $this->state($id, 'create', $user, "Child of {$this->fullName($parent)}" . ($for ? ", made for {$owner}" : ''), true);
+            $this->db()->table('gdb_versions')->where('id', $id)->update(['base_state_id' => $s, 'state_id' => $s]);
+
+            return $this->find($id);
+        });
+    }
+
+    /**
+     * A version KLAES makes by itself for a map user (AutoVersions; CR 02122026 item 11, user 2026-12-03): a private
+     * child of DEFAULT, theirs, marked auto_made_at. No Super Admin and no Configurable Entries setting is involved; the
+     * log says KLAES made it.
+     */
+    public function createAuto($holder, string $name): object
+    {
+        $portal = self::isPortal($holder);
+        if ($portal && ! self::portalColumns()) {
+            throw ValidationException::withMessages(['version' => 'Portal versions are not set up on the server yet.']);
+        }
+        $owner = $this->ownerName($holder);
+        $parent = $this->findOrFail(self::DEFAULT_ID);
+
+        return $this->db()->transaction(function () use ($holder, $name, $owner, $portal, $parent) {
+            $id = $this->db()->table('gdb_versions')->insertGetId([
+                'name' => $name, 'owner_user_id' => $this->staffId($holder), 'owner_name' => $owner, 'parent_id' => $parent->id,
+                'access' => 'private', 'description' => mb_substr("Made by KLAES for {$owner} (map user)", 0, 255),
+                'created_at' => now(), 'updated_at' => now(), 'auto_made_at' => now(),
+            ] + ($portal ? ['owner_portal_account_id' => (int) $holder->id, 'owner_portal_company_id' => $holder->company_id ? (int) $holder->company_id : null] : []));
+            $s = $this->state($id, 'create', null, "Child of {$this->fullName($parent)}, made by KLAES for {$owner}", true);
             $this->db()->table('gdb_versions')->where('id', $id)->update(['base_state_id' => $s, 'state_id' => $s]);
 
             return $this->find($id);

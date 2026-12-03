@@ -271,6 +271,11 @@
         </div>
         
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="sltrGis">
+          {{-- SLTR's own GIS map (Change Request 02122026 item 9): the KLAES Digital Map on the SLTR dataset. --}}
+          <a href="{{ route('survey-module.tools.digital-map') }}?url=sltr" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') && request('url') === 'sltr' ? 'active' : '' }}">
+            <i data-lucide="map" class="h-3.5 w-3.5 text-[#65a30d]"></i>
+            <span>Digital Map</span>
+          </a>
           <a href="/programmes/sltr/gis/attribution" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
             <i data-lucide="database" class="h-3.5 w-3.5 text-[#65a30d]"></i>
             <span>Attribution</span>

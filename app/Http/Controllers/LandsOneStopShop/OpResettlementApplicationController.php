@@ -70,7 +70,8 @@ class OpResettlementApplicationController extends Controller
             'change_of_purpose' => 'Change of Purpose', 'resettlement' => 'Resettlement',
             'regrant' => 'Re-grant', 'reissuance' => 'Re-Issuance of FileNo', 'recertification' => 'Recertification',
             'subdivision' => 'Subdivision', 'merger' => 'Merger', 'separation' => 'Separation', 'duplex' => 'Duplex',
-            'loss_of_document' => 'Loss of Documents',
+            // OSS FC reads "(OP)": a Loss of Document here is always an OP (user, 2026-12-02).
+            'loss_of_document' => 'Loss of Document (OP)',
         ];
         $label = $fileTypeLabels[strtolower(trim((string) $fileOption))] ?? trim((string) $source);
 

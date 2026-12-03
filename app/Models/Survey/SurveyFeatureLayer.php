@@ -219,8 +219,14 @@ class SurveyFeatureLayer extends SurveyModel
             ['name' => 'CheckedBy', 'alias' => 'Checked By', 'type' => 'text', 'length' => 150],
             ['name' => 'PassedBy', 'alias' => 'Passed By', 'type' => 'text', 'length' => 150],
             ['name' => 'LayoutName', 'alias' => 'Layout Name', 'type' => 'text', 'length' => 150],
+            // Change Request 02122026 item 3: filled by KLAES from the MLS file's title holders (PlotAllottees).
+            ['name' => 'OriginalAllottee', 'alias' => 'Original Allottee', 'type' => 'text', 'length' => 250],
+            ['name' => 'CurrentAllottee', 'alias' => 'Current Allottee', 'type' => 'text', 'length' => 250],
         ],
     ];
+
+    /** Plot fields KLAES fills from the land file's title holders (Change Request 02122026 item 3); never typed. */
+    public const ALLOTTEE_FIELDS = ['OriginalAllottee', 'CurrentAllottee'];
 
     /**
      * Charting layer (Physical Planning) (Kunle, first Plot Fabric recording; user 2026-11-29: Physical Planning first): a
@@ -306,6 +312,21 @@ class SurveyFeatureLayer extends SurveyModel
     public function isBuffer(): bool
     {
         return self::layerKindInstalled() && ($this->layer_kind ?? null) === self::BUFFER;
+    }
+
+    /** The two general e-Charting layers (user, 2026-11-30): Preliminary (1st Charting) and Final (2nd / Final Charting). */
+    public const CHARTING_STAGES = ['charting_preliminary' => 'preliminary', 'charting_final' => 'final'];
+
+    /** 'preliminary' / 'final' for the e-Charting layer of that stage (its parts carry the parent's); null otherwise. */
+    public function chartingStage(): ?string
+    {
+        if (! self::layerKindInstalled()) return null;
+        $k = $this->layer_kind ?? null;
+        if (! isset(self::CHARTING_STAGES[$k]) && $this->parent_id) {
+            $k = optional(self::find($this->parent_id))->layer_kind;
+        }
+
+        return self::CHARTING_STAGES[$k] ?? null;
     }
 
     /** 'planning' for a Charting layer (Physical Planning); null otherwise. */

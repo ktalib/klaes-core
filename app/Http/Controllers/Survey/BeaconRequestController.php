@@ -139,7 +139,7 @@ class BeaconRequestController extends Controller
         $data = $r->validate(['reason' => 'required|string|max:1000'], ['reason.required' => 'Give the reason.']);
         $done = $this->requests->delete($request, trim($data['reason']));
 
-        return redirect()->back()->with('success', "{$done->request_no} was deleted.");
+        return redirect()->back()->with('success', "{$done->request_no} was deleted. " . ($done->account ? 'The surveyor has been told, with the reason.' : 'Its requester has been told, with the reason.'));
     }
 
     public function slip(SurveyBeaconRequest $request)
@@ -470,6 +470,35 @@ class BeaconRequestController extends Controller
         $this->authorizeSg();
 
         return view('survey_module.beacon_requests.surveyor_slip', app(\App\Services\Survey\SurveyCompanyAdmin::class)->issueSlip($company));
+    }
+
+    /**
+     * Manual Assign Beacon Prefix (user, 2026-12-02): the duplicate check as the prefix is typed or picked. READ ONLY.
+     */
+    public function companyPrefixCheck(Request $r)
+    {
+        $this->authorizeSg();
+        $letters = mb_strtoupper(trim((string) $r->query('letters', '')));
+        if (! preg_match('/^[A-Z]{1,3}$/', $letters)) {
+            return response()->json(['free' => false, 'message' => 'One to three letters (A-Z).']);
+        }
+        $why = $this->companies->prefixTakenBy($letters, $r->integer('company') ?: null);
+
+        return response()->json(['free' => $why === null, 'message' => $why ?? "{$letters} is free."]);
+    }
+
+    /** Manual Assign Beacon Prefix: give an approved company a missing (or typed) prefix, after the duplicate check. */
+    public function companyPrefix(Request $r, int $company)
+    {
+        $this->authorizeSg();
+        $data = $r->validate(['letters' => 'required|string|max:3', 'reason' => 'nullable|string|max:500'],
+            ['letters.required' => 'Pick a missing prefix or type one.']);
+        [$c, $old] = $this->companies->assignPrefix($company, $data['letters'], trim((string) ($data['reason'] ?? '')) ?: null);
+        // The company is told by SMS, email and its portal notices (user, 2026-12-02).
+        $this->portalNotifier->companyPrefixChanged($c, (string) $old);
+
+        return redirect()->back()->with('success', "{$c->name}'s beacon prefix is now {$c->beacon_letters}"
+            . ($old !== '' ? " (was {$old}; beacons already issued under {$old} keep their numbers)" : '') . '. New beacons for it start at its next free number under ' . $c->beacon_letters . '. The company has been told by SMS and email.');
     }
 
     public function companyToggle(int $company)

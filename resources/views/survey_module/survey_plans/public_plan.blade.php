@@ -58,6 +58,7 @@
       if (($sd['p'][0] - $gx) * $nx + ($sd['p'][1] - $gy) * $ny < 0) { $nx = -$nx; $ny = -$ny; }
       $rot = rad2deg(atan2($ly, $lx));
       if ($rot > 90) $rot -= 180; elseif ($rot < -90) $rot += 180;
+      $fromA = cos(deg2rad($rot)) * $lx + sin(deg2rad($rot)) * $ly >= 0;
       $wcb = fmod(rad2deg(atan2($g1['e'] - $g0['e'], $g1['n'] - $g0['n'])) + 360, 360);
       $mins = (int) round($wcb * 60);
       $deg = intdiv($mins, 60) % 360; $min = $mins % 60;
@@ -68,8 +69,8 @@
         'extB' => [$p1[0], $p1[1], $p1[0] + $ux * $ext, $p1[1] + $uy * $ext],
         'rot' => $rot,
         'dist' => $at(0.5, -2.4),
-        'deg' => $at(0.16, 2.2),
-        'min' => $at(0.84, 2.2),
+        'deg' => $at($fromA ? 0.16 : 0.84, 2.2),   // where the upright text starts reading (user, 2026-12-03)
+        'min' => $at($fromA ? 0.84 : 0.16, 2.2),
         'degText' => sprintf('%d°', $deg),
         'minText' => sprintf("%02d'", $min),
       ];

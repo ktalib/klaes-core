@@ -52,9 +52,16 @@ Route::name('desktop.')->group(function () {
         Route::post('feature-layers/{layer}/features/bulk', [DesktopFeatureLayerController::class, 'bulkFeatures'])->whereNumber('layer')->middleware('throttle:60,1')->name('feature-layers.features.bulk');
         Route::delete('feature-layers/{layer}/fields/{field}', [DesktopFeatureLayerController::class, 'deleteField'])->whereNumber('layer')->where('field', '[A-Za-z][A-Za-z0-9_]*')->name('feature-layers.fields.destroy');
         Route::post('feature-layers/import', [DesktopFeatureLayerController::class, 'import'])->middleware('throttle:20,1')->name('feature-layers.import');
-        Route::post('layer-features/{feature}', [DesktopFeatureLayerController::class, 'updateFeature'])->whereNumber('feature')->name('feature-layers.features.update');
-        Route::delete('layer-features/{feature}', [DesktopFeatureLayerController::class, 'destroyFeature'])->whereNumber('feature')->name('feature-layers.features.destroy');
+        Route::post('layer-features/{feature}', [DesktopFeatureLayerController::class, 'updateFeature'])->whereNumber('feature')->name('feature-layers.features.update');        Route::delete('layer-features/{feature}', [DesktopFeatureLayerController::class, 'destroyFeature'])->whereNumber('feature')->name('feature-layers.features.destroy');
         Route::get('layer-features/{feature}/attachment/{field}', [DesktopFeatureLayerController::class, 'attachment'])->whereNumber('feature')->where('field', '[A-Za-z][A-Za-z0-9_]*')->name('feature-layers.attachment');
+        // The 18 cadastral sheets, one layer each (web 2026-12-02; desktop 2026-12-03): the list, and each sheet's tiles.
+        Route::get('sheet-tiles/index.json', [\App\Http\Controllers\Survey\GisTilesController::class, 'sheetIndex'])->name('sheet-tiles.info');
+        Route::get('sheet-tiles/{sheet}/{z}/{x}/{y}.webp', [\App\Http\Controllers\Survey\GisTilesController::class, 'sheetTile'])->where('sheet', '[a-z0-9-]+')->whereNumber(['z', 'x', 'y'])
+            ->withoutMiddleware('throttle:api')->middleware('throttle:6000,1')->name('sheet-tiles');
+        // Overlap Report on a plot (web 2026-12-01; desktop catch-up 2026-12-03): its overlaps, the Yes / No kept, the sheet.
+        Route::get('layer-features/{feature}/overlaps', [\App\Http\Controllers\Survey\PlotOverlapController::class, 'show'])->whereNumber('feature')->middleware('throttle:240,1')->name('overlap-reports.check');
+        Route::post('layer-features/{feature}/overlap-report', [\App\Http\Controllers\Survey\PlotOverlapController::class, 'store'])->whereNumber('feature')->middleware('throttle:60,1')->name('overlap-reports.store');
+        Route::get('overlap-reports/{report}', [\App\Http\Controllers\Survey\PlotOverlapController::class, 'sheet'])->whereNumber('report')->name('overlap-reports.sheet');
         // Plotting layers, representations, a layer's default display, and each person's layer settings (2026-11-24, as on the web).
         Route::post('feature-layers/{layer}/plot', [DesktopFeatureLayerController::class, 'plot'])->whereNumber('layer')->middleware('throttle:60,1')->name('feature-layers.plot');
         Route::put('feature-layers/{layer}/representation', [DesktopFeatureLayerController::class, 'saveRepresentation'])->whereNumber('layer')->name('feature-layers.representation');

@@ -53,7 +53,7 @@
       }
     }
     // Each side (Ministry format, user 2026-11-19): the distance inside the plot along the side; the bearing
-    // outside it, degrees near the side's first beacon and minutes near its last, rounded to the minute.
+    // outside it, degrees where the upright text starts and minutes where it ends, rounded to the minute.
     $gx = array_sum(array_column($pts, 0)) / count($pts); $gy = array_sum(array_column($pts, 1)) / count($pts);
     foreach ($sides as $j => $sd) {
       $p0 = $pts[$j]; $p1 = $pts[($j + 1) % count($pts)];
@@ -66,6 +66,7 @@
       // Text along the side, kept upright.
       $rot = rad2deg(atan2($ly, $lx));
       if ($rot > 90) $rot -= 180; elseif ($rot < -90) $rot += 180;
+      $fromA = cos(deg2rad($rot)) * $lx + sin(deg2rad($rot)) * $ly >= 0;   // does the text read from the first beacon?
       // Whole-circle bearing on the ground (from north, clockwise), to the nearest minute.
       $wcb = fmod(rad2deg(atan2($g1['e'] - $g0['e'], $g1['n'] - $g0['n'])) + 360, 360);
       $mins = (int) round($wcb * 60);
@@ -78,8 +79,10 @@
         'extB' => [$p1[0], $p1[1], $p1[0] + $ux * $ext, $p1[1] + $uy * $ext],
         'rot' => $rot,
         'dist' => $at(0.5, -2.2),          // inside
-        'deg' => $at(0.16, 2.0),           // outside, near the first beacon
-        'min' => $at(0.84, 2.0),           // outside, near the last beacon
+        // Degrees where the upright text starts reading, minutes where it ends, as ArcMap keeps line labels upright
+        // (user, 2026-12-03); the bearing itself stays first beacon to next.
+        'deg' => $at($fromA ? 0.16 : 0.84, 2.0),
+        'min' => $at($fromA ? 0.84 : 0.16, 2.0),
         'degText' => sprintf('%02d°', $deg),
         'minText' => sprintf("%02d'", $min),
       ];
@@ -98,6 +101,13 @@
   $fmt = fn ($x) => number_format($x, 2, '.', ',');
   $line = fn ($k, $min = 0) => $v($k) !== '' ? '<span class="fill">' . e($v($k)) . '</span>' : '<span class="blank" style="min-width:' . $min . 'mm"></span>';
   $open = strtolower($v('ground_open'));
+  // Checked by / Passed by signed digitally at stage 2 (Kunle, 2026-12-02): the signature image only, no name (user,
+  // 2026-12-02: the request asked for the signature, not the name).
+  $signed = function ($slot, $key) use ($signatures, $line) {
+      $sg = ($signatures ?? [])[$slot] ?? null;
+      if (! $sg || ! $sg->image) return $line($key);
+      return '<span class="fill"><img src="' . e($sg->image) . '" alt="Signature" style="height:9mm;max-width:38mm;object-fit:contain;vertical-align:bottom;"></span>';
+  };
   $coordSystem = (string) ($coordSystem ?? '26332');
 @endphp
 <!doctype html>
@@ -250,7 +260,7 @@
         @endforeach
         @include('survey_module.survey_plans._print_access_road', ['road' => $road, 'clipId' => 'apRoadClip', 'fw' => $fw, 'fh' => $fh, 'fontSize' => 2.4])
         @foreach ($plot['sides'] as $s)
-          {{-- Distance inside; bearing outside as degrees (first beacon) and minutes (last beacon). --}}
+          {{-- Distance inside; bearing outside as degrees (where the text starts) and minutes (where it ends). --}}
           <text data-pf="dist-{{ $loop->index }}" class="halo" x="{{ round($s['dist'][0], 2) }}" y="{{ round($s['dist'][1], 2) }}" font-size="2.4" text-anchor="middle" dominant-baseline="middle"
                 fill="#c00" transform="rotate({{ round($s['rot'], 2) }} {{ round($s['dist'][0], 2) }} {{ round($s['dist'][1], 2) }})">{{ number_format($s['d'], 2) }}m</text>
           @if (isset($s['degText']))
@@ -320,10 +330,10 @@
     <div>
       <div class="row"><span>Surveyed by:</span>{!! $line('surveyed_by') !!}</div>
       <div class="row"><span>Drawn by:</span>{!! $line('drawn_by') !!}</div>
-      <div class="row"><span>Checked by:</span>{!! $line('checked_by') !!}</div>
+      <div class="row"><span>Checked by:</span>{!! $signed('checked', 'checked_by') !!}</div>
       <div class="row"><span>Amount Paid:</span>{!! $line('amount_paid') !!}</div>
       <div class="row"><span>Receipt No:</span>{!! $line('receipt_no') !!}</div>
-      <div class="row"><span>Passed by:</span>{!! $line('passed_by') !!}</div>
+      <div class="row"><span>Passed by:</span>{!! $signed('passed', 'passed_by') !!}</div>
       <div class="row"><span>Rank:</span>{!! $line('rank') !!}</div>
       <div class="row"><span>Date:</span>{!! $line('date') !!}</div>
     </div>

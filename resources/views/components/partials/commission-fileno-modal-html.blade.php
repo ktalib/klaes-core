@@ -102,7 +102,7 @@
                                     <input type="radio" name="quick_file_option" value="loss_of_document"
                                            class="w-4 h-4 text-blue-600 border-gray-300 focus:ring-blue-500"
                                            :checked="lossOfDocument" @click="if (lossOfDocument) applyFileTypeWorkflow('')" @change="applyFileTypeWorkflow('loss_of_document')">
-                                    <span class="ml-2 text-[11px] font-medium text-gray-700">Loss of Documents</span>
+                                    <span class="ml-2 text-[11px] font-medium text-gray-700">Loss of Document (OP)</span>
                                 </label>
                             </div>
                             <input type="hidden" name="loss_of_document" :value="lossOfDocument ? 1 : 0">

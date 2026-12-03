@@ -20,6 +20,10 @@ class SurveyPlanFile extends Model
     public const KIND_CORRECTION = 'correction';
     public const KIND_FINAL = 'final';
     public const KIND_SIGNED = 'signed';
+    /** Stage 1 step 4 of a digital plan: the Application Plan, uploaded to send the plan for checking (2026-12-02). */
+    public const KIND_APPLICATION = 'application';
+    /** Stage 2 step 4 with no corrections: the Application Plan signed by Checked By and Passed By (2026-12-02). */
+    public const KIND_CHECKED = 'checked';
     /** Digital Plotting's data for the checker, in the format the plotter chose (stage 1; 2026-11-18). */
     public const KIND_PLOTTED = 'plotted';
     /** file_path of a traverse sheet: made from the saved plotting when opened, nothing on disk. */
@@ -30,6 +34,8 @@ class SurveyPlanFile extends Model
         self::KIND_CORRECTION => 'Correction',
         self::KIND_FINAL => 'Final copy',
         self::KIND_SIGNED => 'Signed copy',
+        self::KIND_APPLICATION => 'Application Plan',
+        self::KIND_CHECKED => 'Checked & passed copy',
     ];
 
     protected $casts = ['file_size' => 'integer', 'stage' => 'integer'];

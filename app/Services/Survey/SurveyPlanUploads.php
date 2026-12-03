@@ -43,7 +43,8 @@ class SurveyPlanUploads
         $districts = \App\Http\Controllers\Survey\LookupController::options('districts');
         $d = $r->validate([
             'unit'           => ['required', Rule::in(array_keys(Plan::UNITS))],
-            'plan_type'      => ['required', Rule::in(Plan::TYPES)],
+            // Stage 1 uploads the Application Plan (Kunle, 2026-12-02); the Final Survey Plan comes at stage 3.
+            'plan_type'      => ['required', Rule::in(Plan::UPLOAD_TYPES)],
             'plot_no'        => 'nullable|string|max:100',
             // TP No. (user, 2026-11-18): the TP list (as the Application Plan's Plan No.), or Other + specify.
             'tp_no'          => ['nullable', 'string', 'max:120', function ($attr, $v, $fail) {
@@ -69,18 +70,27 @@ class SurveyPlanUploads
             'map_sheet_imperial' => ['nullable', Rule::in(array_keys(MapSheets::IMPERIAL))],
             // The system the plan's X / Y are in (Survey Plan Check, user 2026-11-12).
             'coord_system'   => ['required', Rule::in(array_keys(Plan::COORD_SYSTEMS))],
-            // Digital Plotting: the plan file is optional (user, 2026-11-16).
-            'plan_file'     => [$digital ? 'nullable' : 'required', 'file', 'max:25600', 'mimes:' . implode(',', Plan::FILE_TYPES), function ($attr, $file, $fail) {
-                // mimes reads the contents; a wrong name is refused too.
-                if (! in_array(strtolower($file->getClientOriginalExtension()), Plan::FILE_TYPES, true)) {
-                    $fail('Upload the plan as a PDF, JPG, PNG or TIFF.');
-                }
-            }],
+            // Digital Plotting: the plan file was optional (user, 2026-11-16). It is now Stage 1 step 2, the Raw Upload, and
+            // required (Kunle, 2026-12-02; on the portal too since the user's "we have to update the portal too", same day);
+            // raw survey data (CSV, TXT, DXF, ZIP) is taken as well as a plan.
+            'plan_file'     => $digital
+                ? ['required', 'file', 'max:51200', function ($attr, $file, $fail) {
+                    if (! in_array(strtolower($file->getClientOriginalExtension()), Plan::RAW_FILE_TYPES, true)) {
+                        $fail('The raw upload can be a PDF, JPG, PNG, TIFF, CSV, TXT, DXF or ZIP.');
+                    }
+                }]
+                : ['required', 'file', 'max:25600', 'mimes:' . implode(',', Plan::FILE_TYPES), function ($attr, $file, $fail) {
+                    // mimes reads the contents; a wrong name is refused too.
+                    if (! in_array(strtolower($file->getClientOriginalExtension()), Plan::FILE_TYPES, true)) {
+                        $fail('Upload the plan as a PDF, JPG, PNG or TIFF.');
+                    }
+                }],
         ], [
             'unit.required'           => 'Choose the unit the plan is going to.',
             'checker_format.required' => 'Choose the format the checker receives the plotting in.',
             'checker_file.required'   => 'The plotting file for the checker was not made: plot the plan first, or send the traverse sheet.',
-            'plan_type.required'      => 'Choose the type: Final Survey Plan or Application Plan.',
+            'plan_type.required'      => 'The type is Application Plan.',
+            'plan_type.in'            => 'Stage 1 uploads the Application Plan; the Final Survey Plan is uploaded at stage 3.',
             'district.required'       => 'Choose the district.',
             'district.in'             => 'Choose a district from the list, or Other.',
             'district_other.required' => 'Specify the district.',
@@ -90,7 +100,7 @@ class SurveyPlanUploads
             'drawn_by_other.required' => "Type the name of who drew the plan.",
             'coord_system.required'   => 'Choose the coordinate system of the plan.',
             'coord_system.in'         => 'Choose the coordinate system of the plan: NTM (West, Mid or East Belt) or UTM (WGS 84).',
-            'plan_file.required'      => 'Upload the survey plan.',
+            'plan_file.required'      => $digital ? 'Add the raw upload (the raw survey data or the plan).' : 'Upload the survey plan.',
             'plan_file.mimes'         => 'Upload the plan as a PDF, JPG, PNG or TIFF.',
             'plan_file.max'           => 'The plan can be at most 25 MB.',
             'map_sheet_metric.in'     => 'Choose the Metric map sheet from the list.',
@@ -403,7 +413,7 @@ class SurveyPlanUploads
                             'uploaded_by_name'           => $account ? $account->name : $staff?->name,
                             'created_by'                 => $staff?->id,
                             'updated_by'                 => $staff?->id,
-                        ]);
+                        ] + ($this->hasSubmittedAt() ? ['submitted_at' => $this->holdsForStage1($fields, $account) ? null : now()] : []));
                         $plan->saveQuietly();
                         break;
                     } catch (QueryException $e) {
@@ -438,7 +448,8 @@ class SurveyPlanUploads
                         'by_name'               => $account ? $account->name : $staff?->name,
                     ]);
                 }
-                $this->notifyUnit($plan, $staff?->id, $checkFormat);
+                // A KLAES digital plan is told to the unit at Stage 1 step 4 (submit()), not now.
+                if ($plan->isSubmitted()) $this->notifyUnit($plan, $staff?->id, $checkFormat);
 
                 return $plan;
             });
@@ -450,6 +461,29 @@ class SurveyPlanUploads
         Log::info('Survey plan uploaded', ['ref' => $plan->upload_ref, 'unit' => $plan->unit, 'source' => $plan->source]);
 
         return $plan;
+    }
+
+    /**
+     * Digital Upload, Stage 1 (Kunle, 2026-12-02): Plotting (COGO) → Raw Upload → Generate Plan → Upload. A digital plan
+     * stays with its surveyor until step 4, in KLAES and on the portal (user, 2026-12-02: "we have to update the portal
+     * too"); a manual plan goes to the unit when uploaded.
+     */
+    private function holdsForStage1(array $fields, ?SurveyorPortalAccount $account): bool
+    {
+        return ($fields['plan_method'] ?? null) === Plan::METHOD_DIGITAL;
+    }
+
+    private function hasSubmittedAt(): bool
+    {
+        static $has;
+
+        return $has ??= \Illuminate\Support\Facades\Schema::connection('sqlsrv')->hasColumn('survey_plan_uploads', 'submitted_at');
+    }
+
+    /** Stage 1 step 4 sent a digital plan to its unit: tell the unit now, as an upload is told. */
+    public function notifySubmitted(Plan $plan, ?int $by): void
+    {
+        $this->notifyUnit($plan, $by, optional($plan->latestFile(\App\Models\Survey\SurveyPlanFile::KIND_PLOTTED))->note);
     }
 
     /** The unit's role holders (Survey - GKN or Survey - Examination/Verification). */

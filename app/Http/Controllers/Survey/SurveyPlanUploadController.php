@@ -151,6 +151,12 @@ class SurveyPlanUploadController extends Controller
             }
         }
 
+        if (! $plan->isSubmitted()) {
+            // Digital Upload (Kunle, 2026-12-02): plotting and raw upload done; Generate Plan and Upload are on its page.
+            return redirect()->route('survey-module.survey-plans.show', $plan)
+                ->with('success', "{$plan->upload_ref} saved: Plotting and Raw Upload done. Now Generate Plan (step 3) and Upload it (step 4) to send it to {$plan->unit}." . $also);
+        }
+
         return redirect()->route('survey-module.survey-plans.index', ['method' => $method])
             ->with('success', "{$plan->upload_ref} " . ($plan->isDigital() ? 'plotted' : 'uploaded') . " and sent to {$plan->unit}." . $also);
     }
@@ -173,6 +179,10 @@ class SurveyPlanUploadController extends Controller
     /** A unit's list, the SG/DSG signing list (stage 3 and 4) or the portal's uploads. */
     private function scoped($q, ?string $unit, ?string $scope)
     {
+        // A KLAES digital plan still with its surveyor (Stage 1 steps 2-4, 2026-12-02) is not on the unit's lists yet.
+        $q->when(($unit || $scope) && \Illuminate\Support\Facades\Schema::connection('sqlsrv')->hasColumn('survey_plan_uploads', 'submitted_at'),
+            fn ($w) => $w->whereNotNull('submitted_at'));
+
         return $q->when($unit, fn ($w) => $w->where('unit', $unit))
             ->when($scope === 'signing', fn ($w) => $w->where('stage', '>=', Plan::STAGE_FINAL))
             ->when($scope === 'portal', fn ($w) => $w->where('source', 'portal'));
@@ -218,6 +228,10 @@ class SurveyPlanUploadController extends Controller
     /** Geo-informatics > Digital Map (CR 201102026 item 1h): the Digital Plotting map on its own, as a tool. */
     public function digitalMap()
     {
+        // A department's GIS map (Change Request 02122026 item 9) opens for that department (and a Super Admin) only.
+        $area = \App\Services\Survey\GisAreas::fromUrl(request('url'));
+        abort_unless(\App\Services\Survey\GisAreas::canUse(auth()->user(), $area), 403, 'This is the ' . \App\Services\Survey\GisAreas::AREAS[$area]['label'] . ' map: ask for access to its GIS.');
+
         return view('survey_module.survey_plans.digital_map');
     }
 
@@ -313,6 +327,9 @@ class SurveyPlanUploadController extends Controller
             'coordSystem' => $plan->coord_system ?: '26332',
             'coordSystemLabel' => $plan->coord_system_label ?: Plan::COORD_SYSTEMS['26332'],
             'printGraphics' => $this->printGraphicsFor($plan, 'application'),
+            // Checked By / Passed By, signed at stage 2 (2026-12-02): name and image on their lines.
+            'signatures' => \App\Models\Survey\SurveyPlanSignature::installed()
+                ? collect(\App\Models\Survey\SurveyPlanSignature::SLOTS)->mapWithKeys(fn ($l, $k) => [$k => $plan->signatureIn($k)])->all() : [],
             'roadSides' => \App\Services\Survey\PlanAccessRoad::selected($plan),
             'roadStyle' => \App\Services\Survey\PlanAccessRoad::style($plan),
         ]);
@@ -398,6 +415,10 @@ class SurveyPlanUploadController extends Controller
     {
         $PP = \App\Models\Survey\SurveyPublicPlan::class;
         $AP = \App\Models\Survey\SurveyApplicationPlan::class;
+        // The Final Survey Plan comes at stage 3, after the check (Kunle, 2026-12-02).
+        if (! $plan->isStageDone(Plan::STAGE_CORRECTION)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['plan' => "{$plan->upload_ref} has not been checked yet: generate the Application Plan."]);
+        }
         abort_unless($PP::installed(), 404);
         $rules = [];
         foreach (array_keys($PP::FIELDS) as $k) {
@@ -495,6 +516,10 @@ class SurveyPlanUploadController extends Controller
     {
         $AP = \App\Models\Survey\SurveyApplicationPlan::class;
         abort_unless($AP::installed(), 404);
+        // Application Plan only before the check is done; from stage 3 only the Final Survey Plan (Kunle, 2026-12-02).
+        if ($plan->isStageDone(Plan::STAGE_CORRECTION)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['plan' => "{$plan->upload_ref} is past the check: generate the Final Survey Plan instead."]);
+        }
         $rules = [];
         foreach (array_keys($AP::FIELDS) as $k) {
             $rules[$k] = ['nullable', 'string', 'max:' . (in_array($k, ['address', 'location', 'purpose'], true) ? 300 : 120)];
@@ -578,7 +603,7 @@ class SurveyPlanUploadController extends Controller
 
     public function show(Plan $plan)
     {
-        $plan->load(['files', 'referenceBeacons']);
+        $plan->load(array_merge(['files', 'referenceBeacons'], \App\Models\Survey\SurveyPlanSignature::installed() ? ['signatures'] : []));
         $u = Auth::user();
 
         return view('survey_module.survey_plans.show', [
@@ -587,6 +612,9 @@ class SurveyPlanUploadController extends Controller
             'canSign'  => Stages::isSigner($u, $plan),
             'canFinal' => Stages::isStaffUploader($u, $plan),
             'canReset' => Stages::canReset($u, $plan),
+            // Stage 2 Sign (2026-12-02): which slots this user may sign, and their own signature image.
+            'canSlot'  => collect(\App\Models\Survey\SurveyPlanSignature::SLOTS)->mapWithKeys(fn ($l, $k) => [$k => Stages::canSignSlot($u, $plan, $k)])->all(),
+            'mySigner' => $u ? Stages::signerOf($u) : null,
             'traverse' => app(\App\Services\Survey\PlanTraverseSheet::class)->lines($plan),
         ]);
     }
@@ -601,16 +629,53 @@ class SurveyPlanUploadController extends Controller
             'note'            => 'nullable|required_if:check_result,corrections|string|max:2000',
             'markups'         => 'array|max:20',
             'correction_file' => 'nullable|file|max:25600',
+            'signed_file'     => 'nullable|file|max:25600',
         ], [
             'check_location.required' => 'Say whether the map falls on location.',
             'check_result.required'   => 'Say whether there are corrections.',
             'note.required_if'        => 'Say what has to be corrected.',
         ]);
         if ($r->input('check_result') === 'corrections' && $r->hasFile('correction_file')) $stages->checkFile($r->file('correction_file'), 'correction_file');
+        $none = $r->input('check_result') === 'none';
         $stages->check($plan, Auth::user(), (string) $r->input('check_result'), (string) $r->input('check_location'), $r->input('note'),
-            (array) $r->input('markups', []), $r->file('correction_file'));
+            (array) $r->input('markups', []), $r->file($none ? 'signed_file' : 'correction_file'));
 
         return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', "{$plan->upload_ref} checked and sent back to {$plan->uploaded_by_name} for the final survey plan.");
+    }
+
+    /** Stage 1 step 4 of a KLAES digital plan (2026-12-02): upload the Application Plan; it goes to the unit. */
+    public function submit(Request $r, Plan $plan, Stages $stages)
+    {
+        abort_unless(Stages::isStaffUploader(Auth::user(), $plan), 403, 'Only the surveyor who plotted the plan can send it.');
+        $r->validate(['application_file' => 'required|file|max:25600', 'note' => 'nullable|string|max:2000'],
+            ['application_file.required' => 'Choose the Application Plan to upload.']);
+        $stages->submit($plan, Auth::user(), $r->file('application_file'), $r->input('note'));
+
+        return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', "{$plan->upload_ref} sent to {$plan->unit} for checking.");
+    }
+
+    /** Stage 2 step 3 (2026-12-02): sign Checked By / Passed By after the signer's password or email OTP. JSON. */
+    public function signSlot(Request $r, Plan $plan, string $slot, Stages $stages)
+    {
+        $d = $r->validate(['method' => 'required|in:password,email', 'password' => 'nullable|string|max:200', 'otp' => 'nullable|string|max:10']);
+        $row = $stages->signSlot($plan, Auth::user(), $slot, $d['method'], $d['otp'] ?? null, $d['password'] ?? null);
+
+        return response()->json(['ok' => true, 'name' => $row->signer_name, 'rank' => $row->signer_rank, 'image' => $row->image,
+            'at' => $row->signed_at?->format('d M Y H:i'), 'message' => \App\Models\Survey\SurveyPlanSignature::SLOTS[$slot] . " signed by {$row->signer_name}."]);
+    }
+
+    public function unsignSlot(Plan $plan, string $slot, Stages $stages)
+    {
+        $stages->unsignSlot($plan, Auth::user(), $slot);
+
+        return response()->json(['ok' => true]);
+    }
+
+    public function signOtp(Plan $plan, string $slot, Stages $stages)
+    {
+        $res = $stages->signOtp($plan, Auth::user(), $slot);
+
+        return response()->json($res, ($res['success'] ?? false) ? 200 : 422);
     }
 
     /** Stage Reset (user, 2026-11-22): set a done stage back, with the stages after it; a reason is required. */

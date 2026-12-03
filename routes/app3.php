@@ -99,7 +99,7 @@ Route::post('land-recommendations/client-log', [\App\Http\Controllers\LandRecomm
 Route::middleware(['auth'])->group(function () {
 
     Route::get('/consolidated-reports/{report}', [\App\Http\Controllers\ConsolidatedReportController::class, 'export'])
-        ->where('report', 'bill-balance|valuation|consent|st-fc|st-commissioning|st-applications|st-rofo|sltr-rofo')
+        ->where('report', 'bill-balance|valuation|consent|st-fc|st-commissioning|st-applications|st-rofo|sltr-rofo|legal-search')
         ->name('consolidated-reports.export');
 
     // Mortgage Table Routes
@@ -382,6 +382,8 @@ Route::middleware(['auth'])->group(function () {
         // need. POST rather than PUT: the form carries file uploads, so it is multipart.
         Route::post('/{id}/update', [PlotSubdivisionController::class, 'update'])->name('update')->where('id', '[0-9]+');
         Route::get('/find-by-file/{fileNumber}', [PlotSubdivisionController::class, 'findByFileNo'])->name('find-by-file');
+        // One Subdivision per mother file (2026-12-02): the form asks as soon as the file is picked.
+        Route::get('/check-duplicate', [PlotSubdivisionController::class, 'checkDuplicate'])->name('check-duplicate');
         Route::delete('/{id}', [PlotSubdivisionController::class, 'destroy'])->name('destroy')->where('id', '[0-9]+');
     });
 

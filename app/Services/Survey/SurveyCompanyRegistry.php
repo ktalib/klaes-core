@@ -215,6 +215,125 @@ class SurveyCompanyRegistry
         }
     }
 
+    /*
+     | Manual Assign Beacon Prefix (user, 2026-12-02): the single letters F, J, L, M, N, O, P, Q, U, V, W, X and Y were left
+     | out of the list of prefixes given to us, so they can go to companies by hand (e.g. to the companies given AA-AE).
+     | As with Land FC's "Use a missing serial number", the officer picks; the system never hands them out by itself
+     | (nextBeaconLetters still starts at AA). Every prefix, picked or typed, is checked for duplicates first.
+     */
+
+    /** Single letters (A-Z) that no company, issued beacon, pool or Beacon Prefix row holds: the "missing" prefixes. */
+    public function missingLetters(): array
+    {
+        $db = $this->db();
+        $schema = Schema::connection('sqlsrv');
+        $held = array_fill_keys(array_map(fn ($v) => mb_strtoupper(trim((string) $v)),
+            $db->table('survey_companies')->whereNotNull('beacon_letters')->pluck('beacon_letters')->all()), true);
+        if ($schema->hasTable('survey_beacon_numbers')) {
+            $held += array_fill_keys($db->table('survey_beacon_numbers')->whereNull('deleted_at')
+                ->selectRaw("DISTINCT UPPER(LEFT(beacon_series, CHARINDEX('|', beacon_series + '|') - 1)) AS p")->pluck('p')->all(), true);
+        }
+        if ($schema->hasTable('survey_beacon_pool')) {
+            $held += array_fill_keys($db->table('survey_beacon_pool')->distinct()->pluck('prefix')->map(fn ($v) => mb_strtoupper($v))->all(), true);
+        }
+        if ($schema->hasTable('survey_beacon_prefixes')) {
+            $held += array_fill_keys($db->table('survey_beacon_prefixes')->pluck('prefix')->map(fn ($v) => mb_strtoupper(trim((string) $v)))->all(), true);
+        }
+
+        return array_values(array_filter(range('A', 'Z'), fn ($l) => ! isset($held[$l])));
+    }
+
+    /**
+     * Who already holds a prefix, as a sentence, or null when it is free. $companyId: the company it is meant for (its
+     * own prefix, and beacons issued to it under that prefix, do not count against it).
+     */
+    public function prefixTakenBy(string $letters, ?int $companyId = null): ?string
+    {
+        $letters = mb_strtoupper(trim($letters));
+        $db = $this->db();
+        $schema = Schema::connection('sqlsrv');
+
+        $other = $db->table('survey_companies')->whereRaw('UPPER(LTRIM(RTRIM(beacon_letters))) = ?', [$letters])
+            ->when($companyId, fn ($q) => $q->where('id', '<>', $companyId))->first(['id', 'name']);
+        if ($other) return "{$letters} is already the prefix of {$other->name}.";
+
+        // Beacons already issued under it (prefix|suffix series) to someone else, or to no company.
+        if ($schema->hasTable('survey_beacon_numbers')) {
+            $issued = $db->table('survey_beacon_numbers as n')
+                ->leftJoin('survey_beacon_register as r', 'r.id', '=', 'n.survey_beacon_register_id')
+                ->whereNull('n.deleted_at')
+                ->where('n.beacon_series', 'like', str_replace(['[', '%', '_'], ['[[]', '[%]', '[_]'], $letters) . '|%')
+                ->when($companyId && $schema->hasColumn('survey_beacon_register', 'company_id'),
+                    fn ($q) => $q->where(fn ($w) => $w->whereNull('r.company_id')->orWhere('r.company_id', '<>', $companyId)))
+                ->selectRaw('COUNT(*) AS n, MAX(r.company_name) AS company')->first();
+            if ($issued && (int) $issued->n > 0) {
+                return "{$letters} is already on " . number_format((int) $issued->n) . ' issued beacon number(s)' . ($issued->company ? " ({$issued->company})" : '') . '.';
+            }
+        }
+
+        if ($schema->hasTable('survey_beacon_pool') && $db->table('survey_beacon_pool')->where('prefix', $letters)->exists()) {
+            return "{$letters} is a Public Beacon Pool prefix.";
+        }
+        if ($schema->hasTable('survey_beacon_prefixes')
+            && $db->table('survey_beacon_prefixes')->whereRaw('UPPER(LTRIM(RTRIM(prefix))) = ?', [$letters])->exists()) {
+            return "{$letters} is on the Beacon Prefix list (Configurable Entries > Survey).";
+        }
+
+        return null;
+    }
+
+    /**
+     * Give an approved company a prefix by hand: a missing single letter, or one typed (one to three letters). Its old
+     * prefix is freed; beacons already issued under the old one keep their numbers. Returns [company, old prefix].
+     */
+    public function assignPrefix(int $id, string $letters, ?string $reason = null): array
+    {
+        $letters = mb_strtoupper(trim($letters));
+        if (! preg_match('/^[A-Z]{1,3}$/', $letters)) {
+            throw ValidationException::withMessages(['letters' => 'The prefix is one to three letters (A-Z).']);
+        }
+
+        [$company, $old] = $this->db()->transaction(function () use ($id, $letters) {
+            $company = $this->db()->table('survey_companies')->where('id', $id)->lockForUpdate()->first();
+            abort_unless($company, 404);
+            if ($company->status !== self::APPROVED) {
+                throw ValidationException::withMessages(['letters' => "{$company->name} is not approved; a prefix is given when it is approved."]);
+            }
+            $old = trim((string) $company->beacon_letters);
+            if (mb_strtoupper($old) === $letters) {
+                throw ValidationException::withMessages(['letters' => "{$letters} is already {$company->name}'s prefix."]);
+            }
+            if ($why = $this->prefixTakenBy($letters, $id)) {
+                throw ValidationException::withMessages(['letters' => $why . ' Choose another prefix.']);
+            }
+            $this->db()->table('survey_companies')->where('id', $id)->update([
+                'beacon_letters' => $letters, 'updated_by' => Auth::id(), 'updated_at' => now(),
+            ]);
+
+            return [$this->db()->table('survey_companies')->where('id', $id)->first(), $old];
+        });
+
+        app(\App\Services\AuditService::class)->logAction('Assign Beacon Prefix', 'SurveyCompany', $id,
+            ['beacon_letters' => $old ?: null], ['beacon_letters' => $letters],
+            "Beacon prefix of {$company->name}: " . ($old ?: 'none') . " -> {$letters}" . ($reason ? ". Reason: {$reason}" : ''));
+        Log::info('Survey company beacon prefix assigned', ['company' => $id, 'from' => $old ?: null, 'to' => $letters, 'by' => Auth::id()]);
+
+        return [$company, $old];
+    }
+
+    /** Beacons issued under each company prefix (live numbers of its series), keyed by the upper-case prefix. */
+    public function issuedByPrefix(array $prefixes): array
+    {
+        $prefixes = array_values(array_filter(array_map(fn ($p) => mb_strtoupper(trim((string) $p)), $prefixes)));
+        if (! $prefixes || ! Schema::connection('sqlsrv')->hasTable('survey_beacon_numbers')) return [];
+        $rows = $this->db()->table('survey_beacon_numbers')->whereNull('deleted_at')
+            ->selectRaw("UPPER(LEFT(beacon_series, CHARINDEX('|', beacon_series + '|') - 1)) AS p, COUNT(*) AS n")
+            ->groupByRaw("UPPER(LEFT(beacon_series, CHARINDEX('|', beacon_series + '|') - 1))")->get();
+        $want = array_flip($prefixes);
+
+        return $rows->filter(fn ($r) => isset($want[$r->p]))->mapWithKeys(fn ($r) => [$r->p => (int) $r->n])->all();
+    }
+
     private static function duplicateKey(?string $value): string
     {
         return preg_replace('/[^A-Z0-9]/', '', mb_strtoupper((string) $value));

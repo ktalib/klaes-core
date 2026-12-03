@@ -172,6 +172,11 @@ class PlotSubdivisionController extends Controller
          | a silently short one is not.
          */
         $validator->after(function ($validator) use ($request) {
+            // One Subdivision per mother file (user, 2026-12-02); checked again, locked, in the save below.
+            if ($live = PlotSubdivisionApplication::liveFor($request->input('file_no'))) {
+                $validator->errors()->add('file_no', $live->duplicateMessage());
+            }
+
             $declared = (int) $request->input('num_plots');
             $received = count((array) $request->input('plot_sizes', []));
 
@@ -194,6 +199,15 @@ class PlotSubdivisionController extends Controller
 
         DB::connection('sqlsrv')->beginTransaction();
         try {
+            // The same check, holding the match until commit: a second capture of the file
+            // saved at the same moment waits here and is then refused.
+            if ($live = PlotSubdivisionApplication::liveFor($request->file_no, null, true)) {
+                DB::connection('sqlsrv')->rollBack();
+                Log::warning('Subdivision capture refused: the mother file already has one', ['file_no' => $request->file_no, 'existing' => $live->id]);
+
+                return response()->json(['success' => false, 'message' => $live->duplicateMessage(), 'errors' => ['file_no' => [$live->duplicateMessage()]]], 422);
+            }
+
             $application = PlotSubdivisionApplication::create([
                 // Which sidebar raised this. Both open the same register, and until this
                 // column existed only the page title knew the difference.
@@ -381,6 +395,17 @@ class PlotSubdivisionController extends Controller
             ], 422);
         }
 
+        // Once commissioned, never commissioned again (Change Request 02122026 item 2, user 2026-12-03): plots that turn
+        // up later are added through Parcel Update - Legacy with this mother file as the backfill, and then show under it
+        // in Land Recommendation's mother file batch. The re-opening below is no longer reached.
+        if ($fullyCommissioned) {
+            return response()->json([
+                'success' => false,
+                'message' => "{$record->file_no} is already commissioned ({$commissioned} plots), so it cannot be re-opened or commissioned again. "
+                    . 'Add the other plots through Parcel Update - Legacy (Subdivision), with ' . trim((string) $record->file_no) . ' as the mother file.',
+            ], 422);
+        }
+
         // Rows in the order they were written, which is the order they are commissioned in.
         $existing = DB::connection('sqlsrv')->table('plot_application_sizes')
             ->where('application_id', $record->id)
@@ -439,6 +464,12 @@ class PlotSubdivisionController extends Controller
             // commissioning starts, what was retired); it cannot be swapped under them.
             if ($commissioned > 0 && strcasecmp(trim((string) $request->input('file_no')), trim((string) $record->file_no)) !== 0) {
                 $validator->errors()->add('file_no', 'Plots have already been commissioned from ' . $record->file_no . ', so the file number cannot be changed.');
+            }
+
+            // Changed to another mother file: not one that already has a Subdivision (user, 2026-12-02).
+            if (strcasecmp(trim((string) $request->input('file_no')), trim((string) $record->file_no)) !== 0
+                && ($live = PlotSubdivisionApplication::liveFor($request->input('file_no'), $record->id))) {
+                $validator->errors()->add('file_no', $live->duplicateMessage());
             }
 
             $declared = (int) $request->input('num_plots');
@@ -844,6 +875,20 @@ class PlotSubdivisionController extends Controller
         ]);
 
         return response()->json(['success' => true, 'message' => 'KAMMA/Physical Planning status updated.']);
+    }
+
+    /**
+     * Does this mother file already have a Subdivision? Asked by the capture form as soon as
+     * the file is picked (user, 2026-12-02: no duplicates). $except: the application being
+     * edited. The save checks again and is the one that decides.
+     */
+    public function checkDuplicate(Request $request): JsonResponse
+    {
+        $live = PlotSubdivisionApplication::liveFor(mb_substr((string) $request->query('file_no', ''), 0, 100), (int) $request->query('except', 0) ?: null);
+
+        return response()->json($live
+            ? ['duplicate' => true, 'id' => $live->id, 'status' => $live->status, 'message' => $live->duplicateMessage()]
+            : ['duplicate' => false]);
     }
 
     public function findByFileNo(string $fileNo): JsonResponse

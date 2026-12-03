@@ -690,6 +690,34 @@ return [
             'fallback' => 'KN-MLPP-SG: [Company] is ready for surveyor registration. Prefix [Prefix].',
         ],
 
+        SmsSetting::KEY_SURVEY_COMPANY_PREFIX_CHANGED => [
+            // Manual Assign Beacon Prefix (user, 2026-12-02): on, as the user asked for the company to be told.
+            'sender' => 'department',
+            'group' => 'Surveyor Portal',
+            'label' => 'Survey company beacon prefix changed',
+            'audience' => 'applicant',
+            'recipient' => 'The company contact, when the SG / DSG gives the company a new beacon prefix.',
+            'default_enabled' => true,
+            'tokens' => ['Company', 'Prefix', 'Old'],
+            'sample' => ['Company' => 'Peak Profile Surveys', 'Prefix' => 'F', 'Old' => 'AA'],
+            'template' => 'KN-MLPP-SG: [Company], your beacon prefix is now [Prefix] (was [Old]). Use [Prefix] for new beacons; beacons already issued keep their numbers.',
+            'fallback' => 'KN-MLPP-SG: [Company], your new beacon prefix is [Prefix].',
+        ],
+
+        SmsSetting::KEY_SURVEY_BEACON_DELETED => [
+            // Kunle, 2026-12-02 ("Beacon delete update"): the surveyor may not have asked for the delete, so he is told.
+            'sender' => 'department',
+            'group' => 'Surveyor Portal',
+            'label' => 'Beacon request deleted (to the surveyor)',
+            'audience' => 'applicant',
+            'recipient' => 'The surveyor who made the request, when the SG / DSG deletes it.',
+            'default_enabled' => true,
+            'tokens' => ['Ref', 'Reason'],
+            'sample' => ['Ref' => 'BRQ-2026-0007', 'Reason' => 'Requested twice'],
+            'template' => 'KN-MLPP-SG: your beacon request [Ref] was deleted by the Office of the Surveyor General. Reason: [Reason]. If you did not ask for this, contact the office.',
+            'fallback' => 'KN-MLPP-SG: your beacon request [Ref] was deleted. Contact the Office of the Surveyor General.',
+        ],
+
         SmsSetting::KEY_SURVEY_BEACON_REQUEST => [
             // CR 03112026: Surveyor General's Office portal. Ships off, like every message here.
             'sender' => 'staff',

@@ -145,6 +145,12 @@ Route::prefix('kn-mlpp-sg')->name('surveyor-portal.')->group(function () {
                 Route::get('gis-tables/{layer}/rows', [\App\Http\Controllers\Survey\GisTablesController::class, 'rows'])->where('layer', '[a-z-]+')->middleware('throttle:240,1')->name('gis-tables.rows');
                 Route::get('gis-tables/{layer}/export', [\App\Http\Controllers\Survey\GisTablesController::class, 'export'])->where('layer', '[a-z-]+')->middleware('throttle:60,1')->name('gis-tables.export');
                 Route::get('gis-tables/{layer}/{fid}', [\App\Http\Controllers\Survey\GisTablesController::class, 'feature'])->where('layer', '[a-z-]+')->whereNumber('fid')->middleware('throttle:240,1')->name('gis-tables.feature');
+                // Digital Upload, Stage 1 steps 3 and 4 on the portal (2026-12-02): Generate Plan, then Upload.
+                Route::get('lookup-file', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'lookupFile'])->middleware('throttle:60,1')->name('lookup-file');
+                Route::get('{plan}/application-plan/edit', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'applicationPlanForm'])->whereNumber('plan')->name('application-plan.edit');
+                Route::post('{plan}/application-plan', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'saveApplicationPlan'])->whereNumber('plan')->middleware('throttle:30,1')->name('application-plan.save');
+                Route::get('{plan}/application-plan', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'applicationPlan'])->whereNumber('plan')->name('application-plan');
+                Route::post('{plan}/submit', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'submit'])->whereNumber('plan')->middleware('throttle:20,1')->name('submit');
                 Route::get('{plan}', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'show'])->whereNumber('plan')->name('show');
                 Route::post('{plan}/final', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'final'])->whereNumber('plan')->middleware('throttle:20,1')->name('final');
                 Route::get('{plan}/files/{file}', [\App\Http\Controllers\SurveyorPortal\SurveyPlanController::class, 'stageFile'])->whereNumber(['plan', 'file'])->name('stage-file');

@@ -343,7 +343,7 @@
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="survey-gis">
           {{-- Digital Map (CR 201102026 item 1h): the Digital Plotting map as a tool. --}}
-          <a href="{{ route('survey-module.tools.digital-map') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') && ! in_array(request('url'), ['cadastral', 'pp', 'kamma', 'kadca'], true) ? 'active' : '' }}">
+          <a href="{{ route('survey-module.tools.digital-map') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') && ! in_array(request('url'), ['cadastral', 'pp', 'kamma', 'kadca', 'sltr', 'st'], true) ? 'active' : '' }}">
             <i data-lucide="map" class="h-3.5 w-3.5 text-pink-400"></i>
             <span>Digital Map</span>
           </a>

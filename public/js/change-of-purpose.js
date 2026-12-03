@@ -845,8 +845,13 @@
         var modalContainer = document.querySelector('#generateModal [x-data="fileNumberGenerator()"]');
         var component = modalContainer && modalContainer._x_dataStack ? modalContainer._x_dataStack[0] : null;
         if (component) {
-            component.applicationType = 'change_of_purpose';
+            // The id first: the applicationType watcher keeps Change of Purpose only once it is linked.
             component.changeOfPurposeAppId = data.id;
+            component.applicationType = 'change_of_purpose';
+            // The pop-up's Selected Application card (2026-12-03: it showed dashes).
+            component.copApplicantName = data.applicant_name || '';
+            component.copCurrentLandUse = data.land_use || '';
+            component.copNewPurpose = data.purpose || '';
             component.originalFileNo = data.file_no || '';
             component.newPurpose = data.purpose || '';
             component.relatedFileNo = data.file_no || '';

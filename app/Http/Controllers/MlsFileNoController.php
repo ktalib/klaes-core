@@ -1670,8 +1670,11 @@ class MlsFileNoController extends Controller
         // The RC token is decided by the prefix the officer picked, not by the allocation
         // route, so it is read before anything else: a recertification commissioned as a
         // Direct Allocation is still a recertification, and so is a converted one.
+        // Except a Subdivision of an RC file (user, 2026-12-02: "Recertification (RC files) but
+        // the Subdivision"): its new files are the Subdivision's, so the Subdivision listing,
+        // and the Subdivision PRA row made at commissioning, find them.
         if (RecertificationFile::isRecertFileNumber($fileNumberOrPrefix)) {
-            return RecertificationFile::SOURCE_LABEL;
+            return $applicationType === 'subdivision' ? 'Subdivision' : RecertificationFile::SOURCE_LABEL;
         }
 
         // If application type is "conversion", always return "Conversion"
@@ -2431,6 +2434,10 @@ class MlsFileNoController extends Controller
 
             if ($deletedRefusal = $this->deletedParcelUpdateRefusal($validated)) {
                 return response()->json(['success' => false, 'message' => $deletedRefusal], 422);
+            }
+
+            if ($landRefusal = $this->parcelUpdateLandRefusal($validated, $request)) {
+                return response()->json(['success' => false, 'message' => $landRefusal], 422);
             }
 
             // The TP picker's "Other (specify)" row is a UI sentinel, not a TP number. The
@@ -3439,7 +3446,7 @@ class MlsFileNoController extends Controller
                     'tracking_id' => $trackingId,
                     'customer_type' => $validated['customer_type'],
                     'gender' => $validated['gender'] ?? null,
-                    // Loss of Documents numbers as a normal file, so only the stored tag differs.
+                    // Loss of Document numbers as a normal file, so only the stored tag differs.
                     'file_option' => !empty($validated['loss_of_document']) ? 'loss_of_document' : ($validated['file_option'] ?? 'normal'),
                     'created_by' => $commissionedBy,
                     'purpose_id' => $validated['purpose_id'] ?? null,
@@ -5063,6 +5070,47 @@ class MlsFileNoController extends Controller
         return null;
     }
 
+    /**
+     * Land FC's Parcel Update types pick land files only (Change Request 02122026 item 1): the
+     * drop-downs list land files only, and this holds on the server too, so a non-land mother or
+     * source file (KANGIS, SLTR, ST...) is refused before anything is minted. A duplex commits
+     * its stages through /internal/duplex-commission; its sources were checked when it was picked.
+     */
+    private function parcelUpdateLandRefusal(array $validated, Request $request): ?string
+    {
+        if ($request->is('internal/duplex-commission')) {
+            return null;
+        }
+
+        $links = [
+            'subdivision_app_id'       => [PlotSubdivisionApplication::class, 'Subdivision'],
+            'separation_app_id'        => [PlotSeparationApplication::class, 'Separation'],
+            'merger_app_id'            => [PlotMergerApplication::class, 'Merger'],
+            'change_of_purpose_app_id' => [ChangeOfPurposeApplication::class, 'Change of Purpose'],
+        ];
+
+        foreach ($links as $field => [$class, $label]) {
+            if (empty($validated[$field]) || !($app = $class::find((int) $validated[$field]))) {
+                continue;
+            }
+            $files = [$app->file_no];
+            if ($field === 'merger_app_id') {
+                $files = array_merge($files, DB::connection('sqlsrv')->table('plot_application_sizes')
+                    ->where('application_id', $app->id)
+                    ->where('application_type', 'merger')
+                    ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                    ->pluck('source_file_no')->all());
+            }
+            foreach ($files as $fileNo) {
+                if (trim((string) $fileNo) !== '' && !$this->isLandFile((string) $fileNo)) {
+                    return trim((string) $fileNo) . " is not a land file. A {$label} is commissioned on land files only, never a KANGIS, SLTR or ST file.";
+                }
+            }
+        }
+
+        return null;
+    }
+
     private function extensionApplicationRefusal(?string $fileNo, $appId = null): ?string
     {
         $fileNo = trim((string) $fileNo);
@@ -5098,21 +5146,7 @@ class MlsFileNoController extends Controller
      */
     private function isLandFile(string $fileNo): bool
     {
-        $fileNo = trim($fileNo);
-        if ($fileNo === '' || \App\Support\FileNumberLandUse::isKangisNumber($fileNo)
-            || preg_match('/^(KN|MNKL|GKN|ST|SLTR|SLRT|SIT|DCIV|LPCC)[\s\-]*\d|^(ST|SLTR|SLRT|SIT)-/i', $fileNo)) {
-            return false;
-        }
-
-        $registries = DB::connection('sqlsrv')->table('file_indexings')
-            ->whereRaw('UPPER(LTRIM(RTRIM(file_number))) = ?', [mb_strtoupper($fileNo)])
-            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
-            ->pluck('general_registry');
-        if ($registries->isEmpty()) {
-            return true;
-        }
-
-        return $registries->contains(fn ($r) => preg_match('/^LANDS?\s+REGISTRY$/i', trim((string) $r)) || trim((string) $r) === '');
+        return \App\Support\LandFile::is($fileNo);
     }
 
     /**
@@ -5145,6 +5179,93 @@ class MlsFileNoController extends Controller
                 $app->plot_no ? 'Plot ' . trim((string) $app->plot_no) : null,
                 trim((string) $app->district),
                 trim((string) $app->lga),
+            ]));
+            $results[strtoupper($fileNo)] = [
+                'id' => $fileNo,
+                'text' => $fileNo . ($detail !== '' ? ' — ' . $detail : ''),
+                'app_id' => $app->id,
+            ];
+        }
+
+        return response()->json(['results' => array_values($results)]);
+    }
+
+    /**
+     * Subdivision mother file dropdown (Land FC, user 2026-12-02): only the mother files of
+     * Subdivision applications made through the Parcel Update workflow, approved and with plots
+     * still to commission, so another file cannot be picked from the global selector. Select2
+     * format, searchable by file number, applicant or plot.
+     */
+    public function subdivisionMotherFiles(Request $request)
+    {
+        $term = mb_strtoupper(trim((string) $request->query('q', '')));
+
+        $apps = \App\Models\PlotSubdivisionApplication::query()
+            ->where('status', \App\Models\PlotSubdivisionApplication::STATUS_APPROVED)
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->when($term !== '', fn ($q) => $q->where(fn ($w) => $w
+                ->whereRaw('UPPER(file_no) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(applicant_name) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(file_title) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(plot_no) LIKE ?', ["%{$term}%"])))
+            ->orderByDesc('created_at')
+            ->limit(200)
+            ->get();
+
+        $results = [];
+        foreach ($apps as $app) {
+            $fileNo = trim((string) $app->file_no);
+            $left = $app->remainingPlots();
+            if ($fileNo === '' || isset($results[strtoupper($fileNo)]) || $left <= 0 || !$this->isLandFile($fileNo)) {
+                continue;
+            }
+            $detail = implode(' · ', array_filter([
+                trim((string) ($app->file_title ?: $app->applicant_name)),
+                $app->plot_no ? 'Plot ' . trim((string) $app->plot_no) : null,
+                trim((string) $app->district),
+                $left . ' of ' . (int) $app->num_plots . ' plots to commission',
+            ]));
+            $results[strtoupper($fileNo)] = [
+                'id' => $fileNo,
+                'text' => $fileNo . ($detail !== '' ? ' — ' . $detail : ''),
+                'app_id' => $app->id,
+            ];
+        }
+
+        return response()->json(['results' => array_values($results)]);
+    }
+
+    /**
+     * Separation mother file dropdown (Land FC, user 2026-12-02), as Subdivision: only files with an
+     * approved Separation under Parcel Update, not master-deleted and not yet commissioned.
+     */
+    public function separationMotherFiles(Request $request)
+    {
+        $term = mb_strtoupper(trim((string) $request->query('q', '')));
+
+        $apps = \App\Models\PlotSeparationApplication::query()
+            ->where('status', \App\Models\PlotSeparationApplication::STATUS_APPROVED)
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->when($term !== '', fn ($q) => $q->where(fn ($w) => $w
+                ->whereRaw('UPPER(file_no) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(applicant_name) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(file_title) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(plot_no) LIKE ?', ["%{$term}%"])))
+            ->orderByDesc('created_at')
+            ->limit(200)
+            ->get(['id', 'file_no', 'file_title', 'applicant_name', 'plot_no', 'district', 'num_plots']);
+
+        $results = [];
+        foreach ($apps as $app) {
+            $fileNo = trim((string) $app->file_no);
+            if ($fileNo === '' || isset($results[strtoupper($fileNo)]) || !$this->isLandFile($fileNo)) {
+                continue;
+            }
+            $detail = implode(' · ', array_filter([
+                trim((string) ($app->file_title ?: $app->applicant_name)),
+                $app->plot_no ? 'Plot ' . trim((string) $app->plot_no) : null,
+                trim((string) $app->district),
+                (int) $app->num_plots > 0 ? (int) $app->num_plots . ' plots' : null,
             ]));
             $results[strtoupper($fileNo)] = [
                 'id' => $fileNo,
@@ -5308,6 +5429,10 @@ class MlsFileNoController extends Controller
 
             if ($deletedRefusal = $this->deletedParcelUpdateRefusal($validated)) {
                 return response()->json(['success' => false, 'message' => $deletedRefusal], 422);
+            }
+
+            if ($landRefusal = $this->parcelUpdateLandRefusal($validated, $request)) {
+                return response()->json(['success' => false, 'message' => $landRefusal], 422);
             }
 
             // Extension in a batch: the same approved Plot Extension rule (2026-10-26).

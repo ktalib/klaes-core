@@ -43,6 +43,7 @@ class FirstChartingCheckController extends Controller
         $rows = null;
         $counts = [];
         if ($installed) {
+            $this->fillFromIndexing();
             $rows = Check::query()->with('creator')
                 ->where('check_type', $type)
                 ->when($search !== '', function ($q) use ($search) {
@@ -74,6 +75,56 @@ class FirstChartingCheckController extends Controller
             'landUses' => collect(\App\Support\FileNumberLandUse::LABELS)->map(fn ($l) => mb_strtoupper($l))->unique()->values()->all(),
             'canUploadPlan' => Docs::installed(),
         ]);
+    }
+
+    /**
+     * Entries saved before their file was indexed (user, 2026-12-02: "these shld automatically be updated once the files are
+     * indexed"): a blank File Title, Plot No. (records) or Land Use, and the missing indexing link, are filled from
+     * file_indexings and saved, so the list, its search and the card show them. Matched on the file-number string, or
+     * temp_file_no for a (T) file; the first live indexing of a number wins. Only blanks are filled: what was typed or
+     * backfilled before stays. Runs when the list opens; a failure is logged and never stops the page.
+     */
+    private function fillFromIndexing(): void
+    {
+        try {
+            $blank = fn ($col) => fn ($w) => $w->whereNull($col)->orWhereRaw("LTRIM(RTRIM($col)) = ''");
+            $need = Check::query()->whereNotNull('file_number')->whereRaw("LTRIM(RTRIM(file_number)) <> ''")
+                ->where(fn ($q) => $q->where($blank('file_title'))->orWhere($blank('plot_no'))->orWhere($blank('land_use'))->orWhereNull('file_indexing_id'))
+                ->get(['id', 'file_number', 'file_title', 'plot_no', 'land_use', 'file_indexing_id']);
+            if ($need->isEmpty()) return;
+
+            $key = fn ($v) => mb_strtoupper(trim((string) $v));
+            $by = [];
+            foreach ($need->map(fn ($r) => trim((string) $r->file_number))->unique()->chunk(500) as $nums) {
+                $found = DB::connection('sqlsrv')->table('file_indexings')
+                    ->where(fn ($w) => $w->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                    ->where(fn ($w) => $w->whereIn('file_number', $nums->values()->all())->orWhereIn('temp_file_no', $nums->values()->all()))
+                    ->orderBy('id')->get(['id', 'file_number', 'temp_file_no', 'file_title', 'plot_number', 'land_use_type']);
+                foreach ($found as $f) {
+                    foreach ([$f->file_number, $f->temp_file_no] as $k) {
+                        $k = $key($k);
+                        if ($k !== '' && ! isset($by[$k])) $by[$k] = $f;
+                    }
+                }
+            }
+
+            $filled = 0;
+            foreach ($need as $r) {
+                $f = $by[$key($r->file_number)] ?? null;
+                if (! $f) continue;
+                $set = [];
+                if (trim((string) $r->file_title) === '' && trim((string) $f->file_title) !== '') $set['file_title'] = mb_substr(trim($f->file_title), 0, 500);
+                if (trim((string) $r->plot_no) === '' && trim((string) $f->plot_number) !== '') $set['plot_no'] = mb_substr(trim($f->plot_number), 0, 100);
+                if (trim((string) $r->land_use) === '' && trim((string) $f->land_use_type) !== '') $set['land_use'] = mb_strtoupper(trim($f->land_use_type));
+                if (! $r->file_indexing_id) $set['file_indexing_id'] = $f->id;
+                if (! $set) continue;
+                Check::whereKey($r->id)->update($set);
+                $filled++;
+            }
+            if ($filled) \Illuminate\Support\Facades\Log::info('1st Charting Check: filled from indexing', ['entries' => $filled]);
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('1st Charting Check: fill from indexing failed', ['error' => $e->getMessage()]);
+        }
     }
 
     /** The picked file's Land Use, File Title and Plot No. from the records. READ ONLY. */

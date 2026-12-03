@@ -273,8 +273,9 @@
                     <input type="number" id="brIssueCount" min="1" max="{{ \App\Models\Survey\SurveyBeaconRegister::MAX_RANGE }}" value="4" oninput="brIssuePreview()" />
                 </div>
                 <div class="form-group">
-                    <label>Start Serial</label>
-                    <input type="text" id="brIssueStart" inputmode="numeric" maxlength="6" oninput="brIssueStartInput()" />
+                    {{-- Taken from the last issued, never typed (Kunle, 2026-12-02); the save checks it again. --}}
+                    <label>Start Serial <span class="helper-text" style="font-weight:400;">(from the last issued)</span></label>
+                    <input type="text" id="brIssueStart" inputmode="numeric" maxlength="6" readonly tabindex="-1" style="background:var(--gray-100);cursor:not-allowed;" />
                     <p class="helper-text" id="brIssueNextNote"></p>
                 </div>
                 {{-- Optional letter after the serial (user, 2026-11-09: "add the box for suffix too"), e.g. A0875A. Private only. --}}
@@ -1279,7 +1280,7 @@
                     + (pend >= d.next ? ' In the table up to ' + brIssueShowNo(prefix + brIssuePad(pend) + suffix) + '.' : '');
                 brIssueMode();
             })
-            .catch(function () { note.textContent = 'The last serial could not be checked; type the serial.'; });
+            .catch(function () { note.textContent = 'The last serial could not be checked; close and open Issue again.'; });
     }
     // Public: what the pool would give now, leaving out what is already in the table. Nothing is taken until Save.
     function brIssuePublicNext() {
@@ -1498,8 +1499,8 @@
         brIssueEl('brIssueSuffixBox').style.display = isPublic ? 'none' : '';
         brIssueEl('brIssueSuffix').value = '';
         var start = brIssueEl('brIssueStart');
-        start.readOnly = isPublic;
-        start.style.background = isPublic ? 'var(--gray-100)' : '';
+        start.readOnly = true;   // Public from the pool, Private from the last issued: never typed (2026-12-02)
+        start.style.background = 'var(--gray-100)';
         start.value = ''; brIssueStartTyped = false; brIssuePeek = null;
         brIssueEl('brIssuePrefix').value = '';
         brIssueSetLetters('');

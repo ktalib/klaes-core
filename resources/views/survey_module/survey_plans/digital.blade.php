@@ -10,7 +10,8 @@
   // Cadastral's e-Charting: GIS (?url=cadastral) and the charting desks' map tab (?url=cadastral-charting).
   $spdCadastral = str_starts_with((string) request('url'), 'cadastral');
   if ($spdCadastral) {
-      $PageTitle = 'e-Charting';
+      // A charting desk's map tab names its stage (Change Request 02122026 items 6-7).
+      $PageTitle = \App\Services\Survey\GisAreas::chartingLabel(\App\Services\Survey\GisAreas::chartingStage(request('url'), request('queue')));
       $PageDescription = 'Chart the plots on the map: draw a plot (or its sides) into the e-Charting layer; its corner points, lines and keys are made for you.';
   }
 @endphp
@@ -36,7 +37,7 @@
   @include('survey_module.survey_plans._plan_check', ['spcMode' => 'digital', 'spcSearchUrl' => route('survey-module.survey-plans.beacons')])
   {{-- Cadastral charts on the map and sends nothing (Kunle, 2026-11-29): no plan details, export or Plot and Send there. --}}
   @unless ($spdCadastral)
-  @include('survey_module.survey_plans._plan_details_klaes', ['no' => 4, 'withFile' => true, 'fileOptional' => true])
+  @include('survey_module.survey_plans._plan_details_klaes', ['no' => 4, 'withFile' => true, 'rawUpload' => true])
   @endunless
   @include('survey_module.survey_plans._plan_check_export', ['spcExportNo' => 5, 'spcExportGate' => true, 'spcExportHidden' => $spdCadastral])
   @unless ($spdCadastral)
@@ -45,7 +46,7 @@
   <div class="form-actions">
     <div class="left"><a class="btn btn-secondary" href="{{ route('survey-module.survey-plans.index', ['method' => 'digital']) }}"><i class="fas fa-times"></i> Close</a></div>
     @unless ($spdCadastral)
-    <div class="right"><button class="btn btn-success" type="submit"><i class="fas fa-paper-plane"></i> Plot and Send</button></div>
+    <div class="right"><button class="btn btn-success" type="submit"><i class="fas fa-floppy-disk"></i> Save (steps 1-2)</button></div>
     @endunless
   </div>
 </form>

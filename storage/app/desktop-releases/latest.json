@@ -1,11 +1,11 @@
 {
-  "version": "0.4.17",
-  "released": "2026-11-30",
+  "version": "0.4.18",
+  "released": "2026-12-03",
   "minimum_version": "",
-  "notes": "Versions: saves go to DEFAULT by themselves; the owner can Reconcile and Post; Version for when creating. e-Charting: Final red, Preliminary SLTR green / Conversion black, file-number labels, creator on hover; file numbers from indexed files only, Plot No. filled from the file. Symbology Unique values as ArcMap. Right-click Sketch menu while drawing.",
+  "notes": "\u2022 Map drop-down: Digital Plotting, Preliminary e-Charting, Final e-Charting, SLTR, ST, JSI PP. Each map lists its own layers, as the web department maps; the e-Charting maps chart into their own stage only.\n\u2022 SLTR, ST and JSI PP: Plot into offers the department's own layer first; the general Plotting layer shows there too.\n\u2022 Your own version: the map opens in the version KLAES made for you.\n\u2022 Previous / Next Extent on the Map Tools (keys < and >).\n\u2022 Absolute X, Y as ArcMap: a small box at the pointer, filled with its X, Y; metres, decimal degrees or DMS. A typed corner holds the sketch exactly there.\n\u2022 Delete Vertex in the sketch menu.\n\u2022 Plot menu: Lengths and bearings, a line's Length and Bearing, Overlap Report (greyed unless it overlaps another plot; opens by itself after a save that overlaps).\n\u2022 e-Charting sides labelled as the TDP; degrees where the upright text starts, here and on the plotting labels.\n\u2022 Labels tab: Other Options, Scale Range.\n\u2022 Preliminary e-Charting: Mark the plot (point). Sheet list: Other (specify).\n\u2022 The cadastral sheets: one row each, the group tick for all.\n\u2022 Original / Current Allottee filled by KLAES (read only). Start Editing back in the layer menu. A shape someone else drew is read only.",
   "installer": {
-    "url": "https://app.klaes.ng/downloads/desktop/KLAES-CORE-Survey-Desktop-Setup-0.4.17.exe",
-    "sha256": "5a8d167a35786daf6325c82ed2501fcfee82b740c3eac43defff712b6df484f0",
-    "size": 213760224
+    "url": "https://app.klaes.ng/downloads/desktop/KLAES-CORE-Survey-Desktop-Setup-0.4.18.exe",
+    "sha256": "5b3a0f98377a6503e3dcf7643987251486314fa56bd06883c2359b3e3595f18f",
+    "size": 213691128
   }
 }
