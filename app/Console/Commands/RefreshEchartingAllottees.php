@@ -28,7 +28,12 @@ class RefreshEchartingAllottees extends Command
             foreach ($rows as $f) {
                 if (! PlotAllottees::fileOf((array) $f->attribute_values)) continue;
                 $seen++;
-                $a = $allottees->refresh($f, ! $dry);
+                // Each change kept in DEFAULT's history as KLAES's own edit (user, 2026-12-03): before / after, so the
+                // versions see it and "why did this plot's allottee change" has an answer.
+                $a = $dry || ! \App\Services\Survey\Gdb\Versions::installed()
+                    ? $allottees->refresh($f, ! $dry)
+                    : app(\App\Services\Survey\Gdb\DefaultEdits::class)->run(null, 'Allottees refreshed from ' . PlotAllottees::fileOf((array) $f->attribute_values) . ' (nightly)',
+                        fn () => $allottees->refresh($f, true), true);
                 if ($a === null) continue;
                 $changed++;
                 $this->line(sprintf('#%d %s: %s / %s', $f->id, PlotAllottees::fileOf((array) $f->attribute_values), $a['original'] ?? '—', $a['current'] ?? '—'));

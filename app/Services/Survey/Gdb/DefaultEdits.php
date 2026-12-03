@@ -40,18 +40,21 @@ class DefaultEdits
         self::$rows[] = ['layer' => (int) $f->survey_feature_layer_id, 'id' => (int) $f->id, 'op' => $op, 'before' => $before, 'after' => $after];
     }
 
-    /** Runs the edit and writes it into DEFAULT's history; nothing is kept if either fails. */
-    public function run($user, string $note, callable $fn)
+    /**
+     * Runs the edit and writes it into DEFAULT's history; nothing is kept if either fails. $system: KLAES's own change
+     * (no person; e.g. the nightly allottee refresh), recorded as "KLAES".
+     */
+    public function run($user, string $note, callable $fn, bool $system = false)
     {
         if (self::$rows !== null) {
             return $fn();                                   // already inside one (a nested write)
         }
 
-        return DB::connection('sqlsrv')->transaction(function () use ($user, $note, $fn) {
+        return DB::connection('sqlsrv')->transaction(function () use ($user, $note, $fn, $system) {
             self::$rows = [];
             try {
                 $out = $fn();
-                app(Versions::class)->logDefaultEdit($user, $note, self::$rows);
+                app(Versions::class)->logDefaultEdit($user, $note, self::$rows, $system);
 
                 return $out;
             } finally {

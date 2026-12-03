@@ -788,13 +788,14 @@ class Versions
      *
      * @param array<int, array{layer:int, id:int, op:string, before:?array, after:?array}> $rows
      */
-    public function logDefaultEdit($user, string $note, array $rows): int
+    /** $system: KLAES itself made the change (the nightly allottee refresh, 2026-12-03), recorded as "KLAES", no person. */
+    public function logDefaultEdit($user, string $note, array $rows, bool $system = false): int
     {
         $rows = array_values(array_filter($rows, fn ($r) => $this->isRegistered((int) $r['layer'])));
         if (! $rows) {
             return 0;
         }
-        if (! $this->isSuperAdmin($user)) {
+        if (! $system && ! $this->isSuperAdmin($user)) {
             throw ValidationException::withMessages(['version' => 'DEFAULT is protected: only a Super Admin edits it directly.']);
         }
 

@@ -72,11 +72,17 @@ class PlotAllottees
         if (! $file) return null;
         $a = $this->forFile($file);
         if (($v['OriginalAllottee'] ?? null) === $a['original'] && ($v['CurrentAllottee'] ?? null) === $a['current']) return null;
+        $before = ['g' => $f->geometry, 'v' => (array) ($f->attribute_values ?: [])];
         $v['OriginalAllottee'] = $a['original'];
         $v['CurrentAllottee'] = $a['current'];
         if ($save) {
             $f->attribute_values = $v;
             $f->saveQuietly();
+            // In DEFAULT's history when a recording is running (the nightly refresh, 2026-12-03): saveQuietly skips the
+            // model events that note it.
+            if (\App\Services\Survey\Gdb\DefaultEdits::recording()) {
+                \App\Services\Survey\Gdb\DefaultEdits::note('update', $f, $before, ['g' => $f->geometry, 'v' => $v]);
+            }
         }
 
         return $a;
