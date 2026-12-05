@@ -1,6 +1,7 @@
 @extends('layouts.app')
 
 @push('styles')
+<link rel="stylesheet" href="{{ asset('css/record-state-versions.css') }}?v={{ @filemtime(public_path('css/record-state-versions.css')) }}">
 <style>
 /* Ensure SweetAlert2 popups always sit above all fixed overlays on this page
    (print-manager z-999999, batchPrintModal z-1000090, dropdown z-9999). */
@@ -10,11 +11,22 @@
 
 @section('content')
 @php
+    // Inline edit (Edit mode switch) on every table on this page. Off on the
+    // view-only Cadastral page and for anyone without edit on Letter of Grant (RofO);
+    // the save route enforces the same permission.
+    $rofoCanInlineEdit = ! in_array(request('url'), ['cadastral', 'survey'], true) && empty($ossViewOnly)
+        && \App\Support\InlineEdit::canEdit();
+@endphp
+@php
     // Resetting a print is a Super Admin action: it takes a letter that the system
     // says is on paper and declares it unprinted, which is a correction to the
     // record and not part of anyone's daily run. Read once here rather than per
     // row — assignedRoleNames() parses the assign_role list on every call.
     $canResetPrint = auth()->check() && auth()->user()->isSuperAdmin();
+    // Opened from the Cadastral sidebar (?url=cadastral): every RofO, view only. No
+    // Batch Print / Re-issuance, no row actions, no Batches tab. Unlike view=only (OSS)
+    // it does not narrow the list.
+    $rofoReadOnly = in_array(request('url'), ['cadastral', 'survey'], true);
 @endphp
 <div class="flex-1 overflow-auto bg-slate-50/60">
     @include('admin.header')
@@ -32,6 +44,11 @@
                             <input type="hidden" name="view" value="only">
                         @endif
                         <input type="hidden" name="tab" value="{{ $tab }}">
+                        {{-- Marks a search typed here, so the controller may move to the tab holding the file. --}}
+                        <input type="hidden" name="searched" value="1">
+                        @if($rofoReadOnly)
+                            <input type="hidden" name="url" value="cadastral">
+                        @endif
                         <i data-lucide="search" class="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 group-focus-within:text-blue-500 transition-colors"></i>
                         <input type="text"
                                name="search"
@@ -43,7 +60,7 @@
                         class="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 text-white font-bold rounded-xl hover:bg-emerald-700 transition shadow-lg shadow-emerald-200 whitespace-nowrap text-sm">
                         <i data-lucide="download" class="h-4 w-4"></i> Consolidated Report
                     </button>
-                    @if(!$ossViewOnly)
+                    @if(!$ossViewOnly && !$rofoReadOnly)
                     <button type="button" onclick="openBatchPrintModal()"
                         class="inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 text-white font-bold rounded-xl hover:bg-indigo-700 transition shadow-lg shadow-indigo-200 whitespace-nowrap text-sm">
                         <i data-lucide="printer" class="h-4 w-4"></i> Batch Print RofO
@@ -57,6 +74,7 @@
             </div>
 
             <!-- Statistics Cards -->
+            @if (! in_array(request('url'), ['cadastral', 'survey'], true)) {{-- no dashboard cards from the Cadastral sidebar (user, 2026-10-18) --}}
             <div class="grid grid-cols-1 md:grid-cols-2 {{ $ossViewOnly ? 'lg:grid-cols-3' : 'lg:grid-cols-4' }} gap-6 mb-10">
                 <!-- Daily OSS (first card, OSS view only) -->
                 @if($ossViewOnly)
@@ -172,8 +190,9 @@
                     </div>
                 </div>
             </div>
+            @endif
 
-            @php $tabBaseParams = array_filter(['search' => request('search'), 'view' => $ossViewOnly ? 'only' : null]); @endphp
+            @php $tabBaseParams = array_filter(['search' => request('search'), 'view' => $ossViewOnly ? 'only' : null, 'url' => $rofoReadOnly ? request('url') : null]); @endphp
             <div class="flex items-center gap-2 mb-4 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-sm w-full sm:w-max">
                 <a href="{{ route('land-rofos.index', $tabBaseParams + ['tab' => 'not_printed']) }}"
                    class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold transition {{ $tab === 'not_printed' ? 'bg-amber-500 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100' }}">
@@ -190,7 +209,7 @@
                 {{-- Batches list whole, one row each. On the tabs above a batch is a
                      collapsed row whose children are scattered across the pages behind
                      it, so expanding it there shows only the few that share this page. --}}
-                @if(($rofoBatchCount ?? 0) > 0)
+                @if(($rofoBatchCount ?? 0) > 0 && !$rofoReadOnly)
                 <a href="{{ route('land-rofos.index', $tabBaseParams + ['tab' => 'batches']) }}"
                    class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold transition {{ $tab === 'batches' ? 'bg-violet-600 text-white shadow-sm' : 'text-slate-500 hover:bg-slate-100' }}">
                     <i data-lucide="layers" class="h-4 w-4"></i>
@@ -283,7 +302,7 @@
                                         <span class="text-[10px] font-bold text-slate-400">&mdash;</span>
                                     @endif
                                 </td>
-                                <td class="px-6 py-4 text-slate-600 whitespace-nowrap">
+                                <td class="px-6 py-4 text-slate-600 whitespace-nowrap uppercase">
                                     @if($creator)
                                         {{-- Opens the shared profile card (js/user-profile-card.js). --}}
                                         <span class="upc-trigger" data-user-card data-user-id="{{ $creator->id }}"
@@ -294,7 +313,7 @@
                                 </td>
                                 <td class="px-6 py-4 text-slate-500 whitespace-nowrap text-xs">{{ $b->created_at ? \Carbon\Carbon::parse($b->created_at)->format('d/m/Y H:i') : '—' }}</td>
                                 <td class="px-6 py-4 text-right whitespace-nowrap" onclick="event.stopPropagation()">
-                                    @if($generated > 0)
+                                    @if($generated > 0 && !$rofoReadOnly)
                                         {{-- Only generated RofOs can be shown here; the counts say how
                                              many either button would actually put on paper.
 
@@ -334,10 +353,20 @@
                                                  double-quoted attribute at the first one and leave the browser with
                                                  `openBatchPrintManager(` — a parse error, and a dead button. @js
                                                  escapes them to &quot; so the handler survives the attribute. --}}
-                                            onclick="openBatchPrintManager(@js($b->rofo_batch_id))"
-                                            class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-violet-600 text-white text-[11px] font-bold rounded-lg hover:bg-violet-700 transition">
+                                            onclick="openBatchPrintManager(@js($b->rofo_batch_id), this, {{ (int) $generated }})"
+                                            class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-violet-600 text-white text-[11px] font-bold rounded-lg hover:bg-violet-700 transition disabled:opacity-60 disabled:cursor-wait">
                                             <i data-lucide="printer" class="h-3.5 w-3.5"></i> Print batch ({{ $generated }})
                                         </button>
+                                        {{-- Security paper codes for the whole batch from a range (CR 30102026 item 25). Codes go on
+                                             printed letters only, as the single entry does, so it opens once something is printed. --}}
+                                        @if($printed > 0)
+                                        <button type="button"
+                                            onclick="openBatchSecurityPaper(@js($b->rofo_batch_id))"
+                                            class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white text-red-700 border border-red-300 text-[11px] font-bold rounded-lg hover:bg-red-50 transition"
+                                            title="Enter the security paper codes for this batch's printed letters as one range">
+                                            <i data-lucide="hash" class="h-3.5 w-3.5"></i> Security paper codes
+                                        </button>
+                                        @endif
                                     @else
                                         <span class="text-[10px] text-slate-400 font-semibold">No RofO generated yet</span>
                                     @endif
@@ -369,6 +398,10 @@
                         {{ $tab === 'reissuance' ? 'Re-issued RofOs' : 'RoFO Management Records' }}
                         <span class="text-slate-400 normal-case tracking-normal font-medium">· {{ $tab === 'reissuance' ? 'Re-issuance' : ($tab === 'printed' ? 'Printed' : 'Not Printed') }}</span>
                     </h3>
+                    {{-- Filled by InlineBatchEdit.toggleHtml() once the script loads. --}}
+                    @if(! in_array(request('url'), ['cadastral', 'survey'], true) && empty($ossViewOnly))
+                        <div data-ibe-toggle-slot></div>
+                    @endif
                 </div>
                 <div class="overflow-x-auto">
                     <table class="w-full text-left min-w-[2000px] border-collapse">
@@ -399,10 +432,12 @@
                                 {{-- When the record was captured. Distinct from Date Generated
                                      further along, which is when the RofO was issued off it. --}}
                                 <th class="px-6 py-4 whitespace-nowrap">Date Created</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Updated By</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Date Updated</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Security Paper Code</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Date Generated</th>
                                 <th class="px-6 py-4 whitespace-nowrap text-green-600">Print Date</th>
-                                @if(!$ossViewOnly)
+                                @if(!$ossViewOnly && !$rofoReadOnly)
                                 <th class="px-6 py-4 text-right sticky right-0 bg-slate-50 border-l border-slate-200 z-10 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] whitespace-nowrap">Actions</th>
                                 @endif
                             </tr>
@@ -418,8 +453,20 @@
 
                             <tr class="hover:bg-slate-50/50 transition {{ $isOssRec ? 'bg-purple-50/30' : '' }}">
                                 <td class="px-4 py-2 text-center text-slate-500 whitespace-nowrap">{{ ($recommendations->currentPage() - 1) * $recommendations->perPage() + $loop->iteration }}</td>
-                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">
-                                    <div>{{ $rec->file_number }}</div>
+                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap" data-record-state-cell>
+                                    <div data-rsv-file-no>{{ $rec->file_number }}</div>
+                                    @php $recordVersion = (int) ($recordVersionCounts[$rec->id] ?? 1); @endphp
+                                    @if($recordVersion > 1)
+                                        <div class="rsv-label">
+                                            <button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"
+                                                data-rsv-entity="land_recommendation" data-rsv-id="{{ $rec->id }}"
+                                                data-rsv-version="{{ $recordVersion }}"
+                                                data-rsv-url="{{ route('land-recommendations.record-versions', $rec->id) }}"
+                                                title="Show the earlier versions of this record">
+                                                <i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span>
+                                            </button>
+                                        </div>
+                                    @endif
                                     @if(isset($rofoSerials[$rec->id]))
                                         @php $rofoSc = $rofoSerials[$rec->id]; @endphp
                                         <div style="display:flex; align-items:center; gap:5px; margin-top:3px; letter-spacing:normal;" title="Security Serial No.">
@@ -454,27 +501,28 @@
                                     @endif
                                 </td>
                                 <td class="px-4 py-2 text-slate-700 whitespace-nowrap">
-                                    <div>{{ $rec->applicant_name }}</div>
+                                    <div class="uppercase" data-rsv-col="applicant_name"{{ \App\Support\InlineEdit::attrs($rec, 'applicant_name', $rofoCanInlineEdit) }}>{{ $rec->applicant_name }}</div>
                                     @if(trim((string) $rec->applicant_phone) !== '')
                                         <button type="button" data-applicant-phone-action
                                                 data-phone="{{ $rec->applicant_phone }}"
                                                 data-applicant-name="{{ $rec->applicant_name }}"
                                                 data-file-number="{{ $rec->file_number }}"
                                                 class="mt-1 inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 transition hover:border-emerald-600 hover:bg-emerald-600 hover:text-white">
-                                            <i data-lucide="phone" class="h-3 w-3"></i><span>{{ $rec->applicant_phone }}</span>
+                                            <i data-lucide="phone" class="h-3 w-3"></i><span data-rsv-col="applicant_phone">{{ $rec->applicant_phone }}</span>
                                         </button>
                                     @endif
                                 </td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->purpose_of_clause }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->location }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->plot_number }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->layout_plan_no }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->term }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap">₦{{ number_format($rec->ground_rent, 2) }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->development_period }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap">₦{{ number_format($rec->survey_fees, 2) }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap">₦{{ number_format($rec->development_value, 2) }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap">{{ is_numeric($rec->development_charge) ? '₦'.number_format($rec->development_charge, 2) : ($rec->development_charge ?: '₦0.00') }}</td>
+                                @php $ie = fn ($f) => \App\Support\InlineEdit::attrs($rec, $f, $rofoCanInlineEdit); @endphp
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="land_use_purpose"{{ $ie('land_use_purpose') }}>{{ $rec->purpose_of_clause }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="location"{{ $ie('location') }}>{{ $rec->location }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="plot_number"{{ $ie('plot_number') }}>{{ $rec->plot_number }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="layout_plan_no"{{ $ie('layout_plan_no') }}>{{ $rec->layout_plan_no }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap" data-rsv-col="term"{{ $ie('term') }}>{{ $rec->term }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="ground_rent" data-rsv-format="money"{{ $ie('ground_rent') }}>₦{{ number_format($rec->ground_rent, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="development_period"{{ $ie('development_period') }}>{{ $rec->development_period }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="survey_fees" data-rsv-format="money"{{ $ie('survey_fees') }}>₦{{ number_format($rec->survey_fees, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_value" data-rsv-format="money"{{ $ie('development_value') }}>₦{{ number_format($rec->development_value, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_charge" data-rsv-format="money"{{ $ie('development_charge') }}>{{ is_numeric($rec->development_charge) ? '₦'.number_format($rec->development_charge, 2) : ($rec->development_charge ?: '₦0.00') }}</td>
                                 <td class="px-4 py-2 text-center whitespace-nowrap">
                                     {{-- On the Printed tab every row is printed by definition. The
                                          Re-issuance tab is not split by print state, so there the
@@ -513,10 +561,10 @@
                                         ? $rec->created_at
                                         : ($rec->updated_at ?: $rec->created_at);
                                 @endphp
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $reissueUser->name ?? 'System' }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase">{{ $reissueUser->name ?? 'System' }}</td>
                                 <td class="px-4 py-2 text-slate-600 text-xs whitespace-nowrap">{{ $reissueAt ? $reissueAt->format('Y-m-d h:i A') : 'N/A' }}</td>
                                 @endif
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase">
                                     @if($rec->creator)
                                         <span class="upc-trigger" data-user-card data-user-id="{{ $rec->creator->id }}"
                                             title="{{ __('View profile') }}">{{ $rec->creator->name }}</span>
@@ -525,6 +573,16 @@
                                     @endif
                                 </td>
                                 <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->created_at ? $rec->created_at->format('d-m-Y') : '—' }}</td>
+                                @php
+                                    $latestEdit = $recordLatestEdits[$rec->id] ?? null;
+                                    $hasRowUpdate = $rec->updated_at && (!$rec->created_at || $rec->updated_at->gt($rec->created_at));
+                                    $updatedBy = $latestEdit['by'] ?? ($hasRowUpdate ? optional($rec->updater)->name : null);
+                                    $updatedAt = $latestEdit['at'] ?? ($hasRowUpdate ? $rec->updated_at : null);
+                                @endphp
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap" data-record-updated-by>{{ $updatedBy ?: '—' }}</td>
+                                <td class="px-4 py-2 text-slate-500 text-xs whitespace-nowrap" data-record-updated-at>
+                                    {{ $updatedAt ? \Carbon\Carbon::parse($updatedAt)->format('Y-m-d h:i A') : '—' }}
+                                </td>
                                 <td class="px-4 py-2 text-slate-600 whitespace-nowrap">
                                     @if($rec->land_rofo_serial_no)
                                         <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-800 border border-slate-200">
@@ -541,8 +599,8 @@
                                 <td class="px-4 py-2 text-xs whitespace-nowrap {{ $printedAt ? 'text-green-700 font-semibold' : 'text-slate-400 italic' }}">
                                     {{ $printedAt ? \Carbon\Carbon::parse($printedAt)->format('Y-m-d h:i A') : 'Not printed' }}
                                 </td>
-                                @if(!$ossViewOnly)
-                                <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap">
+                                @if(!$ossViewOnly && !$rofoReadOnly)
+                                <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap" data-rsv-actions>
                                     <div x-data="{
                                         open: false,
                                         menuStyle: {},
@@ -776,10 +834,8 @@
                                                 </span>
                                                 @endif
 
-                                                {{-- Master Delete un-issues the RofO and leaves the
-                                                     recommendation standing, approved and ready to be
-                                                     generated again. To erase the record itself, use the
-                                                     Master Delete on the Land Recommendation screen.
+                                                {{-- Master Delete erases the recommendation and its RofO
+                                                     (if generated), same as the Land Recommendation screen.
                                                      Supper Admin only — the server enforces it too. --}}
                                                 @if(auth()->user()?->assign_role === 'Supper Admin')
                                                 <div class="border-t border-slate-100 my-1"></div>
@@ -798,7 +854,7 @@
                             </tr>
                             @empty
                             <tr>
-                                <td colspan="{{ $ossViewOnly ? 21 : 22 }}" class="px-8 py-12 text-center">
+                                <td colspan="{{ ($ossViewOnly || $rofoReadOnly) ? 21 : 22 }}" class="px-8 py-12 text-center">
                                     <div class="flex flex-col items-center">
                                         <div class="w-12 h-12 bg-slate-100 rounded-full flex items-center justify-center text-slate-400 mb-4">
                                             <i data-lucide="file-text" class="h-6 w-6"></i>
@@ -1099,27 +1155,29 @@
 
 <script>
     /**
-     * Master Delete for a land RofO — the ISSUANCE only. The recommendation stays
-     * approved and can be generated again; erasing the record itself is the Master
-     * Delete on the Land Recommendation screen.
+     * Master Delete for a land RofO — the recommendation AND its RofO, if one was
+     * generated. The same delete as the Land Recommendation screen's.
      */
     function masterDeleteLandRofo(id, fileNumber) {
         MasterDelete.confirm({
             url: '/land-rofos/' + id + '/master-destroy',
             reference: fileNumber,
             title: 'Master Delete RofO',
-            lead: 'This permanently un-issues the RofO for <b>' + fileNumber + '</b>. It cannot be undone.',
+            lead: 'This permanently deletes the recommendation for <b>' + fileNumber + '</b> and its RofO. It cannot be undone.',
             targets: [
-                'RofO status, generation date and date of issue',
-                "The RofO's own survey fees, development charge and surveyor flags",
+                'The recommendation record',
+                'The RofO, if generated — status, dates and date of issue',
                 'Its PRA transaction',
                 'Its security paper code (released, or retired if already printed)',
                 'Its print history, white copies included'
             ],
-            keeps: 'The recommendation itself is kept, approved, and can be generated again.'
+            keeps: 'The file number, its indexing and any deed registered against it are untouched.'
         });
     }
 </script>
+
+<script src="{{ asset('js/inline-batch-edit.js') }}?v={{ filemtime(public_path('js/inline-batch-edit.js')) }}"></script>
+<script src="{{ asset('js/record-state-history.js') }}?v={{ @filemtime(public_path('js/record-state-history.js')) }}"></script>
 
 <script>
 // ── RofO Re-issuance ────────────────────────────────────────────
@@ -1450,7 +1508,7 @@ function bpmRenderTable() {
                       + 'title="Run 1 printed the Original. Only the Duplicate and Triplicate are outstanding.">Office copies due</span>'
                     : '') + '</td>' +
             '<td class="px-4 py-2.5 text-slate-700 whitespace-nowrap uppercase text-xs">' + (rec.applicant_name||'') + '</td>' +
-            '<td class="px-4 py-2.5 text-slate-500 text-xs whitespace-nowrap">' + (rec.location||'') + '</td>' +
+            '<td class="px-4 py-2.5 text-slate-500 text-xs whitespace-nowrap uppercase">' + (rec.location||'') + '</td>' +
             '<td class="px-4 py-2.5 text-center"><span class="text-xs font-bold ' + (rec.land_rofo_serial_no ? 'text-emerald-700' : 'text-slate-300 italic') + '">' + (rec.land_rofo_serial_no || 'None') + '</span></td>';
         tbody.appendChild(tr);
     });
@@ -1646,6 +1704,32 @@ function rofoPill(ok, okLabel, pendingLabel) {
 // that choice now, inside the manager, so the wording and the passes cannot drift
 // apart between the places it opens from.
 var _rofoChildById = {};
+// View only from the Cadastral sidebar: batch child rows get no print actions.
+var ROFO_READ_ONLY = @json($rofoReadOnly);
+
+// Inline edit on every table on this page ($rofoCanInlineEdit is set at the top).
+var ROFO_INLINE_EDIT = @json($rofoCanInlineEdit);
+InlineBatchEdit.init({
+    url: @json(url('land-recommendations/__ID__/inline-update')),
+    csrf: @json(csrf_token()),
+    canEdit: ROFO_INLINE_EDIT,
+    lookups: @json($rofoCanInlineEdit ? \App\Support\InlineEdit::lookups() : [])
+});
+document.querySelectorAll('[data-ibe-toggle-slot]').forEach(function (el) { el.innerHTML = InlineBatchEdit.toggleHtml(); });
+
+// Attributes that make a batch child's cell editable (empty when editing is off).
+// c.edit carries the raw values from InlineEdit::rowValues().
+function rofoInlineAttrs(c, field) {
+    if (!ROFO_INLINE_EDIT) return '';
+    var kinds = { land_use_purpose: 'land_use_purpose', location: 'location', ground_rent: 'money', survey_fees: 'money',
+                  development_value: 'money', preparation_fees: 'money', development_charge: 'charge' };
+    var raw = (c.edit || {})[field];
+    if (field === 'land_use_purpose' || field === 'location') {
+        try { raw = JSON.parse(raw || '{}'); } catch (e) { raw = {}; }
+    }
+    return InlineBatchEdit.attrs(c.id, field, kinds[field] || 'text', raw,
+        { printed: c.print_count, locationText: field === 'location' ? c.location : null });
+}
 
 function rofoOpenChildPrintManager(id) {
     var c = _rofoChildById[String(id)];
@@ -1710,6 +1794,98 @@ function rofoPrintStagePill(c) {
     return rofoPill(stage === 'complete', 'Printed', 'Not printed');
 }
 
+// Security paper code on a child of a batch, by the main list's rules. Enter: only once
+// the letter is printed (there is no paper in hand before that), greyed out once a code
+// is on it. Reset: wherever a code exists, since that is a correction, not an entry.
+var ROFO_SPC_URL = @json(url('land-rofos')) + '/';
+
+function rofoChildSecurityPaperButton(c, printed) {
+    var cls = 'inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold rounded';
+    var enter;
+    if (c.serial_no) {
+        enter = '<span class="' + cls + ' text-slate-300 cursor-not-allowed" title="Security paper code already assigned">'
+            + '<i data-lucide="hash" class="h-3 w-3"></i> Enter Security Paper Code</span>';
+    } else if (!printed) {
+        enter = '<span class="' + cls + ' text-slate-300 cursor-not-allowed" title="Print the RofO first, then enter the code on its paper">'
+            + '<i data-lucide="hash" class="h-3 w-3"></i> Enter Security Paper Code</span>';
+    } else {
+        enter = '<button type="button" onclick="rofoOpenChildSecurityPaper(' + c.id + ')"'
+            + ' class="' + cls + ' text-emerald-700 hover:bg-emerald-50">'
+            + '<i data-lucide="hash" class="h-3 w-3"></i> Enter Security Paper Code</button>';
+    }
+    var reset = c.serial_no
+        ? '<button type="button" onclick="rofoResetChildSecurityPaper(' + c.id + ')"'
+          + ' class="' + cls + ' text-red-600 hover:bg-red-50">'
+          + '<i data-lucide="rotate-ccw" class="h-3 w-3"></i> Reset Security Paper Code</button>'
+        : '';
+    return '<span class="rofo-child-spc">' + enter + reset + '</span>';
+}
+
+// The serial block under a batch child's file number, drawn as the main list draws
+// it: the green security serial the letter prints, then the red Security Paper Code.
+function rofoChildSerialHtml(c) {
+    var html = '';
+    var sc = c.security_serial;
+    if (sc) {
+        html += '<div style="display:flex; align-items:center; gap:5px; margin-top:3px; letter-spacing:normal;" title="Security Serial No.">'
+            + '<span style="line-height:1; color:#059669; display:inline-flex; flex-direction:column; align-items:center; font-weight:900; font-family:Arial, sans-serif;">'
+            +   '<span style="border-bottom:1.5px solid #059669; padding-bottom:1px; font-size:11px;">' + rofoEscHtml(sc.alphabet) + '</span>'
+            +   '<span style="padding-top:1px; font-size:11px;">' + rofoEscHtml(sc.digits_start) + '</span>'
+            + '</span>'
+            + '<span style="font-size:18px; font-weight:900; letter-spacing:0.1em; color:#059669; font-family:\'Courier New\', monospace;">' + rofoEscHtml(sc.digits_end) + '</span>'
+            + '</div>';
+    }
+    if (c.serial_no) {
+        html += '<div style="margin-top:3px; font-size:18px; font-weight:900; letter-spacing:0.1em; color:#dc2626; font-family:\'Courier New\', monospace;" title="Security Paper Code">' + rofoEscHtml(c.serial_no) + '</div>';
+    }
+    return html;
+}
+
+// Redraw one child's serial and code buttons from the server, rather than reloading
+// the page, which would fold the batch up.
+function rofoRefreshChildRow(id) {
+    var row = document.querySelector('tr[data-rofo-child="' + id + '"]');
+    var batchHolder = row ? row.closest('tr[data-batch-children]') : null;
+    if (!row || !batchHolder) { location.reload(); return Promise.resolve(null); }
+    return loadRofoBatchChildren(batchHolder.getAttribute('data-batch-children'))
+        .then(function (data) {
+            var fresh = (data.children || []).find(function (x) { return String(x.id) === String(id); });
+            if (!fresh) return null;
+            _rofoChildById[String(id)] = fresh;
+            var printed = (fresh.print_count > 0 || fresh.print_stage === 'complete' || fresh.print_stage === 'originals');
+            row.querySelector('.rofo-child-serial').innerHTML = rofoChildSerialHtml(fresh);
+            var btns = row.querySelector('.rofo-child-spc');
+            if (btns) btns.outerHTML = rofoChildSecurityPaperButton(fresh, printed);
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+            return fresh;
+        })
+        .catch(function () { location.reload(); return null; });
+}
+
+function rofoOpenChildSecurityPaper(id) {
+    var c = _rofoChildById[String(id)];
+    if (!c) return;
+    openAssignSecurityPaperModal(c.id, c.file_number, c.serial_no || '',
+        ROFO_SPC_URL + encodeURIComponent(c.id) + '/assign-security-paper', {
+            onSuccess: function () { rofoRefreshChildRow(c.id); }
+        });
+}
+
+// Same shared modal as the main list. As there, a successful reset goes straight on
+// to the code picker so the right code can be keyed in; the row is redrawn first.
+function rofoResetChildSecurityPaper(id) {
+    var c = _rofoChildById[String(id)];
+    if (!c || !c.serial_no) return;
+    openResetSecurityPaperModal(c.id, c.file_number, c.serial_no,
+        ROFO_SPC_URL + encodeURIComponent(c.id) + '/reset-security-paper', {
+            onSuccess: function () {
+                rofoRefreshChildRow(c.id).then(function (fresh) {
+                    if (fresh && !fresh.serial_no) rofoOpenChildSecurityPaper(c.id);
+                });
+            }
+        });
+}
+
 function loadRofoBatchChildren(batchId) {
     return fetch(ROFO_BATCH_URL + '/' + encodeURIComponent(batchId) + '/children', {
         credentials: 'same-origin',
@@ -1752,18 +1928,37 @@ document.addEventListener('click', function (e) {
                 _rofoChildById[String(c.id)] = c;
 
                 var generated = String(c.rofo_status || '').toLowerCase() === 'generated';
-                return '<tr class="border-b border-violet-100/70 hover:bg-white/70">'
+                return '<tr class="border-b border-violet-100/70 hover:bg-white/70" data-rofo-child="' + c.id + '">'
                     + '<td class="px-4 py-2.5 text-center text-[11px] font-bold text-slate-400">' + c.seq + '</td>'
-                    + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900">' + rofoEscHtml(c.file_number) + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-700"><div>' + rofoEscHtml(c.applicant_name) + '</div>'
+                    + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900" data-record-state-cell><div data-rsv-file-no>' + rofoEscHtml(c.file_number) + '</div>'
+                    +   (c.version > 1
+                            ? '<div class="rsv-label"><button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"'
+                                + ' data-rsv-entity="land_recommendation" data-rsv-id="' + rofoEscHtml(c.id) + '" data-rsv-version="' + rofoEscHtml(c.version) + '"'
+                                + ' data-rsv-url="' + rofoEscHtml(c.versions_url) + '" title="Show the earlier versions of this record">'
+                                + '<i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span></button></div>'
+                            : '')
+                    +   '<div class="rofo-child-serial">' + rofoChildSerialHtml(c) + '</div></td>'
+                    // Name and plot no. edit in place (double-click). The name is
+                    // the inner div, so the phone button beside it is left alone.
+                    + '<td class="px-4 py-2.5 text-xs text-slate-700"><div class="uppercase" data-rsv-col="applicant_name"' + rofoInlineAttrs(c, 'applicant_name') + '>' + rofoEscHtml(c.applicant_name) + '</div>'
                     + (window.applicantPhoneActionButtonHtml ? window.applicantPhoneActionButtonHtml(c.applicant_phone, c.applicant_name, c.file_number) : '') + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600">' + rofoEscHtml(c.plot_number) + '</td>'
-                    + '<td class="px-4 py-2.5 text-xs text-slate-600">' + rofoEscHtml(c.location) + '</td>'
-                    + '<td class="px-4 py-2.5 font-mono text-[11px] text-slate-500">' + rofoEscHtml(c.serial_no || '—') + '</td>'
+                    // Same columns, same order, as the main RofO table.
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="land_use_purpose"' + rofoInlineAttrs(c, 'land_use_purpose') + '>' + rofoEscHtml(c.purpose || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="location"' + rofoInlineAttrs(c, 'location') + '>' + rofoEscHtml(c.location || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="plot_number"' + rofoInlineAttrs(c, 'plot_number') + '>' + rofoEscHtml(c.plot_number || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="layout_plan_no"' + rofoInlineAttrs(c, 'layout_plan_no') + '>' + rofoEscHtml(c.layout_plan_no || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap" data-rsv-col="term"' + rofoInlineAttrs(c, 'term') + '>' + rofoEscHtml(c.term || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="ground_rent" data-rsv-format="money"' + rofoInlineAttrs(c, 'ground_rent') + '>' + rofoEscHtml(c.ground_rent) + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="development_period"' + rofoInlineAttrs(c, 'development_period') + '>' + rofoEscHtml(c.development_period || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="survey_fees" data-rsv-format="money"' + rofoInlineAttrs(c, 'survey_fees') + '>' + rofoEscHtml(c.survey_fees) + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_value" data-rsv-format="money"' + rofoInlineAttrs(c, 'development_value') + '>' + rofoEscHtml(c.development_value) + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_charge" data-rsv-format="money"' + rofoInlineAttrs(c, 'development_charge') + '>' + rofoEscHtml(c.development_charge) + '</td>'
                     + '<td class="px-4 py-2.5 text-center">' + rofoPill(generated, 'Generated', 'Pending') + '</td>'
                     + '<td class="px-4 py-2.5 text-center">' + rofoPrintStagePill(c) + '</td>'
-                    + '<td class="px-4 py-2.5 text-right whitespace-nowrap">'
-                    +   (generated
+                    + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-by>' + rofoEscHtml(c.updated_by || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-at>' + rofoEscHtml(c.updated_at_display || '—') + '</td>'
+                    + '<td class="px-4 py-2.5 text-right whitespace-nowrap" data-rsv-actions>'
+                    +   (generated && !ROFO_READ_ONLY
                             // One child on its own is an individual print, so it opens the
                             // Print Manager like any other single letter — the same three
                             // passes, the same ticks read from its own print log. It used
@@ -1798,7 +1993,7 @@ document.addEventListener('click', function (e) {
                                     : '<span class="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold text-slate-300 cursor-not-allowed" title="Print and read the white copy first">'
                                       + '<i data-lucide="printer" class="h-3 w-3"></i> Print</span>';
 
-                                return wc + pr;
+                                return wc + pr + rofoChildSecurityPaperButton(c, printed);
                               })()
                             : '<span class="text-[10px] text-slate-400">—</span>')
                     + '</td>'
@@ -1807,21 +2002,34 @@ document.addEventListener('click', function (e) {
 
             cell.innerHTML =
                 '<div class="px-6 py-4">'
-                + '<p class="text-[10px] font-black uppercase tracking-widest text-violet-700 mb-2">All '
+                + '<div class="flex items-center justify-between gap-3 flex-wrap mb-2">'
+                + '<p class="text-[10px] font-black uppercase tracking-widest text-violet-700">All '
                 +   data.count + ' RofOs in this batch</p>'
+                + (ROFO_READ_ONLY ? '' : InlineBatchEdit.toggleHtml())
+                + '</div>'
                 + '<div class="overflow-x-auto rounded-lg border border-violet-200 bg-white">'
-                + '<table class="w-full text-left border-collapse min-w-[900px]">'
+                + '<table class="w-full text-left border-collapse" style="min-width:1900px">'
                 + '<thead><tr class="bg-violet-50 text-[10px] font-black text-violet-800 uppercase tracking-widest">'
                 +   '<th class="px-4 py-2.5 text-center w-10">#</th>'
                 +   '<th class="px-4 py-2.5">File Number</th>'
                 +   '<th class="px-4 py-2.5">Applicant</th>'
-                +   '<th class="px-4 py-2.5">Plot No</th>'
+                +   '<th class="px-4 py-2.5 whitespace-nowrap">Land Use / Purpose</th>'
                 +   '<th class="px-4 py-2.5">Location</th>'
-                +   '<th class="px-4 py-2.5">Serial No</th>'
+                +   '<th class="px-4 py-2.5 whitespace-nowrap">Plot No</th>'
+                +   '<th class="px-4 py-2.5 whitespace-nowrap">Layout Plan</th>'
+                +   '<th class="px-4 py-2.5">Term</th>'
+                +   '<th class="px-4 py-2.5 text-right whitespace-nowrap">Ground Rent</th>'
+                +   '<th class="px-4 py-2.5 whitespace-nowrap">Dev. Period</th>'
+                +   '<th class="px-4 py-2.5 text-right whitespace-nowrap">Survey Fees</th>'
+                +   '<th class="px-4 py-2.5 text-right whitespace-nowrap">Dev. Value</th>'
+                +   '<th class="px-4 py-2.5 text-right whitespace-nowrap">Dev. Charge</th>'
                 +   '<th class="px-4 py-2.5 text-center">RofO</th>'
                 +   '<th class="px-4 py-2.5 text-center">Printed</th>'
+                +   '<th class="px-4 py-2.5 whitespace-nowrap">Updated By</th>'
+                +   '<th class="px-4 py-2.5 whitespace-nowrap">Date Updated</th>'
                 +   '<th class="px-4 py-2.5 text-right">Actions</th>'
                 + '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+            InlineBatchEdit.decorate(cell);
         })
         .catch(function (err) {
             cell.innerHTML = '<div class="px-8 py-6 text-xs text-rose-700">'
@@ -1841,32 +2049,99 @@ document.addEventListener('click', function (e) {
 // come up already ticked and the date panel only appears when there is something to
 // fill in. The printing itself stays on the batch pipeline below; the manager only
 // names the pass.
-function openBatchPrintManager(batchId) {
-    loadRofoBatchChildren(batchId)
-        .then(function (data) {
-            var ids = data.children
-                .filter(function (c) { return String(c.rofo_status).toLowerCase() === 'generated'; })
-                .map(function (c) { return c.id; });
+//
+// A large batch (1,500+ letters) takes a few seconds to load, so the proofread
+// question is asked straight away and the batch loads behind it; by the time the
+// operator answers it is usually ready. The button is disabled from the first click
+// until the load settles, so it cannot be fired twice.
+function openBatchPrintManager(batchId, btn, count) {
+    if (btn) {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        btn.dataset.label = btn.innerHTML;
+        btn.innerHTML = '<i data-lucide="loader-2" class="h-3.5 w-3.5 animate-spin"></i> Preparing…';
+        if (window.lucide) lucide.createIcons();
+    }
+    var release = function () {
+        if (!btn) return;
+        btn.disabled = false;
+        if (btn.dataset.label) btn.innerHTML = btn.dataset.label;
+        if (window.lucide) lucide.createIcons();
+    };
 
-            if (!ids.length) {
+    var prep = loadRofoBatchChildren(batchId)
+        .then(function (data) {
+            var generated = data.children
+                .filter(function (c) { return String(c.rofo_status).toLowerCase() === 'generated'; });
+            var ids = generated.map(function (c) { return c.id; });
+            if (!ids.length) return { ids: [], generated: [] };
+
+            return rofoBatchLookup(ids).then(function (r) {
+                return { ids: ids, generated: generated, status: r.status, missing: r.missing, dates: r.dates };
+            });
+        });
+    prep.then(release, release);
+
+    // Waits for the load if the operator answered before it finished, then runs fn.
+    var whenReady = function (fn) {
+        var settled = false;
+        prep.then(function () { settled = true; }, function () { settled = true; });
+        setTimeout(function () {
+            if (settled) return;
+            Swal.fire({
+                title: 'Preparing the batch…',
+                html: '<div style="font-size:13px;color:#475569">Loading ' + (count || '') + ' RofOs.</div>',
+                allowOutsideClick: false,
+                showConfirmButton: false,
+                didOpen: function () { Swal.showLoading(); }
+            });
+        }, 0);
+        prep.then(function (d) {
+            if (!d.ids.length) {
                 Swal.fire({ icon: 'info', title: 'Nothing to print', text: 'No RofO in this batch has been generated yet.' });
                 return;
             }
-
-            // The Batches tab: a real batch, so the two-run split is on offer.
-            rofoOpenBatchManagerFor(ids, batchId, true);
-        })
-        .catch(function (err) {
-            Swal.fire({ icon: 'error', title: 'Error', text: err.message || 'Network error.' });
+            fn(d);
+        }).catch(function (err) {
+            Swal.fire({ icon: 'error', title: 'Error', text: (err && err.message) || 'Network error.' });
         });
+    };
+
+    var n = count || 0;
+    WhiteCopy.confirmProofread({
+        subject: (n ? n + ' RofO' + (n === 1 ? '' : 's') + ' in ' : '') + batchId,
+        onYes: function () {
+            // The Batches tab: a real batch, so the two-run split is on offer — and
+            // the choice to print only some of it.
+            whenReady(function (d) {
+                if (d.generated.length > 1) {
+                    rofoAskPrintScope(d.ids, batchId, d.status, d.missing, true, d.dates, d.generated);
+                } else {
+                    openRofoBatchManagerConfirmed(d.ids, batchId, d.status, d.missing, true, d.dates);
+                }
+            });
+        },
+        onWhiteCopy: function () {
+            whenReady(function (d) { submitBatchWhiteCopy(d.ids, rofoCsrf(), null); });
+        }
+    });
 }
 
 // Reads how the run stands and what dates are missing, then hands both to the
 // manager. Used by the Batches tab and by a hand-picked selection alike — the two
 // differ only in where the ids came from.
-function rofoOpenBatchManagerFor(ids, label, splitPasses) {
+function rofoOpenBatchManagerFor(ids, label, splitPasses, children) {
     if (!ids || !ids.length) return;
 
+    rofoBatchLookup(ids).then(function (r) {
+        openRofoBatchManager(ids, label, r.status, r.missing, splitPasses, r.dates, children);
+    });
+}
+
+// The two lookups the manager is opened with — print status and dates of issue —
+// for whichever ids are about to be printed. Split out so a selection picked after
+// the proofread question is read for itself, not for the whole batch.
+function rofoBatchLookup(ids) {
     var csrf = rofoCsrf();
     var post = function (url) {
         return fetch(url, {
@@ -1879,7 +2154,7 @@ function rofoOpenBatchManagerFor(ids, label, splitPasses) {
 
     // Neither lookup is a gate: if one fails the manager still opens, just without
     // a tick or without knowing which dates are missing.
-    Promise.all([
+    return Promise.all([
         post('{{ route('land-rofos.batch-print-status') }}').catch(function () { return null; }),
         post('{{ route('land-rofos.issue-dates') }}').catch(function () { return null; })
     ]).then(function (res) {
@@ -1896,7 +2171,7 @@ function rofoOpenBatchManagerFor(ids, label, splitPasses) {
             .filter(function (d, i, a) { return a.indexOf(d) === i; })
             .sort();
 
-        openRofoBatchManager(ids, label, status, missing, splitPasses, dates);
+        return { status: status, missing: missing, dates: dates };
     });
 }
 
@@ -1904,14 +2179,283 @@ function rofoOpenBatchManagerFor(ids, label, splitPasses) {
 // proofread question belongs — a batch is the run that puts the most paper through
 // the printer at once, and the most security stock. Answering "no" prints white
 // copies of the whole batch instead, which is the thing that was actually needed.
-function openRofoBatchManager(ids, label, status, missing, splitPasses, dates) {
+function openRofoBatchManager(ids, label, status, missing, splitPasses, dates, children) {
     WhiteCopy.confirmProofread({
         subject: ids.length + ' RofO' + (ids.length === 1 ? '' : 's') + ' in ' + label,
-        onYes: function () { openRofoBatchManagerConfirmed(ids, label, status, missing, splitPasses, dates); },
+        onYes: function () {
+            // A whole batch from the Batches tab: ask whether all of it goes, or
+            // only some. A hand-picked selection has already been chosen.
+            if (children && children.length > 1) {
+                rofoAskPrintScope(ids, label, status, missing, splitPasses, dates, children);
+                return;
+            }
+            openRofoBatchManagerConfirmed(ids, label, status, missing, splitPasses, dates);
+        },
         // No window is opened here: submitBatchWhiteCopy posts a form with
         // target=_blank, which a pop-up blocker leaves alone — unlike a
         // window.open() this far from the original click.
         onWhiteCopy: function () { submitBatchWhiteCopy(ids, rofoCsrf(), null); }
+    });
+}
+
+// Second question after the proofread one. A large batch takes a long time to
+// render and print in one go, so the operator can send only the RofOs they need.
+function rofoAskPrintScope(ids, label, status, missing, splitPasses, dates, children) {
+    Swal.fire({
+        icon: 'question',
+        title: 'Print all RofOs or select specific ones?',
+        html: '<div style="font-size:13px;color:#475569;line-height:1.6">'
+            + 'This batch has <b>' + ids.length + '</b> generated RofO' + (ids.length === 1 ? '' : 's') + '. '
+            + 'Printing them all at once can take a long time. You can choose only the ones you need.'
+            + '</div>',
+        showCancelButton: true,
+        showDenyButton: true,
+        // Selecting comes first (left, and the default): on a large batch it is the
+        // lighter choice. SweetAlert orders confirm before deny, so "Select" is the
+        // confirm button and "Print all" the deny.
+        confirmButtonText: 'Select specific RofOs',
+        denyButtonText: 'Print all (' + ids.length + ')',
+        cancelButtonText: 'Cancel',
+        confirmButtonColor: '#7c3aed',
+        denyButtonColor: '#2563eb',
+        cancelButtonColor: '#94a3b8'
+    }).then(function (r) {
+        if (r.isConfirmed) {
+            rofoSelectBatchChildren(label, children);
+        } else if (r.isDenied) {
+            openRofoBatchManagerConfirmed(ids, label, status, missing, splitPasses, dates);
+        }
+    });
+}
+
+// The picker. What is ticked here prints through the Print Manager's "All Copies"
+// pass only (splitPasses off) — Original, Duplicate and Triplicate of each, in one
+// run — which is how a hand-picked selection already prints from this page.
+// "CON-RES-2026-4055" -> { prefix: 'CON-RES-2026-', num: 4055 }; "4055" -> { prefix: '', num: 4055 }.
+// The trailing number is the file's place in its series; the prefix keeps CON-COM and
+// CON-RES runs apart when a full file number is typed.
+function rofoSplitFileNo(v) {
+    var s = String(v || '').trim().toUpperCase().replace(/\s+/g, '');
+    var m = s.match(/^(.*?)(\d+)$/);
+    if (!m) return { prefix: '', num: null };
+    return { prefix: /[A-Z]/.test(m[1]) ? m[1] : '', num: parseInt(m[2], 10) };
+}
+
+function rofoSelectBatchChildren(label, children) {
+    var esc = rofoEscHtml;
+    // Printed rows are tinted so a part-printed batch reads at a glance; the legend
+    // above the table names both colours.
+    var PRINTED_BG = '#dcfce7', PRINTED_EDGE = '#16a34a';
+    var UNPRINTED_BG = '#ffffff', UNPRINTED_EDGE = '#cbd5e1';
+
+    var rows = children.map(function (c, i) {
+        var printed = parseInt(c.print_count, 10) || 0;
+        var hay = [c.file_number, c.applicant_name, c.plot_number, c.location].join(' ').toLowerCase();
+        var parts = rofoSplitFileNo(c.file_number);
+        return '<tr data-hay="' + esc(hay) + '" data-num="' + (parts.num === null ? '' : parts.num) + '"'
+            + ' data-prefix="' + esc(parts.prefix) + '"'
+            + ' style="border-top:1px solid #e2e8f0;background:' + (printed > 0 ? PRINTED_BG : UNPRINTED_BG)
+            + ';box-shadow:inset 3px 0 0 ' + (printed > 0 ? PRINTED_EDGE : UNPRINTED_EDGE) + '">'
+            + '<td style="padding:6px 8px;text-align:center"><input type="checkbox" class="rofo-pick" value="' + c.id + '"></td>'
+            + '<td class="rofo-sn" style="padding:6px 8px;text-align:center;color:#64748b">' + (i + 1) + '</td>'
+            + '<td style="padding:6px 8px;font-weight:700;white-space:nowrap">' + esc(c.file_number || '') + '</td>'
+            + '<td style="padding:6px 8px">' + esc(c.applicant_name || '') + '</td>'
+            + '<td style="padding:6px 8px;white-space:nowrap">' + esc(c.plot_number || '—') + '</td>'
+            + '<td style="padding:6px 8px">' + esc(c.location || '') + '</td>'
+            + '<td style="padding:6px 8px;text-align:center">'
+            +   (printed > 0
+                    ? '<span style="font-size:10px;font-weight:700;color:#047857">' + printed + '×</span>'
+                    : '<span style="font-size:10px;font-weight:700;color:#94a3b8">Not yet</span>')
+            + '</td>'
+            + '</tr>';
+    }).join('');
+
+    var th = 'padding:8px;font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.08em;color:#5b21b6;background:#f5f3ff;position:sticky;top:0;z-index:1';
+
+    Swal.fire({
+        title: 'Select RofOs to print',
+        width: 960,
+        html:
+            '<div style="text-align:left;font-size:12px">'
+            + '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">'
+            +   '<input id="rofo-pick-search" type="search" placeholder="Search file no., applicant, plot or location…"'
+            +     ' style="flex:1;min-width:220px;border:1px solid #cbd5e1;border-radius:6px;padding:6px 10px;font-size:12px">'
+            +   '<label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;color:#334155">'
+            +     '<input id="rofo-pick-all" type="checkbox"> Select all shown</label>'
+            +   '<label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;color:#334155">'
+            +     '<input id="rofo-pick-unprinted" type="checkbox"> Not yet printed only</label>'
+            + '</div>'
+            // Range: most of a batch was commissioned in sequence, so "4055 to 4100"
+            // picks a run of file numbers without ticking them one by one. A full file
+            // number (CON-RES-2026-4055) also works and limits the run to that prefix.
+            + '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px">'
+            +   '<span style="font-weight:800;color:#334155">Range</span>'
+            +   '<span style="color:#64748b">from</span>'
+            +   '<input id="rofo-range-from" type="text" placeholder="e.g. 4055" autocomplete="off"'
+            +     ' style="width:170px;border:1px solid #cbd5e1;border-radius:6px;padding:5px 8px;font-size:12px">'
+            +   '<span style="color:#64748b">to</span>'
+            +   '<input id="rofo-range-to" type="text" placeholder="e.g. 4100" autocomplete="off"'
+            +     ' style="width:170px;border:1px solid #cbd5e1;border-radius:6px;padding:5px 8px;font-size:12px">'
+            +   '<button id="rofo-range-go" type="button" style="background:#7c3aed;color:#fff;font-weight:700;border-radius:6px;padding:5px 12px;font-size:12px">Load range</button>'
+            +   '<button id="rofo-range-clear" type="button" style="background:#e2e8f0;color:#334155;font-weight:700;border-radius:6px;padding:5px 12px;font-size:12px">Show all</button>'
+            +   '<span id="rofo-range-msg" style="color:#475569"></span>'
+            + '</div>'
+            + '<div style="display:flex;gap:14px;align-items:center;margin-bottom:6px;color:#475569">'
+            +   '<span style="display:inline-flex;align-items:center;gap:6px"><span style="display:inline-block;width:14px;height:14px;border-radius:3px;background:' + PRINTED_BG + ';border:1px solid ' + PRINTED_EDGE + '"></span> Printed</span>'
+            +   '<span style="display:inline-flex;align-items:center;gap:6px"><span style="display:inline-block;width:14px;height:14px;border-radius:3px;background:' + UNPRINTED_BG + ';border:1px solid ' + UNPRINTED_EDGE + '"></span> Not printed</span>'
+            + '</div>'
+            + '<div id="rofo-pick-scroll" style="max-height:50vh;overflow:auto;border:1px solid #ddd6fe;border-radius:8px">'
+            +   '<table data-column-picker="off" style="width:100%;border-collapse:collapse">'
+            +   '<thead><tr>'
+            +     '<th style="' + th + ';width:36px"></th>'
+            +     '<th style="' + th + ';width:48px;text-align:center">S/N</th>'
+            +     '<th style="' + th + ';text-align:left">File Number</th>'
+            +     '<th style="' + th + ';text-align:left">Applicant</th>'
+            +     '<th style="' + th + ';text-align:left">Plot No.</th>'
+            +     '<th style="' + th + ';text-align:left">Location</th>'
+            +     '<th style="' + th + ';text-align:center">Printed</th>'
+            +   '</tr></thead><tbody id="rofo-pick-body">' + rows + '</tbody></table>'
+            + '</div>'
+            + '<p style="margin-top:8px;color:#64748b">Each selected RofO prints <b>All Copies</b> — Original, Duplicate and Triplicate — in one run.</p>'
+            + '</div>',
+        showCancelButton: true,
+        confirmButtonText: 'Print selected (0)',
+        cancelButtonText: 'Cancel',
+        confirmButtonColor: '#7c3aed',
+        cancelButtonColor: '#94a3b8',
+        focusConfirm: false,
+        didOpen: function (popup) {
+            var body      = popup.querySelector('#rofo-pick-body');
+            var search    = popup.querySelector('#rofo-pick-search');
+            var all       = popup.querySelector('#rofo-pick-all');
+            var unprinted = popup.querySelector('#rofo-pick-unprinted');
+            var btn       = Swal.getConfirmButton();
+            var trs       = Array.prototype.slice.call(body.querySelectorAll('tr'));
+            var printedOf = {};
+            children.forEach(function (c) { printedOf[c.id] = (parseInt(c.print_count, 10) || 0) > 0; });
+
+            var visible = function () { return trs.filter(function (tr) { return tr.style.display !== 'none'; }); };
+            var refresh = function () {
+                var n = body.querySelectorAll('.rofo-pick:checked').length;
+                btn.textContent = 'Print selected (' + n + ')';
+                var shown = visible();
+                all.checked = shown.length > 0 && shown.every(function (tr) { return tr.querySelector('.rofo-pick').checked; });
+            };
+            var rFrom  = popup.querySelector('#rofo-range-from');
+            var rTo    = popup.querySelector('#rofo-range-to');
+            var rMsg   = popup.querySelector('#rofo-range-msg');
+            var scroll = popup.querySelector('#rofo-pick-scroll');
+            var range  = null;   // { lo, hi, prefix } while a range is loaded
+
+            var inRange = function (tr) {
+                if (!range) return true;
+                var n = tr.getAttribute('data-num');
+                if (n === '') return false;
+                n = parseInt(n, 10);
+                return n >= range.lo && n <= range.hi
+                    && (!range.prefix || tr.getAttribute('data-prefix') === range.prefix);
+            };
+
+            var filter = function () {
+                var q = search.value.trim().toLowerCase();
+                var sn = 0;
+                trs.forEach(function (tr) {
+                    var id = tr.querySelector('.rofo-pick').value;
+                    var show = (!q || tr.getAttribute('data-hay').indexOf(q) !== -1)
+                        && (!unprinted.checked || !printedOf[id])
+                        && inRange(tr);
+                    tr.style.display = show ? '' : 'none';
+                    // S/N follows what is displayed, not the batch position.
+                    if (show) tr.querySelector('.rofo-sn').textContent = ++sn;
+                });
+                refresh();
+            };
+
+            var loadRange = function () {
+                Swal.resetValidationMessage();
+                var a = rofoSplitFileNo(rFrom.value), b = rofoSplitFileNo(rTo.value);
+                if (a.num === null && b.num === null) {
+                    Swal.showValidationMessage('Type a file number or its last digits in From and To, e.g. 4055 to 4100.');
+                    return;
+                }
+                if (a.num === null) a = b;
+                if (b.num === null) b = a;
+                if (a.prefix && b.prefix && a.prefix !== b.prefix) {
+                    Swal.showValidationMessage('From and To must be the same kind of file number (' + a.prefix + '… / ' + b.prefix + '…).');
+                    return;
+                }
+                range = {
+                    lo: Math.min(a.num, b.num),
+                    hi: Math.max(a.num, b.num),
+                    prefix: a.prefix || b.prefix || ''
+                };
+                filter();
+
+                // The range becomes the selection: anything ticked before is cleared,
+                // so the count on the button is exactly what the range holds (after
+                // the search / not-yet-printed filters, if those are on).
+                trs.forEach(function (tr) { tr.querySelector('.rofo-pick').checked = false; });
+                var hit = visible();
+                hit.forEach(function (tr) { tr.querySelector('.rofo-pick').checked = true; });
+                refresh();
+
+                if (!hit.length) {
+                    rMsg.innerHTML = '<b style="color:#b91c1c">No RofO in this batch falls in that range.</b>';
+                } else {
+                    var printedHit = hit.filter(function (tr) { return printedOf[tr.querySelector('.rofo-pick').value]; }).length;
+                    rMsg.innerHTML = '<b>' + hit.length + '</b> loaded and selected'
+                        + (printedHit ? ' · <span style="color:#15803d;font-weight:700">' + printedHit + ' already printed</span>' : '');
+                }
+                scroll.scrollTop = 0;
+            };
+
+            popup.querySelector('#rofo-range-go').addEventListener('click', loadRange);
+            [rFrom, rTo].forEach(function (inp) {
+                inp.addEventListener('keydown', function (e) {
+                    // Enter loads the range rather than submitting the dialog.
+                    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); loadRange(); }
+                });
+            });
+            popup.querySelector('#rofo-range-clear').addEventListener('click', function () {
+                range = null;
+                rFrom.value = rTo.value = '';
+                rMsg.textContent = '';
+                Swal.resetValidationMessage();
+                filter();
+            });
+
+            search.addEventListener('input', filter);
+            unprinted.addEventListener('change', filter);
+            all.addEventListener('change', function () {
+                visible().forEach(function (tr) { tr.querySelector('.rofo-pick').checked = all.checked; });
+                refresh();
+            });
+            body.addEventListener('change', function (e) {
+                if (e.target.classList.contains('rofo-pick')) refresh();
+            });
+            refresh();
+        },
+        preConfirm: function () {
+            var picked = Array.prototype.map.call(
+                Swal.getPopup().querySelectorAll('.rofo-pick:checked'),
+                function (cb) { return parseInt(cb.value, 10); }
+            );
+            if (!picked.length) {
+                Swal.showValidationMessage('Select at least one RofO to print.');
+                return false;
+            }
+            return picked;
+        }
+    }).then(function (r) {
+        if (!r.isConfirmed || !r.value) return;
+        var picked = r.value;
+
+        // Status and dates are read again for just these letters, so the manager
+        // reports on what is about to print rather than on the whole batch.
+        rofoBatchLookup(picked).then(function (res) {
+            openRofoBatchManagerConfirmed(picked, label + ' — ' + picked.length + ' selected',
+                res.status, res.missing, false, res.dates);
+        });
     });
 }
 
@@ -2443,6 +2987,90 @@ function rofoWithExtras(body, extras) {
 //
 // The tab is claimed synchronously inside the click — a window opened after an
 // await is what pop-up blockers stop.
+// Security paper codes for a whole batch (CR 30102026 item 25): a range, previewed against the
+// batch's printed letters in print order, then saved all at once. Any problem blocks the save and is
+// shown above the inputs so the range can be corrected (user, 2026-10-31).
+function openBatchSecurityPaper(batchId, from, to, errors) {
+    var base = @js(route('land-rofos.batch-security-paper.assign', '__BATCH__')).replace('__BATCH__', encodeURIComponent(batchId));
+    var post = function (url, body) {
+        return fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': rofoCsrf(), 'Accept': 'application/json' },
+            body: JSON.stringify(body)
+        }).then(function (r) { return r.json().catch(function () { return { success: false, errors: ['Unexpected response (HTTP ' + r.status + ').'] }; }); });
+    };
+    var errHtml = function (list) {
+        return (list && list.length)
+            ? '<div style="text-align:left;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:8px;padding:10px 12px;font-size:13px;margin-bottom:12px">'
+              + '<strong>Nothing was saved. Please correct:</strong><ul style="margin:6px 0 0 18px;list-style:disc">'
+              + list.map(function (e) { return '<li>' + rofoEscHtml(e) + '</li>'; }).join('') + '</ul></div>'
+            : '';
+    };
+
+    Swal.fire({
+        title: 'Security paper codes · batch',
+        width: 560,
+        html: '<div style="font-size:13px;color:#475569;text-align:left;margin-bottom:10px">Batch <strong>' + rofoEscHtml(batchId) + '</strong>. '
+            + 'Enter the range of security paper codes on this batch\'s printed sheets. They are matched to the letters in the order they were printed.</div>'
+            + errHtml(errors)
+            + '<div style="display:flex;gap:10px;align-items:end">'
+            + '<label style="flex:1;text-align:left;font-size:12px;font-weight:700;color:#334155">From<input id="bspFrom" class="swal2-input" style="margin:4px 0 0;width:100%" inputmode="numeric" placeholder="e.g. 001335" value="' + rofoEscHtml(from || '') + '"></label>'
+            + '<label style="flex:1;text-align:left;font-size:12px;font-weight:700;color:#334155">To<input id="bspTo" class="swal2-input" style="margin:4px 0 0;width:100%" inputmode="numeric" placeholder="e.g. 001400" value="' + rofoEscHtml(to || '') + '"></label>'
+            + '</div>',
+        showCancelButton: true,
+        confirmButtonText: 'Preview',
+        focusConfirm: false,
+        showLoaderOnConfirm: true,
+        preConfirm: function () {
+            var f = document.getElementById('bspFrom').value.trim(), t = document.getElementById('bspTo').value.trim();
+            if (!f || !t) { Swal.showValidationMessage('Enter both the first and the last code.'); return false; }
+            return post(base + '/preview', { from: f, to: t }).then(function (plan) { return { plan: plan, from: f, to: t }; });
+        },
+        allowOutsideClick: function () { return !Swal.isLoading(); }
+    }).then(function (res) {
+        if (!res.isConfirmed) return;
+        var plan = res.value.plan, f = res.value.from, t = res.value.to;
+        if (!plan.success) { openBatchSecurityPaper(batchId, f, t, plan.errors || ['The range could not be checked.']); return; }
+
+        var rows = (plan.rows || []).map(function (r) {
+            return '<tr><td style="padding:4px 6px;color:#94a3b8">' + r.n + '</td>'
+                + '<td style="padding:4px 6px;font-family:monospace">' + rofoEscHtml(r.file_number || '') + '</td>'
+                + '<td style="padding:4px 6px;color:#059669;font-weight:900;white-space:nowrap">' + (r.serial
+                    ? '<span style="display:inline-flex;flex-direction:column;align-items:center;font-size:10px;line-height:1;vertical-align:middle"><span style="border-bottom:1.5px solid #059669">' + rofoEscHtml(r.serial.alphabet) + '</span><span>' + rofoEscHtml(r.serial.digits_start) + '</span></span> '
+                      + '<span style="font-family:Courier New,monospace;font-size:14px;letter-spacing:.08em;vertical-align:middle">' + rofoEscHtml(r.serial.digits_end) + '</span>'
+                    : '<span style="color:#94a3b8">—</span>') + '</td>'
+                + '<td style="padding:4px 6px;font-family:Courier New,monospace;font-weight:900;color:#dc2626">' + rofoEscHtml(r.code) + '</td></tr>';
+        }).join('');
+        Swal.fire({
+            title: 'Check before saving',
+            width: 720,
+            html: '<div style="font-size:13px;color:#475569;text-align:left;margin-bottom:8px">'
+                + '<strong>' + plan.needing + '</strong> printed letter(s) get <strong>' + rofoEscHtml(plan.from) + '–' + rofoEscHtml(plan.to) + '</strong>, in print order. '
+                + 'Check the security serial on the first and last sheets against this list.'
+                + (plan.already_coded ? ' ' + plan.already_coded + ' letter(s) already have a code and are left as they are.' : '')
+                + (plan.not_printed ? ' ' + plan.not_printed + ' letter(s) are not printed yet.' : '') + '</div>'
+                + '<div style="max-height:360px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px">'
+                + '<table style="width:100%;font-size:12px;text-align:left;border-collapse:collapse"><thead style="position:sticky;top:0;background:#f8fafc">'
+                + '<tr><th style="padding:6px">S/N</th><th style="padding:6px">File No.</th><th style="padding:6px">Security Serial</th><th style="padding:6px">Paper Code</th></tr></thead>'
+                + '<tbody>' + rows + '</tbody></table></div>',
+            showCancelButton: true,
+            showDenyButton: true,
+            denyButtonText: 'Change range',
+            confirmButtonText: 'Save ' + plan.needing + ' code(s)',
+            confirmButtonColor: '#dc2626',
+            showLoaderOnConfirm: true,
+            preConfirm: function () { return post(base, { from: f, to: t }); },
+            allowOutsideClick: function () { return !Swal.isLoading(); }
+        }).then(function (saved) {
+            if (saved.isDenied) { openBatchSecurityPaper(batchId, f, t); return; }
+            if (!saved.isConfirmed) return;
+            if (!saved.value || !saved.value.success) { openBatchSecurityPaper(batchId, f, t, (saved.value && saved.value.errors) || ['Saving failed.']); return; }
+            if (window.invalidateSecurityPaperCodes) window.invalidateSecurityPaperCodes();
+            Swal.fire({ icon: 'success', title: 'Saved', text: saved.value.message }).then(function () { location.reload(); });
+        });
+    });
+}
+
 function openBatchWhiteCopy(batchId) {
     loadRofoBatchChildren(batchId)
         .then(function (data) {
@@ -3114,5 +3742,23 @@ function submitBatchPrint(ids, csrf, printWindow, copies, windowName, reload, ex
         : ['' => 'All Statuses', 'generated' => 'RofO Generated', 'pending' => 'Awaiting Generation', 'oss' => 'OSS Only'],
 ]])
 @include('components.applicant-phone-actions')
+
+@if(session('search_tab_moved'))
+<script>
+    // The search was moved to the tab that holds the file — say so.
+    window.addEventListener('load', function () {
+        if (typeof Swal === 'undefined') return;
+        Swal.fire({
+            toast: true,
+            position: 'top-end',
+            icon: 'info',
+            title: @json(session('search_tab_moved')),
+            showConfirmButton: false,
+            timer: 4000,
+            timerProgressBar: true,
+        });
+    });
+</script>
+@endif
 
 @endsection

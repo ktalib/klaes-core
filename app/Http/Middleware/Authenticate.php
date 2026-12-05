@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Support\SurveyMobileApps;
 use Illuminate\Auth\Middleware\Authenticate as Middleware;
 
 class Authenticate extends Middleware
@@ -22,7 +23,16 @@ class Authenticate extends Middleware
             
             // Survey Mobile — Register Compensation Case
             if ($request->is('survey-module/mobile*') && ! $request->is('survey-module/mobile/login')) {
-                return route('survey-module.mobile.login');
+                SurveyMobileApps::remember(SurveyMobileApps::fromRequest($request));
+
+                return route('survey-module.mobile.login', ['app' => SurveyMobileApps::current()]);
+            }
+
+            // Address lookups called from the Survey field apps must return to the same app.
+            if ($request->is('survey-module/lookup/*') && SurveyMobileApps::valid($request->query('app'))) {
+                SurveyMobileApps::remember($request->query('app'));
+
+                return route('survey-module.mobile.login', ['app' => SurveyMobileApps::current()]);
             }
 
             // Check for Generic Mobile File Tracker (exclude login page itself)
@@ -33,6 +43,11 @@ class Authenticate extends Middleware
             // PHS Portal (institutional SaaS) — send to its own login, not staff login.
             if ($request->is('phs*') && ! $request->is('phs/login') && ! $request->is('phs/register') && ! $request->is('phs')) {
                 return route('phs.login');
+            }
+
+            // MLPP-SG portal (was KSSGOF): its own sign-in, not the staff login.
+            if ($request->is('kn-mlpp-sg*', 'mlpp-sg*', 'kssgof*')) {
+                return route('surveyor-portal.login');
             }
 
             return route('login');

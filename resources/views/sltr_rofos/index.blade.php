@@ -119,6 +119,7 @@
                     <table class="w-full text-left min-w-[1400px] border-collapse">
                         <thead>
                             <tr class="bg-slate-50 border-b border-slate-200 text-[10px] font-black text-slate-500 uppercase tracking-widest">
+                                <th class="px-4 py-4 text-center whitespace-nowrap">S/N</th>
                                 <th class="px-6 py-4 whitespace-nowrap">SLTR Number</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Applicant Name</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Land Use</th>
@@ -131,13 +132,40 @@
                                 <th class="px-6 py-4 text-center whitespace-nowrap">Generated On</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Created By</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Date Created</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Security Paper Code</th>
                                 <th class="px-6 py-4 text-right sticky right-0 bg-slate-50 border-l border-slate-200 z-10 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] whitespace-nowrap">Actions</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100 text-sm">
                             @forelse($recommendations as $rec)
                             <tr class="hover:bg-slate-50/50 transition">
-                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">{{ $rec->sltr_number ?? '—' }}</td>
+                                <td class="px-4 py-2 text-center text-slate-500 whitespace-nowrap">{{ $recommendations->firstItem() + $loop->index }}</td>
+                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">
+                                    <div>{{ $rec->sltr_number ?? '—' }}</div>
+                                    {{-- The security serial the RofO prints (templates/rofo_print): "V"
+                                         over the year, then a code derived from the SLTR number, so it
+                                         is the same on every copy and every reprint. Shown once the
+                                         RofO is generated; the year is the generation year. --}}
+                                    @if($rec->rofo_status === \App\Models\SltrRecommendation::ROFO_GENERATED)
+                                        @php
+                                            $sltrSerial = str_pad(substr(abs(crc32($rec->sltr_number ?? (string) $rec->id)), 0, 6), 6, '0', STR_PAD_LEFT);
+                                            $sltrSerialYear = ($rec->rofo_generated_at ?? now())->format('y');
+                                        @endphp
+                                        <div style="display:flex; align-items:center; gap:5px; margin-top:3px; letter-spacing:normal;" title="Security Serial No.">
+                                            <span style="line-height:1; color:#059669; display:inline-flex; flex-direction:column; align-items:center; font-weight:900; font-family:Arial, sans-serif;">
+                                                <span style="border-bottom:1.5px solid #059669; padding-bottom:1px; font-size:11px;">V</span>
+                                                <span style="padding-top:1px; font-size:11px;">{{ $sltrSerialYear }}</span>
+                                            </span>
+                                            <span style="font-size:18px; font-weight:900; letter-spacing:0.1em; color:#059669; font-family:'Courier New', monospace;">{{ $sltrSerial }}</span>
+                                        </div>
+                                    @endif
+                                    {{-- Shown on the row, as on Land RofO, rather than only inside the action menu. --}}
+                                    @if($rec->sltr_rofo_serial_no)
+                                        <div style="margin-top:3px; font-size:18px; font-weight:900; letter-spacing:0.1em; color:#dc2626; font-family:'Courier New', monospace;" title="Security Paper Code">
+                                            {{ $rec->sltr_rofo_serial_no }}
+                                        </div>
+                                    @endif
+                                </td>
                                 <td class="px-4 py-2 text-slate-700 whitespace-nowrap">{{ $rec->applicant_name }}</td>
                                 <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->land_use }}</td>
                                 <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->location }}</td>
@@ -170,6 +198,15 @@
                                      columns back: a recommendation can sit for weeks before its
                                      RofO is issued. --}}
                                 <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->created_at ? $rec->created_at->format('d-m-Y') : '—' }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">
+                                    @if($rec->sltr_rofo_serial_no)
+                                        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-800 border border-slate-200">
+                                            {{ $rec->sltr_rofo_serial_no }}
+                                        </span>
+                                    @else
+                                        <span class="text-slate-400 italic text-xs">Unassigned</span>
+                                    @endif
+                                </td>
                                 <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap">
                                     <div x-data="{
                                         open: false,
@@ -178,7 +215,7 @@
                                             if (!this.open) {
                                                 const btn = $event.currentTarget;
                                                 const rect = btn.getBoundingClientRect();
-                                                const menuWidth = 208;
+                                                const menuWidth = 256;
                                                 // Clamped so a row near either edge still shows the whole menu.
                                                 const left = Math.min(Math.max(8, rect.right - menuWidth), window.innerWidth - menuWidth - 8);
                                                 this.menuStyle = { position: 'fixed', top: (rect.bottom + 4) + 'px', left: left + 'px', zIndex: 9999 };
@@ -186,8 +223,8 @@
                                             this.open = !this.open;
                                         }
                                     }" @click.outside="open = false">
-                                        <button @click="toggleMenu($event)" class="p-1.5 hover:bg-slate-100 rounded-lg transition">
-                                            <i data-lucide="more-horizontal" class="h-4 w-4 text-slate-500"></i>
+                                        <button @click="toggleMenu($event)" type="button" aria-label="Actions" class="p-1.5 hover:bg-slate-100 rounded-lg transition">
+                                            <i data-lucide="more-vertical" class="h-4 w-4 text-slate-500"></i>
                                         </button>
                                         {{-- Teleported to <body>. position:fixed still gets clipped when any
                                                  ancestor establishes a containing block, and this menu sits
@@ -195,7 +232,7 @@
                                                  of the table removes every ancestor that could cut it. --}}
                                         <template x-teleport="body">
                                         <div x-show="open" x-transition :style="menuStyle"
-                                             class="w-52 bg-white rounded-xl shadow-xl border border-slate-200 py-1 text-sm">
+                                             class="w-64 min-w-max whitespace-nowrap bg-white rounded-xl shadow-xl border border-slate-200 py-1 text-sm text-left">
                                             <button type="button"
                                                     onclick="viewRecord({{ json_encode($rec) }}, '{{ $rec->rofo_status === \App\Models\SltrRecommendation::ROFO_GENERATED ? route('sltr-rofos.print', $rec->id) : '' }}')"
                                                     class="flex w-full items-center px-4 py-2.5 text-slate-700 hover:bg-slate-50 transition gap-2">
@@ -280,9 +317,10 @@
                                             @endif
                                             <button type="button"
                                                     onclick="openAssignSecurityPaperModal({{ $rec->id }}, '{{ $rec->sltr_number }}', '{{ $rec->sltr_rofo_serial_no }}', '{{ route('sltr-rofos.assign-security-paper', $rec->id) }}')"
-                                                    class="flex w-full items-center px-4 py-2.5 text-sm {{ $rec->sltr_rofo_serial_no ? 'text-emerald-600 font-bold' : 'text-slate-600' }} hover:bg-emerald-50 transition gap-2">
-                                                <i data-lucide="hash" class="h-4 w-4"></i>
-                                                {{ $rec->sltr_rofo_serial_no ? 'Code: '.$rec->sltr_rofo_serial_no : 'Enter Security Paper Code' }}
+                                                    class="flex w-full items-center px-4 py-2.5 text-left text-emerald-700 hover:bg-emerald-50 transition gap-2 font-bold">
+                                                <i data-lucide="hash" class="h-4 w-4 shrink-0"></i>
+                                                {{-- The code itself is on the row; assigning over one swaps it. --}}
+                                                <span class="whitespace-nowrap">{{ $rec->sltr_rofo_serial_no ? 'Change Security Paper Code' : 'Enter Security Paper Code' }}</span>
                                             </button>
                                             {{-- Supper Admin only. A security paper code identifies a
                                                  numbered sheet already issued against this RofO, so
@@ -313,7 +351,7 @@
                             </tr>
                             @empty
                             <tr>
-                                <td colspan="13" class="px-8 py-12 text-center">
+                                <td colspan="15" class="px-8 py-12 text-center">
                                     <div class="flex flex-col items-center">
                                         <div class="w-12 h-12 bg-slate-100 rounded-full flex items-center justify-center text-slate-400 mb-4">
                                             <i data-lucide="file-text" class="h-6 w-6"></i>

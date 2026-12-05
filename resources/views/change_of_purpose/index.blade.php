@@ -16,6 +16,10 @@
      * on both, so the maps are built over the union rather than one of them.
      */
     $jsiRows    = collect($pendingRecords)->concat(collect($approvedRecords));
+
+    // ?view=initiate shows only the Initiate Change tab (approved + commissioned).
+    // The Special Assignment sidebar opens the register this way (2026-10-13).
+    $initiateOnly = request()->query('view') === 'initiate';
     $jsiCleared = \App\Support\MasterJsiGate::clearedMap('change_of_purpose', $jsiRows);
 @endphp
 
@@ -47,7 +51,7 @@
     #cop-pending-table  tbody td:nth-child(2),
     #cop-pending-table  tbody td:nth-child(7),
     #cop-approved-table tbody td:nth-child(2),
-    #cop-approved-table tbody td:nth-child(7) { white-space: normal; min-width: 160px; max-width: 240px; }
+    #cop-approved-table tbody td:nth-child(8) { white-space: normal; min-width: 160px; max-width: 240px; }
 
     /* -- Tab styles -- */
     .cop-tab-btn.active { background: white; color: rgb(37 99 235); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
@@ -154,7 +158,7 @@
             </div>
 
             {{-- -- Tabs -- --}}
-            <div class="bg-slate-100 rounded-2xl p-1 inline-flex gap-1">
+            <div class="bg-slate-100 rounded-2xl p-1 inline-flex gap-1" @if($initiateOnly) style="display:none" @endif>
                 <button class="cop-tab-btn active px-5 py-2 rounded-xl text-sm font-semibold text-slate-600 transition" onclick="copSwitchTab('applications', this)">
                     <i data-lucide="file-text" class="w-4 h-4 inline-block mr-1 -mt-0.5"></i>
                     Applications <span class="ml-1 bg-amber-100 text-amber-700 text-[10px] px-1.5 py-0.5 rounded-full font-bold">{{ $pendingRecords->count() }}</span>
@@ -168,13 +172,13 @@
             {{-- ============================================
                  TAB 1 - APPLICATIONS
                  ============================================ --}}
-            <div id="cop-tab-applications" class="cop-tab-panel active">
+            <div id="cop-tab-applications" class="cop-tab-panel {{ $initiateOnly ? '' : 'active' }}">
                 <div class="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
                     <div class="overflow-x-auto">
                         <table id="cop-pending-table" class="w-full text-sm" style="min-width:1000px">
                             <thead>
                                 <tr class="text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-slate-50/80">
-                                    <th class="px-4 py-3 text-left">#</th>
+                                    <th class="px-4 py-3 text-left whitespace-nowrap"><input type="checkbox" class="pu-batch-all h-3.5 w-3.5 mr-1.5 align-middle rounded border-slate-300 text-violet-600" aria-label="Select all on this page">#</th>
                                     <th class="px-4 py-3 text-left">Applicant</th>
                                     <th class="px-4 py-3 text-left">File No</th>
                                     <th class="px-4 py-3 text-left">Current Use</th>
@@ -182,26 +186,28 @@
                                     <th class="px-4 py-3 text-left">Location</th>
                                     <th class="px-4 py-3 text-left">Status</th>
                                     <th class="px-4 py-3 text-left">Source</th>
+                                    <th class="px-4 py-3 text-left">Created By</th>
                                     <th class="px-4 py-3 text-left">Date</th>
                                     <th class="px-4 py-3 text-center">Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 @forelse($pendingRecords as $record)
+                                    @php
+                                        // Same order the row menu enforces: KAMMA first, then the
+                                        // decision once the recommendation is generated.
+                                        $batchKammaOk = strcasecmp(trim((string) ($record->knupda_status ?? '')), 'Approved') === 0;
+                                        $batchOpen = !in_array($record->status, ['approved', 'commissioned', 'rejected'], true);
+                                        $batchDecide = $batchOpen && $batchKammaOk && (bool) $record->recommendation_generated_at;
+                                    @endphp
                                     <tr data-record='@json($record)'>
-                                        <td class="px-4 py-2.5 text-xs text-slate-400 font-mono">{{ $loop->iteration }}</td>
+                                        <td class="px-4 py-2.5 text-xs text-slate-400 font-mono whitespace-nowrap">@include('deeds.parcel_update.partials.batch_check', ['canKnupda' => $batchOpen && !$batchKammaOk, 'canApprove' => $batchDecide, 'canReject' => $batchDecide]){{ $loop->iteration }}</td>
                                         <td class="px-4 py-2.5 font-semibold text-slate-700">{{ $record->applicant_name }}</td>
                                         <td class="px-4 py-2.5 text-slate-700 font-mono text-xs">@include('change_of_purpose.partials.file_no_cell')</td>
-                                        <td class="px-4 py-2.5 text-slate-700 text-xs">{{ $record->land_use ?: '-' }}</td>
+                                        <td class="px-4 py-2.5 text-slate-700 text-xs">{{ $landUseOptions[strtoupper(trim((string) $record->land_use))] ?? ($record->land_use ?: '-') }}</td>
                                         <td class="px-4 py-2.5 text-slate-700 text-xs">{{ $landUseOptions[strtoupper($record->purpose ?? '')] ?? ($record->purpose ?: '-') }}</td>
-                                        <td class="px-4 py-2.5 text-[10px] text-slate-500 leading-snug">
-                                            {{ implode(', ', array_filter([
-                                                $record->plot_no ? 'Plot '.$record->plot_no : null,
-                                                $record->location,
-                                                $record->district,
-                                                $record->lga,
-                                                $record->state
-                                            ])) }}
+                                        <td class="px-4 py-2.5 text-xs text-slate-500 leading-snug">
+                                            {{ $record->districtLgaLabel() ?: '-' }}
                                         </td>
                                         <td class="px-4 py-2.5">
                                             @php $sc = match(strtolower((string) $record->status)) {
@@ -220,6 +226,7 @@
                                                 {{ \App\Support\ParcelUpdateSource::label($record->source_module) }}
                                             </span>
                                         </td>
+                                        <td class="px-4 py-2.5 text-xs text-slate-600">@include('deeds.parcel_update.partials.created_by_cell', ['userId' => $record->captured_by, 'name' => $creatorNames[(int) $record->captured_by] ?? ''])</td>
                                         <td class="px-4 py-2.5 font-mono text-xs text-slate-500" data-order="{{ $record->created_at ? \Carbon\Carbon::parse($record->created_at)->format('Y-m-d H:i:s') : '' }}">
                                             {{ $record->created_at ? \Carbon\Carbon::parse($record->created_at)->format('M d, Y') : '-' }}
                                         </td>
@@ -229,6 +236,8 @@
                                                     <i data-lucide="more-vertical" class="w-5 h-5"></i>
                                                 </button>
                                                 
+                                                @php $copKammaOk = strcasecmp(trim((string) ($record->knupda_status ?? "")), "Approved") === 0; @endphp
+                                                
                                                 <div id="cop-menu-{{ $record->id }}" data-knupda-approved="{{ strcasecmp(trim((string) ($record->knupda_status ?? '')), 'Approved') === 0 ? '1' : '0' }}" class="hidden fixed z-[999] mt-2 w-max origin-top-right rounded-xl bg-white shadow-xl ring-1 ring-black ring-opacity-5 focus:outline-none divide-y divide-slate-100 whitespace-nowrap">
                                                     <div class="py-1">
                                                         <button onclick="copViewApplication(this)" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
@@ -236,7 +245,11 @@
                                                         </button>
                                                         <div class="py-1">
                                                             @if(($jsiCleared[$record->id] ?? false))
-                                                                @if(!$record->application_generated_at)
+                                                                @if(!$copKammaOk)
+                                                                    <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed" title="Awaiting KAMMA / Physical Planning approval">
+                                                                        <i data-lucide="file-plus" class="w-4 h-4 text-slate-300"></i> Generate Application
+                                                                    </button>
+                                                                @elseif(!$record->application_generated_at)
                                                                     <button onclick="copGenerateApplication({{ $record->id }})" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
                                                                         <i data-lucide="file-plus" class="w-4 h-4 text-orange-500"></i> Generate Application
                                                                     </button>
@@ -266,7 +279,11 @@
                                                         </div>
                                                         <div class="py-1">
                                                             @if(($jsiCleared[$record->id] ?? false))
-                                                                @if(!$record->recommendation_generated_at)
+                                                                @if(!$record->application_generated_at)
+                                                                    <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed" title="Generate application first">
+                                                                        <i data-lucide="file-check" class="w-4 h-4 text-slate-300"></i> Generate Recommendation
+                                                                    </button>
+                                                                @elseif(!$record->recommendation_generated_at)
                                                                     <button onclick="copGenerateRecommendation({{ $record->id }})" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
                                                                         <i data-lucide="file-check" class="w-4 h-4 text-emerald-500"></i> Generate Recommendation
                                                                     </button>
@@ -299,9 +316,15 @@
                                                         </div>
                                                          @if($record->status !== 'approved' && $record->status !== 'commissioned')
                                                          <div class="py-1 border-t border-slate-100">
+                                                             @if($copKammaOk && $record->recommendation_generated_at)
                                                              <button onclick="copOpenApprovalDecision(this)" class="flex items-center w-full px-4 py-2.5 text-sm text-emerald-600 hover:bg-emerald-50 gap-2 font-medium">
                                                                  <i data-lucide="scale" class="w-4 h-4 text-emerald-500"></i> Approve / Reject
                                                              </button>
+                                                             @else
+                                                             <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50" title="{{ $copKammaOk ? 'Generate recommendation first' : 'Awaiting KAMMA / Physical Planning approval' }}">
+                                                                 <i data-lucide="scale" class="w-4 h-4 text-slate-300"></i> Approve / Reject
+                                                             </button>
+                                                             @endif
                                                          </div>
                                                          @endif
                                                          <div class="py-1 border-t border-slate-100">
@@ -314,6 +337,7 @@
                                                                 <i data-lucide="trash-2" class="w-4 h-4"></i> Delete
                                                             </button>
                                                         @endif
+                                                        @include('deeds.parcel_update.partials.master_delete_item', ['mdType' => 'change-of-purpose', 'mdRecord' => $record])
                                                         </div>
                                                     </div>
                                                 </div>
@@ -330,7 +354,7 @@
             {{-- ============================================
                  TAB 2 - INITIATE CHANGE OF PURPOSE
                  ============================================ --}}
-            <div id="cop-tab-initiate" class="cop-tab-panel">
+            <div id="cop-tab-initiate" class="cop-tab-panel {{ $initiateOnly ? 'active' : '' }}">
                 <div class="mb-4 p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-sm text-emerald-800">
                     <i data-lucide="info" class="w-4 h-4 inline-block mr-1 -mt-0.5"></i>
                     These applications have been <strong>approved</strong>. Use the <strong>Commission</strong> action to update the file number across all related records.
@@ -343,26 +367,34 @@
                                     <th class="px-4 py-3 text-left">#</th>
                                     <th class="px-4 py-3 text-left">Applicant</th>
                                     <th class="px-4 py-3 text-left">Current File No</th>
+                                    <th class="px-4 py-3 text-left whitespace-nowrap">New FileNo(s)</th>
                                     <th class="px-4 py-3 text-left">Current Land Use</th>
                                     <th class="px-4 py-3 text-left">New Purpose</th>
                                     <th class="px-4 py-3 text-left">Location</th>
                                     <th class="px-4 py-3 text-left">Status</th>
                                     <th class="px-4 py-3 text-left">Source</th>
+                                    <th class="px-4 py-3 text-left">Created By</th>
                                     <th class="px-4 py-3 text-left">Date</th>
                                     <th class="px-4 py-3 text-center">Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
+                                @php
+                                    // File numbers each Change of Purpose produced once commissioned.
+                                    $newFileNos = app(\App\Services\ParcelUpdateNewFiles::class)
+                                        ->forApplications($approvedRecords, 'Change of Purpose', fn ($r) => [$r->file_no]);
+                                @endphp
                                 @forelse($approvedRecords as $record)
                                     <tr data-record='@json($record)'>
                                         <td class="px-4 py-2.5 text-xs text-slate-400 font-mono">{{ $loop->iteration }}</td>
                                         <td class="px-4 py-2.5 font-semibold text-slate-700">{{ $record->applicant_name }}</td>
                                         <td class="px-4 py-2.5 text-slate-700 font-mono text-xs">@include('change_of_purpose.partials.file_no_cell')</td>
-                                        <td class="px-4 py-2.5 text-slate-700 text-xs">{{ $record->land_use ?: '-' }}</td>
+                                        @include('deeds.parcel_update.partials.new_file_nos_cell', ['newFiles' => $newFileNos[$record->id] ?? [], 'newFilesFrom' => $record->file_no])
+                                        <td class="px-4 py-2.5 text-slate-700 text-xs">{{ $landUseOptions[strtoupper(trim((string) $record->land_use))] ?? ($record->land_use ?: '-') }}</td>
                                         <td class="px-4 py-2.5 text-xs">
                                             <span class="px-2 py-1 bg-blue-50 text-blue-700 rounded font-semibold">{{ $landUseOptions[strtoupper($record->purpose ?? '')] ?? ($record->purpose ?: '-') }}</span>
                                         </td>
-                                        <td class="px-4 py-2.5 text-xs text-slate-500 leading-snug">{{ $record->location ?: '-' }}</td>
+                                        <td class="px-4 py-2.5 text-xs text-slate-500 leading-snug">{{ $record->districtLgaLabel() ?: '-' }}</td>
                                         <td class="px-4 py-2.5">
                                             @php $sc = match(strtolower((string) $record->status)) {
                                                 'approved'     => 'bg-emerald-50 text-emerald-700',
@@ -377,6 +409,7 @@
                                                 {{ \App\Support\ParcelUpdateSource::label($record->source_module) }}
                                             </span>
                                         </td>
+                                        <td class="px-4 py-2.5 text-xs text-slate-600">@include('deeds.parcel_update.partials.created_by_cell', ['userId' => $record->captured_by, 'name' => $creatorNames[(int) $record->captured_by] ?? ''])</td>
                                         <td class="px-4 py-2.5 font-mono text-xs text-slate-500" data-order="{{ $record->created_at ? \Carbon\Carbon::parse($record->created_at)->format('Y-m-d H:i:s') : '' }}">
                                             {{ $record->created_at ? \Carbon\Carbon::parse($record->created_at)->format('M d, Y') : '-' }}
                                         </td>
@@ -386,6 +419,8 @@
                                                     <i data-lucide="more-vertical" class="w-5 h-5"></i>
                                                 </button>
 
+                                                @php $copKammaOk = strcasecmp(trim((string) ($record->knupda_status ?? "")), "Approved") === 0; @endphp
+
                                                 <div id="cop-menu-{{ $record->id }}" data-knupda-approved="{{ strcasecmp(trim((string) ($record->knupda_status ?? '')), 'Approved') === 0 ? '1' : '0' }}" class="hidden fixed z-[999] mt-2 w-max origin-top-right rounded-xl bg-white shadow-xl ring-1 ring-black ring-opacity-5 focus:outline-none divide-y divide-slate-100 whitespace-nowrap">
                                                     <div class="py-1">
                                                         <button onclick="copViewApplication(this)" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
@@ -393,7 +428,11 @@
                                                         </button>
                                                         <div class="py-1">
                                                             @if(($jsiCleared[$record->id] ?? false))
-                                                                @if(!$record->application_generated_at)
+                                                                @if(!$copKammaOk)
+                                                                    <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed" title="Awaiting KAMMA / Physical Planning approval">
+                                                                        <i data-lucide="file-plus" class="w-4 h-4 text-slate-300"></i> Generate Application
+                                                                    </button>
+                                                                @elseif(!$record->application_generated_at)
                                                                     <button onclick="copGenerateApplication({{ $record->id }})" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
                                                                         <i data-lucide="file-plus" class="w-4 h-4 text-orange-500"></i> Generate Application
                                                                     </button>
@@ -423,7 +462,11 @@
                                                         </div>
                                                         <div class="py-1">
                                                             @if(($jsiCleared[$record->id] ?? false))
-                                                                @if(!$record->recommendation_generated_at)
+                                                                @if(!$record->application_generated_at)
+                                                                    <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed" title="Generate application first">
+                                                                        <i data-lucide="file-check" class="w-4 h-4 text-slate-300"></i> Generate Recommendation
+                                                                    </button>
+                                                                @elseif(!$record->recommendation_generated_at)
                                                                     <button onclick="copGenerateRecommendation({{ $record->id }})" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
                                                                         <i data-lucide="file-check" class="w-4 h-4 text-emerald-500"></i> Generate Recommendation
                                                                     </button>
@@ -456,9 +499,15 @@
                                                     </div>
                                                      @if($record->status !== 'approved' && $record->status !== 'commissioned')
                                                      <div class="py-1 border-t border-slate-100">
+                                                         @if($copKammaOk && $record->recommendation_generated_at)
                                                          <button onclick="copOpenApprovalDecision(this)" class="flex items-center w-full px-4 py-2.5 text-sm text-emerald-600 hover:bg-emerald-50 gap-2 font-medium">
                                                              <i data-lucide="scale" class="w-4 h-4 text-emerald-500"></i> Approve / Reject
                                                          </button>
+                                                         @else
+                                                         <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50" title="{{ $copKammaOk ? 'Generate recommendation first' : 'Awaiting KAMMA / Physical Planning approval' }}">
+                                                             <i data-lucide="scale" class="w-4 h-4 text-slate-300"></i> Approve / Reject
+                                                         </button>
+                                                         @endif
                                                      </div>
                                                      @endif
                                                      <div class="py-1 border-t border-slate-100">
@@ -471,6 +520,7 @@
                                                             <i data-lucide="trash-2" class="w-4 h-4"></i> Delete
                                                         </button>
                                                     @endif
+                                                    @include('deeds.parcel_update.partials.master_delete_item', ['mdType' => 'change-of-purpose', 'mdRecord' => $record])
                                                     </div>
                                                 </div>
                                             </div>
@@ -490,7 +540,7 @@
          NEW APPLICATION MODAL - 3-STEP WIZARD
          ==================================================================== --}}
     <div id="cop-create-modal" class="fixed inset-0 z-[9999] hidden flex items-center justify-center p-4">
-        <div class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm" onclick="copCloseCreateModal()"></div>
+        <div class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm"></div>
         <div class="relative bg-white rounded-3xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-100">
             {{-- Header --}}
             <div class="px-8 py-5 border-b border-slate-100 flex items-center justify-between bg-white shrink-0">
@@ -559,6 +609,12 @@
                         <div>
                             <label class="block text-xs font-bold text-slate-600 uppercase tracking-wider mb-2">Current Land Use</label>
                             <input id="cop-land-use" name="land_use" type="text" readonly
+                                class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-500"
+                                placeholder="Auto-detected">
+                            {{-- Display only (not saved): the file's current purpose, so a change within
+                                 the same land use (e.g. HIGH DENSITY to LOW DENSITY) is visible and allowed. --}}
+                            <label class="block text-xs font-bold text-slate-600 uppercase tracking-wider mb-2 mt-3">Current Purpose</label>
+                            <input id="cop-current-purpose" type="text" readonly
                                 class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-slate-50 text-sm text-slate-500"
                                 placeholder="Auto-detected">
                         </div>
@@ -668,13 +724,13 @@
 
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
                         <div>
-                            <label class="block text-xs font-bold text-slate-600 uppercase tracking-wider mb-2">Land Size (Sqm) <span class="text-red-500">*</span></label>
-                            <input id="cop-land-size" name="land_size" type="number" step="0.01"
+                            <label class="block text-xs font-bold text-slate-600 uppercase tracking-wider mb-2">Land Size (Ha) <span class="text-red-500">*</span></label>
+                            <input id="cop-land-size" name="land_size" type="number" step="0.0001" min="0"
                                 class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-slate-50 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition text-sm"
-                                placeholder="e.g. 500.00" oninput="calculateCopFee()">
+                                placeholder="e.g. 0.05" oninput="calculateCopFee()">
                         </div>
                         <div class="bg-blue-50/50 p-3 rounded-xl border border-blue-100 flex flex-col justify-center">
-                            <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">Application Fee (₦50/sqm)</label>
+                            <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">Application Fee (₦50/sqm = ₦500,000/ha)</label>
                             <input type="text" id="cop-knupda-fee-display" class="w-full bg-transparent border-none text-sm font-bold text-blue-700 p-0" value="₦0.00" readonly>
                             <input type="hidden" name="knupda_fee" id="cop-knupda-fee-hidden" value="0">
                         </div>
@@ -780,6 +836,7 @@
                                 <select id="cop_res_addr_street" class="searchable-select w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500/20 focus:border-green-500">
                                     <option value="">SELECT STREET</option>
                                     @foreach($streetNames as $street)
+                                        @continue(in_array(strtolower(trim((string) $street->name)), ['other', 'others'], true))
                                         <option value="{{ $street->name }}">{{ \Illuminate\Support\Str::upper((string) $street->name) }}</option>
                                     @endforeach
                                     <option value="Other">OTHER</option>
@@ -793,7 +850,8 @@
                                 <label class="block text-[11px] font-semibold text-slate-500 mb-1">District</label>
                                 <select id="cop_res_addr_district" class="searchable-select w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-green-500/20 focus:border-green-500">
                                     <option value="">SELECT DISTRICT</option>
-                                    @foreach($districts as $district)
+                                    {{-- The districts table carries its own "Other" row; the fixed OTHER below is the one that opens the specify box. --}}
+                                    @foreach($districts->reject(fn ($d) => strcasecmp(trim((string) $d->name), 'Other') === 0) as $district)
                                         <option value="{{ $district->name }}">{{ \Illuminate\Support\Str::upper((string) $district->name) }}</option>
                                     @endforeach
                                     <option value="Other">OTHER</option>
@@ -822,7 +880,7 @@
                                 </select>
                             </div>
                         </div>
-                        <textarea id="cop-residential-address" name="residential_address" rows="2" readonly
+                        <textarea id="cop-residential-address" name="residential_address" rows="2"
                             placeholder="Address will be built automatically..."
                             class="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm bg-gray-50 text-slate-600 mt-2 resize-none"></textarea>
                     </div>
@@ -926,11 +984,12 @@
 @section('footer-scripts')
 @include('components.searchable-select2')
 <script src="{{ asset('js/global-fileno-modal.js') }}"></script>
-<script src="{{ asset('js/change-of-purpose.js') }}"></script>
+<script src="{{ asset('js/change-of-purpose.js') . '?v=' . filemtime(public_path('js/change-of-purpose.js')) }}"></script>
 <script>
     function calculateCopFee() {
         const size = parseFloat(document.getElementById('cop-land-size').value) || 0;
-        const fee = size * 50;
+        // Size is entered in hectares; the rate stays ₦50 per square metre (1 ha = 10,000 sqm).
+        const fee = size * 10000 * 50;
         const display = document.getElementById('cop-knupda-fee-display');
         if (display) {
             display.value = '₦' + fee.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -950,15 +1009,16 @@
             const data = result.data || result;
             Swal.fire({
                 title: 'KAMMA / Physical Planning',
+                allowOutsideClick: false, // typed input: a stray click must not discard it
                 html: `<div class="text-left space-y-3">
                     <label class="block text-xs font-bold text-slate-600">Land Value</label><input id="cop-knupda-value" type="number" step="0.01" class="swal2-input !m-0 !w-full" value="${data.land_value || ''}">
-                    <label class="block text-xs font-bold text-slate-600">KAMMA Fee</label><input id="cop-knupda-fee" type="number" step="0.01" class="swal2-input !m-0 !w-full" value="${data.knupda_fee || ''}">
+                    <label class="block text-xs font-bold text-slate-600">KAMMA/Physical Planning Fee</label><input id="cop-knupda-fee" type="number" step="0.01" class="swal2-input !m-0 !w-full" value="${data.knupda_fee || ''}">
                     <label class="block text-xs font-bold text-slate-600">Decision</label><select id="cop-knupda-status" class="swal2-input !m-0 !w-full"><option value="Pending">Pending</option><option value="Approved">Approved</option><option value="Declined">Declined</option></select>
                     <label class="block text-xs font-bold text-slate-600">Remarks</label><textarea id="cop-knupda-remarks" class="swal2-textarea !m-0 !w-full">${data.knupda_remarks || ''}</textarea>
                 </div>`,
                 didOpen: () => { document.getElementById('cop-knupda-status').value = data.knupda_status || 'Pending'; },
                 showCancelButton: true,
-                confirmButtonText: 'Save Physical Planning Decision',
+                confirmButtonText: 'Save KAMMA / Physical Planning',
                 preConfirm: async () => {
                     const body = {
                         land_value: document.getElementById('cop-knupda-value').value,
@@ -1002,6 +1062,17 @@
     if (window.lucide) window.lucide.createIcons();
 </script>
 
+@include('deeds.parcel_update.partials.batch_decisions', [
+    'batchLabel' => 'Change of Purpose',
+    'batchRoutes' => [
+        'knupda' => route('change-of-purpose.knupda', '__ID__'),
+        'approve' => route('change-of-purpose.approve', '__ID__'),
+        'reject' => route('change-of-purpose.reject', '__ID__'),
+    ],
+])
 
+
+@include('partials.decommissioned_before', ['dbSource' => '#cop-file-no'])
+@include('deeds.parcel_update.partials.master_delete_script')
 @endsection
 

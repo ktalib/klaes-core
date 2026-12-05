@@ -72,6 +72,7 @@
                                 </p>
                             </div>
                         @endif
+                        @include('indexing_pay.partials.create_strip')
                     </div>
 
                     <form id="new-file-form" data-default-indexer="{{ Auth::user()->name ?? 'Current User' }}"
@@ -126,12 +127,14 @@
                                         x-model="indexing_type"
                                         required>
                                         <option value="Regular" {{ (isset($record) && $record->indexing_type == 'Regular') ? 'selected' : '' }}>Regular Indexing</option>
-                                        <option value="Block" {{ (isset($record) && $record->indexing_type == 'Block') ? 'selected' : '' }}>Block Indexing</option>
+                                        <option value="Block" {{ (isset($record) && $record->indexing_type == 'Block') ? 'selected' : '' }}>Land Block Indexing</option>
+                                        {{-- Never picked by hand: selected when the KANGIS Block Indexing box is ticked (Yes), see create-indexing-dialog.js. --}}
+                                        <option value="KANGIS Block" disabled {{ (isset($record) && $record->indexing_type == 'KANGIS Block') ? 'selected' : '' }}>KANGIS Block Indexing</option>
                                     </select>
                                 </div>
 
                                 {{-- Title Status (optional) — mirrors the standalone Title Status module.
-                                     Hidden entirely for SLTR / KANGIS / DCIV registries (see
+                                     Hidden entirely for SLTR / DCIV registries (see
                                      handleRegistryFieldToggling in create-indexing-dialog.js). --}}
                                 <div class="form-group mt-6" id="ts-title-status-block">
 
@@ -239,6 +242,11 @@
                                         <option value="">Select Registry</option>
                                         @if(isset($registries))
                                             @foreach($registries as $registry)
+                                                {{-- DCIV files are commissioned from DCIV File Number Commissioning, not indexed here.
+                                                     Kept only for a loaded record that is already in DCIV Registry. --}}
+                                                @if(strcasecmp(trim($registry->name), 'DCIV Registry') === 0 && !(isset($record) && strcasecmp(trim((string) $record->general_registry), 'DCIV Registry') === 0))
+                                                    @continue
+                                                @endif
                                                 <option value="{{ $registry->name }}" {{ (isset($record) && $record->general_registry == $registry->name) ? 'selected' : '' }}>
                                                     {{ $registry->name }}
                                                 </option>
@@ -259,6 +267,9 @@
                                         <option value="">Select Registry</option>
                                         @if(isset($physicalRegistries))
                                             @foreach($physicalRegistries as $pHregistry)
+                                                {{-- DCIV files are indexed in the DCIV module, not here (user, 2026-11-16);
+                                                     a record already saved with it keeps it. --}}
+                                                @continue(stripos((string) $pHregistry->name, 'DCIV') !== false && !(isset($record) && $record->physical_registry == $pHregistry->name))
                                                 <option value="{{ $pHregistry->name }}" {{ (isset($record) && $record->physical_registry == $pHregistry->name) ? 'selected' : '' }}>
                                                     {{ $pHregistry->name }}
                                                 </option>
@@ -409,6 +420,9 @@
     <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
     @include('fileindexing.partials.year_policy')
     <script src="{{ asset('js/global-fileno-modal.js') }}?v={{ @filemtime(public_path('js/global-fileno-modal.js')) }}"></script>
+    <script>window.KLAES_SCAN_PAGES_URL = @json(route('scan-check.pages'));</script>
+    <script src="{{ asset('js/scanning/scan-viewer.js') }}?v={{ @filemtime(public_path('js/scanning/scan-viewer.js')) }}"></script>
+    <script src="{{ asset('js/scanning/scan-check-panel.js') }}?v={{ @filemtime(public_path('js/scanning/scan-check-panel.js')) }}"></script>
     <script src="{{ asset('js/fileindexing/create-indexing-dialog.js') }}?v={{ @filemtime(public_path('js/fileindexing/create-indexing-dialog.js')) }}"></script>
 
     {{-- TEST AID. Same two locks as the button itself, so on production this
@@ -928,7 +942,13 @@
 
                 onGroupingRecordUpdated(record) {
                     if (!record) return;
-                    
+                    // A Land Block being edited opened with its own files (init(), block_files):
+                    // the main record's title and full plot list must not overwrite file 1.
+                    if (this.indexing_type === 'Block' && window.editingRecord
+                        && Array.isArray(window.editingRecord.block_files) && window.editingRecord.block_files.length) {
+                        return;
+                    }
+
                     if (this.fileParams.length > 0) {
                         const param = this.fileParams[0];
                         
@@ -1004,6 +1024,37 @@
                 init() {
                     const record = window.editingRecord;
                     if (record) {
+                        // Land Block Indexing: open with every file in the block, each with its own
+                        // holder and property details (FileIndexingController::edit -> block_files).
+                        // Before, a block opened as one file and saving it lost the rest
+                        // (user, 2026-11-18).
+                        if (record.indexing_type === 'Block' && Array.isArray(record.block_files) && record.block_files.length > 0) {
+                             this.fileParams = record.block_files.map((f, index) => ({
+                                 id: Date.now() + Math.random() + index,
+                                 title: f.title || '',
+                                 applicant_name: f.title || '',
+                                 gender: record.gender || '',
+                                 plot_number: f.plot_number || '',
+                                 district: f.district || record.district || '',
+                                 custom_district: '',
+                                 lga: f.lga || record.lga || '',
+                                 location: f.location || '',
+                                 latitude: null,
+                                 longitude: null,
+                                 land_use_type: f.land_use_type || record.land_use_type || '',
+                                 tp_number: f.tp_number || '',
+                                 lpkn_no: f.lpkn_no || '',
+                                 plot_size: f.plot_size || '',
+                                 phone: f.phone || '',
+                                 residence_address: f.residence_address || '',
+                                 nin: f.nin || '',
+                                 dob: f.dob || '',
+                                 customer_name: '',
+                                 entity_name: '',
+                                 street_name: '',
+                                 custom_street_name: ''
+                             }));
+                        } else
                         // If the record has file_titles array (from previous multi-file save), use it
                         if (Array.isArray(record.file_titles) && record.file_titles.length > 0) {
                              this.fileParams = record.file_titles.map((title, index) => ({
@@ -1132,7 +1183,7 @@
                             }
                         });
 
-                        if (this.indexing_type === 'Regular' && params.length > 0) {
+                        if (this.indexing_type !== 'Block' && params.length > 0) {
                             const firstTitle = params[0].title;
                             const holderInput = document.getElementById('current-holder');
                             if (holderInput) {
@@ -1194,7 +1245,7 @@
                     }, { deep: true });
 
                     this.$watch('indexing_type', (type) => {
-                        if (type === 'Regular' && this.fileParams.length > 0) {
+                        if (type !== 'Block' && this.fileParams.length > 0) {
                             const firstTitle = this.fileParams[0].title;
                             const holderInput = document.getElementById('current-holder');
                             if (holderInput) {
@@ -1952,8 +2003,8 @@
                 }
             });
 
-            // Called by handleRegistryFieldToggling() when the chosen registry (SLTR /
-            // KANGIS / DCIV) hides both Title Status cards — drop any selection so a
+            // Called by handleRegistryFieldToggling() when the chosen registry (SLTR or
+            // DCIV) hides both Title Status cards — drop any selection so a
             // stale status isn't submitted with the hidden fields.
             window.tsClearSelections = function () {
                 typeCbs().forEach(cb => { cb.checked = false; });

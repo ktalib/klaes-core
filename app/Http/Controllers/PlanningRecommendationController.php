@@ -1080,8 +1080,8 @@ class PlanningRecommendationController extends Controller
             'private_layout_number' => 'required_if:purpose,Private Layout|nullable|string|max:100',
             'conformity' => 'required_if:source,Conversion Applications|nullable|boolean',
             'accessibility' => 'required_if:source,Conversion Applications|nullable|boolean',
-            'existing_road_reservation' => 'nullable|string|max:255',
-            'recommended_road_reservation' => 'nullable|string|max:255',
+            'existing_road_reservation' => 'nullable|string|max:1000',
+            'recommended_road_reservation' => 'nullable|string|max:1000',
             'observed_road_category' => 'nullable|string|max:255',
             'recommended_comment_status' => 'nullable|string|max:100',
             'how_many_meters' => 'nullable|string|max:100',
@@ -1091,6 +1091,11 @@ class PlanningRecommendationController extends Controller
             'existing_site_length' => 'nullable|string',
             'existing_site_width' => 'nullable|string',
             'existing_site_area' => 'nullable|numeric|min:0',
+            // Conversion JSI extension (user, 2026-11-18): on Yes its dimensions and area are required.
+            'has_extension' => 'nullable|boolean',
+            'extension_site_length' => 'required_if:has_extension,1|nullable|string',
+            'extension_site_width' => 'nullable|string',
+            'extension_site_area' => 'required_if:has_extension,1|nullable|numeric|min:0',
             'recommended_site_length' => 'nullable|string',
             'recommended_site_width' => 'nullable|string',
             'recommended_site_area' => 'nullable|numeric|min:0',
@@ -1109,7 +1114,8 @@ class PlanningRecommendationController extends Controller
             'applied_land_use' => 'nullable|string|max:255',
             'shared_utilities' => 'nullable|array',
             'shared_utilities.*' => 'nullable|string|max:255',
-            'compliance_status' => 'nullable|string|in:obtainable,not_obtainable',
+            // obtainable / not_obtainable, or the text typed in the form's "Other (Specify)" box
+            'compliance_status' => 'nullable|string|max:191',
             'additional_observations' => 'nullable|string',
             'inspection_officer' => 'nullable|string|max:255',
             'existing_site_measurement_summary' => 'nullable|string',
@@ -1190,6 +1196,15 @@ class PlanningRecommendationController extends Controller
             || $request->boolean('is_conversion_file');
         $hasFileNumber = !empty($validated['file_number']);
 
+        // A Conversion JSI is for Conversion (CON-) files only.
+        if ($isConversion && $hasFileNumber
+            && strpos(strtoupper(ltrim((string) $validated['file_number'])), 'CON-') !== 0) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only Conversion (CON-) file numbers can be used for a Conversion Joint Site Inspection Report.',
+            ], 422);
+        }
+
         if (!$application && !$subApplication && !($isConversion && $hasFileNumber)) {
             return response()->json([
                 'success' => false,
@@ -1235,7 +1250,12 @@ class PlanningRecommendationController extends Controller
             if ($subApplicationId !== null) {
                 $reportKey['sub_application_id'] = $subApplicationId;
             }
-            // For Conversion files without an application_id, key by file_number + source
+            // Conversion files key by file_number + source. Their application_id is a
+            // fileNumber id, which can equal an ST mother_applications id and must
+            // never pick up that application's report.
+            if ($isConversion && $hasFileNumber && $subApplicationId === null) {
+                $reportKey = [];
+            }
             if (empty($reportKey) && $isConversion && $hasFileNumber) {
                 $reportKey['file_number'] = $validated['file_number'];
                 $reportKey['source'] = 'Conversion Applications';
@@ -1411,6 +1431,11 @@ class PlanningRecommendationController extends Controller
         $report->existing_site_length = $validated['existing_site_length'] ?? null;
         $report->existing_site_width = $validated['existing_site_width'] ?? null;
         $report->existing_site_area = $validated['existing_site_area'] ?? null;
+        $hasExtension = isset($validated['has_extension']) ? (bool) $validated['has_extension'] : null;
+        $report->has_extension = $hasExtension;
+        $report->extension_site_length = $hasExtension ? ($validated['extension_site_length'] ?? null) : null;
+        $report->extension_site_width = $hasExtension ? ($validated['extension_site_width'] ?? null) : null;
+        $report->extension_site_area = $hasExtension ? ($validated['extension_site_area'] ?? null) : null;
         $report->recommended_site_length = $validated['recommended_site_length'] ?? null;
         $report->recommended_site_width = $validated['recommended_site_width'] ?? null;
         $report->recommended_site_area = $validated['recommended_site_area'] ?? null;
@@ -1428,7 +1453,11 @@ class PlanningRecommendationController extends Controller
             $report->updated_by = Auth::id();
         }
 
-        $report->save();
+        try {
+            $report->save();
+        } catch (\Illuminate\Database\QueryException $e) {
+            return $this->jsiSaveFailedResponse($e, $report);
+        }
 
         if ($subApplicationId && $unitNumberForSubSync !== null) {
             $unitNumberForSub = trim((string) $unitNumberForSubSync);
@@ -1491,6 +1520,70 @@ class PlanningRecommendationController extends Controller
             'is_submitted' => (bool) $report->is_submitted,
             'created' => $report->wasRecentlyCreated,
         ]);
+    }
+
+    /**
+     * Turn a database rejection of the JSI save into a message staff can act on
+     * (instead of the bare "Server Error"), and log it with a reference code.
+     */
+    private function jsiSaveFailedResponse(\Illuminate\Database\QueryException $e, $report)
+    {
+        $reference = 'JSI-' . now()->format('YmdHis');
+        $error = $e->getMessage();
+
+        \Log::error('Joint site inspection report save rejected by the database', [
+            'reference' => $reference,
+            'file_number' => $report->file_number ?? null,
+            'application_id' => $report->application_id ?? null,
+            'sub_application_id' => $report->sub_application_id ?? null,
+            'user_id' => Auth::id(),
+            'error' => $error,
+        ]);
+
+        $labels = [
+            'existing_road_reservation' => 'Existing Reservation',
+            'recommended_road_reservation' => 'Recommended Reservation',
+            'recommended_comment_status' => 'Comment',
+            'purpose' => 'Service',
+            'prevailing_land_use' => 'Prevailing Land Use',
+            'applied_land_use' => 'Applied Land Use',
+            'compliance_status' => 'Compliance Status',
+            'observed_road_category' => 'Observed Road Category',
+            'applicant_name' => 'Applicant Name',
+            'location' => 'Location',
+            'lkn_number' => 'LKN Number',
+            'file_number' => 'File Number',
+        ];
+
+        if (preg_match("/would be truncated in table '[^']*', column '([^']+)'/i", $error, $m)) {
+            $column = $m[1];
+            $label = $labels[$column] ?? ucwords(str_replace('_', ' ', $column));
+            $max = null;
+            try {
+                $max = DB::connection('sqlsrv')->table('INFORMATION_SCHEMA.COLUMNS')
+                    ->where('TABLE_NAME', $report->getTable())
+                    ->where('COLUMN_NAME', $column)
+                    ->value('CHARACTER_MAXIMUM_LENGTH');
+            } catch (\Throwable $ignored) {
+            }
+            $limit = $max ? " (the most it can hold is {$max} characters)" : '';
+            $message = "The report was not saved: the value in \"{$label}\" is too long{$limit}. "
+                . "Shorten it and press Save again. If the long value was picked from a list, send this message to ICT. Ref: {$reference}";
+        } elseif (stripos($error, 'Conversion failed') !== false || stripos($error, 'out-of-range') !== false) {
+            $message = "The report was not saved: one of the dates or numbers on the form is not in a valid format. "
+                . "Check the dates and measurements, then press Save again. Ref: {$reference}";
+        } elseif (stripos($error, 'deadlock') !== false || stripos($error, 'timeout') !== false || stripos($error, 'Lock request') !== false) {
+            $message = "The report was not saved because the database was busy. Wait a moment and press Save again. Ref: {$reference}";
+        } else {
+            $message = "The report was not saved because the database rejected it. Nothing you entered was stored. "
+                . "Send a screenshot of this message to ICT. Ref: {$reference}";
+        }
+
+        return response()->json([
+            'success' => false,
+            'message' => $message,
+            'reference' => $reference,
+        ], 500);
     }
 
     /**

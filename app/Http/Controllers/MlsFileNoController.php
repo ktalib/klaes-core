@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Rules\NigerianPhone;
 
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Yajra\DataTables\Facades\DataTables;
@@ -835,6 +836,7 @@ class MlsFileNoController extends Controller
                         'land_use' => $record->land_use ?? null,
                         'property_description' => $record->property_description ?? null,
                         'property_location' => $record->property_location ?? null,
+                        'merger_ops' => $this->mergerOpsFor($record->merger_group_id ?? null),
                     ],
                     'source' => 'instrument_capture',
                 ]);
@@ -955,6 +957,7 @@ class MlsFileNoController extends Controller
                     'land_use' => $praRecord->land_use ?? null,
                     'property_description' => $praRecord->property_description ?? null,
                     'property_location' => $praRecord->location ?? null,
+                    'merger_ops' => $this->mergerOpsFor($praRecord->merger_group_id ?? null),
                 ],
                 'source' => 'pra',
             ]);
@@ -978,6 +981,52 @@ class MlsFileNoController extends Controller
                 'message' => 'Unable to fetch temp file details.',
             ], 500);
         }
+    }
+
+    /**
+     * Every source OP of a merger set, oldest first. A merged file is commissioned
+     * from several OPs but remembers only one of them (mls_file_no.source_pra_id);
+     * the rest are reached through the shared pra.merger_group_id. Land mergers keep
+     * the same holder, so there is no Transfer of Title row to follow.
+     * Empty when the OP is not part of a merger.
+     */
+    private function mergerOpsFor($mergerGroupId): array
+    {
+        $group = trim((string) $mergerGroupId);
+        if ($group === '') {
+            return [];
+        }
+
+        $rows = DB::connection('sqlsrv')
+            ->table('pra')
+            ->where('merger_group_id', $group)
+            ->where('is_merger_op', 1)
+            ->where(function ($q) {
+                $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
+            })
+            ->orderBy('id')
+            ->get();
+
+        if ($rows->count() < 2) {
+            return [];
+        }
+
+        return $rows->map(function ($op) {
+            return [
+                'source_pra_id' => $op->id ?? null,
+                'prop_id' => $op->prop_id ?? null,
+                'temp_fileno' => $op->temp_fileno ?? null,
+                'op_type' => $op->op_type ?? null,
+                'op_serial_number' => $op->op_serial_number ?? null,
+                'registration_number' => $op->regNo ?? null,
+                'party_1_name' => $op->Grantor ?? ($op->party_1 ?? null),
+                'party_2_name' => $op->Grantee ?? ($op->party_2 ?? null),
+                'plot_number' => $op->plot_no ?? null,
+                'lga' => $op->lgsaOrCity ?? null,
+                'property_description' => $op->property_description ?? null,
+                'property_location' => $op->location ?? null,
+            ];
+        })->values()->all();
     }
 
     /**
@@ -1134,6 +1183,17 @@ class MlsFileNoController extends Controller
                 ->update($indexingPayload);
         } catch (\Throwable $e) {
             Log::warning('Failed to propagate file name change to file_indexings', ['error' => $e->getMessage()]);
+        }
+
+        // The file's cadastral cases and OSS applications keep their own copy of the title (2026-11-19).
+        if ($nameChanged) {
+            app(\App\Services\CadastralDept\CadastralCaseSync::class)->sync($fileNoCandidates, ['file_title' => $newName]);
+            try {
+                $db->table('oss_applications')->whereIn('file_no', $fileNoCandidates)
+                    ->update(['applicant_name' => $newName, 'updated_at' => now()]);
+            } catch (\Throwable $e) {
+                Log::warning('Failed to propagate file name change to oss_applications', ['error' => $e->getMessage()]);
+            }
         }
 
         try {
@@ -1610,8 +1670,11 @@ class MlsFileNoController extends Controller
         // The RC token is decided by the prefix the officer picked, not by the allocation
         // route, so it is read before anything else: a recertification commissioned as a
         // Direct Allocation is still a recertification, and so is a converted one.
+        // Except a Subdivision of an RC file (user, 2026-12-02: "Recertification (RC files) but
+        // the Subdivision"): its new files are the Subdivision's, so the Subdivision listing,
+        // and the Subdivision PRA row made at commissioning, find them.
         if (RecertificationFile::isRecertFileNumber($fileNumberOrPrefix)) {
-            return RecertificationFile::SOURCE_LABEL;
+            return $applicationType === 'subdivision' ? 'Subdivision' : RecertificationFile::SOURCE_LABEL;
         }
 
         // If application type is "conversion", always return "Conversion"
@@ -1840,6 +1903,44 @@ class MlsFileNoController extends Controller
      * looks like a clerk's is recorded as skipped rather than sent -- 200 files
      * keyed by one office is exactly the case the guard exists for.
      */
+    /**
+     * The batch's numbers the officer should confirm before commissioning (2026-12-04): each
+     * one used on more than one entry of the batch, or already on more files than the shared
+     * threshold. Each entry's number is its own, else the batch-wide one (as the insert does).
+     *
+     * @return array<int, array{phone: string, normalised: string, entries: int[], in_batch: int, on_file: int}>
+     */
+    private function batchPhonesToConfirm(array $validated): array
+    {
+        $resolver = app(\App\Services\Sms\ApplicantPhoneResolver::class);
+        $batchPhone = trim((string) ($validated['phone_no'] ?? ''));
+        $by = [];
+        foreach ($validated['location_entries'] as $i => $entry) {
+            $raw = trim((string) ($entry['phone_no'] ?? '')) ?: $batchPhone;
+            $n = \App\Services\BulkSmsNgService::normalizeNumber($raw);
+            if ($n === null || \App\Support\PlaceholderPhone::is($raw)) continue;
+            $by[$n]['phone'] = $by[$n]['phone'] ?? $raw;
+            $by[$n]['entries'][] = $i + 1;
+        }
+        $out = [];
+        foreach ($by as $n => $g) {
+            $v = $resolver->describe($g['phone']);
+            if (count($g['entries']) < 2 && empty($v['shared'])) continue;
+            $out[] = ['phone' => $g['phone'], 'normalised' => (string) $n, 'entries' => $g['entries'], 'in_batch' => count($g['entries']), 'on_file' => (int) ($v['shared_count'] ?? 0)];
+        }
+
+        return $out;
+    }
+
+    /** The normalised numbers the officer confirmed in the batch check (JSON list or array). */
+    private function batchConfirmedPhones(array $validated): array
+    {
+        $list = $validated['phone_confirmed_numbers'] ?? [];
+        if (is_string($list)) $list = json_decode($list, true) ?: [];
+
+        return array_values(array_filter(array_map(fn ($p) => \App\Services\BulkSmsNgService::normalizeNumber((string) $p), (array) $list)));
+    }
+
     private function sendBatchCommissioningSms(array $generatedFiles, array $validated, ?string $systemSubType, ?string $batchNo = null): void
     {
         if (empty($generatedFiles)) {
@@ -1871,6 +1972,7 @@ class MlsFileNoController extends Controller
 
             $resolver = app(\App\Services\Sms\ApplicantPhoneResolver::class);
             $originalHolder = $this->commissioningOriginalHolder($validated);
+            $confirmedPhones = $this->batchConfirmedPhones($validated);
 
             /*
              | ONE MESSAGE PER APPLICANT, NOT PER FILE.
@@ -1934,8 +2036,8 @@ class MlsFileNoController extends Controller
                     'file_number' => $label,
                     'subject_type' => 'mls_file_no',
                     'subject_id' => $first->id ?? null,
-                    // A batch entry has no shared-number confirmation UI.
-                    'phone_confirmed' => false,
+                    // Confirmed by the officer in the batch's shared-number check (2026-12-04).
+                    'phone_confirmed' => in_array((string) $normalised, $confirmedPhones, true),   // keys come back as int
                     // Plural wording, because [FileNo] now carries a range.
                     'plural' => count($files) > 1,
                 ]);
@@ -2224,6 +2326,14 @@ class MlsFileNoController extends Controller
     public function generateMlsFileNumber(Request $request)
     {
         try {
+            // Preserve entered values; recover omitted CoP details before validation.
+            if ($request->input('application_type') === 'change_of_purpose' && $request->filled('change_of_purpose_app_id')) {
+                $copDetailsRecord = ChangeOfPurposeApplication::findOrFail($request->input('change_of_purpose_app_id'));
+                $copDetails = app(\App\Services\ChangeOfPurposeDetails::class)->application($copDetailsRecord);
+                $fallback = array_intersect_key($copDetails, array_flip(['address', 'phone_no', 'plot_no', 'tp_no', 'house_no', 'street_name', 'district', 'lga', 'location', 'latitude', 'longitude']));
+                $request->merge(\App\Services\ChangeOfPurposeDetails::fillBlanks($request->all(), $fallback));
+            }
+
             $this->logPlotsWorkflow('info', 'Generate request received', [
                 'user_id' => Auth::id(),
                 // if the application type is new , the application_type should be "Direct Allocation", 
@@ -2296,6 +2406,11 @@ class MlsFileNoController extends Controller
                 // would block every edit of a legacy record.
                 'phone_no' => ['required', 'string', 'max:100', new NigerianPhone()],
                 'rep_phone_no' => ['nullable', 'string', 'max:100', new NigerianPhone()],
+                // The applicant's address. The form has always posted it, but with no
+                // rule it never reached $validated, so only Subdivision (its own path)
+                // ever stored one -- 0 of 255 Direct Allocations since 15 Sep 2026.
+                'address' => 'nullable|string|max:500',
+                'rep_address' => 'nullable|string|max:500',
                 // Optional. Becomes the applicant's LAAS Portal email; left blank, the
                 // portal account gets a generated placeholder instead.
                 'email' => 'nullable|email|max:150',
@@ -2325,8 +2440,10 @@ class MlsFileNoController extends Controller
                 'merger_app_id' => 'nullable|integer',
                 'subdivision_app_id' => 'nullable|integer',
                 'separation_app_id' => 'nullable|integer',
+                'extension_app_id' => 'nullable|integer',
                 'change_of_purpose_app_id' => 'nullable|integer',
                 'file_option' => 'nullable|string|max:50',
+                'loss_of_document' => 'nullable|boolean',
                 'sit_reason' => 'nullable|string|max:1000',
                 // Re-Issuance of FileNo: the old (duplicated) number being re-issued.
                 'old_fileno' => 'nullable|string|max:100',
@@ -2352,6 +2469,14 @@ class MlsFileNoController extends Controller
                 ]);
 
                 throw $e;
+            }
+
+            if ($deletedRefusal = $this->deletedParcelUpdateRefusal($validated)) {
+                return response()->json(['success' => false, 'message' => $deletedRefusal], 422);
+            }
+
+            if ($landRefusal = $this->parcelUpdateLandRefusal($validated, $request)) {
+                return response()->json(['success' => false, 'message' => $landRefusal], 422);
             }
 
             // The TP picker's "Other (specify)" row is a UI sentinel, not a TP number. The
@@ -2383,6 +2508,19 @@ class MlsFileNoController extends Controller
                         'success' => false,
                         'message' => "All {$progressApp->num_plots} plots for {$progressApp->file_no} have already been commissioned.",
                     ], 422);
+                }
+            }
+
+            // An Extension needs the file's approved Plot Extension application, as a
+            // Subdivision needs its approved application (user, 2026-10-26: RES-2011-1433
+            // was extended with none). Checked before anything is minted.
+            if ($fileOption === 'extension') {
+                $extensionRefusal = $this->extensionApplicationRefusal(
+                    $validated['existing_file_no'] ?? $validated['existing_file_no_manual'] ?? null,
+                    $validated['extension_app_id'] ?? null
+                );
+                if ($extensionRefusal !== null) {
+                    return response()->json(['success' => false, 'message' => $extensionRefusal], 422);
                 }
             }
 
@@ -2485,7 +2623,30 @@ class MlsFileNoController extends Controller
 
                     // 1. Generate new file number, consuming new serial
                     $forceFileNumber = $request->input('force_file_number');
-                    if ($forceFileNumber) {
+                    $copReclaimedSerial = (int) ($validated['reclaimed_serial'] ?? 0);
+                    if (!$forceFileNumber && $copReclaimedSerial > 0) {
+                        // "Use a missing serial number" on a Change of Purpose. This branch
+                        // used to take the counter's next serial whatever was picked, so the
+                        // officer chose COM-2026-378 and got 379. Same rules as the normal
+                        // path below: re-checked inside the transaction, and the counter is
+                        // left where it is -- filling a hole must not wind it back.
+                        $allocator = app(\App\Services\MlsSerialAllocationService::class);
+                        if (!$allocator->isSerialReclaimable($landUse, $year, $copReclaimedSerial)) {
+                            DB::connection('sqlsrv')->rollBack();
+                            $taken = \App\Models\MlsFileNo::generateFileNumber($landUse, $year, $copReclaimedSerial);
+                            return response()->json([
+                                'success' => false,
+                                'message' => "Serial {$copReclaimedSerial} ({$taken}) is no longer available — it was taken while this form was open. Please refresh the list and pick another.",
+                            ], 409);
+                        }
+                        $serial = $copReclaimedSerial;
+                        $fullFileNumber = \App\Models\MlsFileNo::generateFileNumber($landUse, $year, $serial);
+                        \Log::channel('fileno_duplicates')->info('COP: reclaimed serial used', [
+                            'file_number' => $fullFileNumber,
+                            'original_file_no' => $originalFileNo,
+                            'user_id' => Auth::id(),
+                        ]);
+                    } elseif ($forceFileNumber) {
                         $fullFileNumber = $forceFileNumber;
                         $serialParts = explode('-', $fullFileNumber);
                         $serial = (int) end($serialParts);
@@ -2565,7 +2726,15 @@ class MlsFileNoController extends Controller
                     if (Schema::connection('sqlsrv')->hasColumn('decommissioned_files', 'successor_file_no')) {
                         $copDecommissionRow['successor_file_no'] = $fullFileNumber;
                     }
-                    DB::connection('sqlsrv')->table('decommissioned_files')->insert($copDecommissionRow);
+                    // A file already in decommissioned_files is never recorded again — its first
+                    // decommission stands (user rule, 2026-10-21), and this new number is added
+                    // to that record's successors (2026-10-22: RES-2009-1265/1266, merged on
+                    // 8 Oct, then CoP'd to COM-2026-362/363 without either being listed).
+                    $copExtendedRecord = app(\App\Services\PlotWorkflowService::class)
+                        ->extendExistingDecommission($originalFileNo, $fullFileNumber);
+                    if (!$copExtendedRecord) {
+                        DB::connection('sqlsrv')->table('decommissioned_files')->insert($copDecommissionRow);
+                    }
 
                     // Try to fetch new tracking ID from grouping table if not provided
                     $trackingId = $validated['tracking_id'] ?? null;
@@ -2599,6 +2768,12 @@ class MlsFileNoController extends Controller
                             ?? ($oldFileNoRecord->phone_no ?? null),
                         'rep_phone_no' => $validated['rep_phone_no']
                             ?? ($oldFileNoRecord->rep_phone_no ?? null),
+                        // Same for the address: the form is prefilled from the CoP
+                        // application's residential address.
+                        'address' => ($validated['address'] ?? null)
+                            ?: ($oldFileNoRecord->address ?? null),
+                        'rep_address' => ($validated['rep_address'] ?? null)
+                            ?: ($oldFileNoRecord->rep_address ?? null),
                         'created_at'  => now(),
                         'updated_at'  => now(),
                     ]);
@@ -2611,26 +2786,30 @@ class MlsFileNoController extends Controller
                         $this->columnsFor('fileNumber', $newFileNumberRow)
                     );
 
-                    app(\App\Services\PlotWorkflowService::class)->flagDecommissioned(
-                        'fileNumber',
-                        fn ($q) => $q->where('mlsfNo', $originalFileNo),
-                        'Change of Purpose to ' . $landUse,
-                        $commissionedBy,
-                        $fullFileNumber
-                    );
+                    // Already decommissioned: extendExistingDecommission() re-flagged the live
+                    // rows from the first record, so they keep its reason.
+                    if (!$copExtendedRecord) {
+                        app(\App\Services\PlotWorkflowService::class)->flagDecommissioned(
+                            'fileNumber',
+                            fn ($q) => $q->where('mlsfNo', $originalFileNo),
+                            'Change of Purpose to ' . $landUse,
+                            $commissionedBy,
+                            $fullFileNumber
+                        );
 
-                    // The commissioning register is retired with the rest. Without this
-                    // the parent kept reading as a live file there — and since the
-                    // subdivision batch picker takes `source` from this table, a plot
-                    // retired by a Change of Purpose still counted as an active
-                    // Subdivision child of its mother.
-                    app(\App\Services\PlotWorkflowService::class)->flagDecommissioned(
-                        'mls_file_no',
-                        fn ($q) => $q->where('full_file_number', $originalFileNo),
-                        'Change of Purpose to ' . $landUse,
-                        $commissionedBy,
-                        $fullFileNumber
-                    );
+                        // The commissioning register is retired with the rest. Without this
+                        // the parent kept reading as a live file there — and since the
+                        // subdivision batch picker takes `source` from this table, a plot
+                        // retired by a Change of Purpose still counted as an active
+                        // Subdivision child of its mother.
+                        app(\App\Services\PlotWorkflowService::class)->flagDecommissioned(
+                            'mls_file_no',
+                            fn ($q) => $q->where('full_file_number', $originalFileNo),
+                            'Change of Purpose to ' . $landUse,
+                            $commissionedBy,
+                            $fullFileNumber
+                        );
+                    }
 
                     // The successor's own commissioning record. This used to RENAME the
                     // parent's row — CON-RES-2026-3004's became CON-COM-2026-636's, still
@@ -2663,6 +2842,8 @@ class MlsFileNoController extends Controller
                             // commissioning SMS was skipped for having no one to text.
                             'phone_no' => $validated['phone_no'] ?? null,
                             'rep_phone_no' => $validated['rep_phone_no'] ?? null,
+                            'address' => ($validated['address'] ?? null) ?: ($oldFileNoRecord->address ?? null),
+                            'rep_address' => ($validated['rep_address'] ?? null) ?: ($oldFileNoRecord->rep_address ?? null),
                             'email' => $validated['email'] ?? null,
                         ]);
                     }
@@ -2745,13 +2926,15 @@ class MlsFileNoController extends Controller
                             $this->columnsFor('file_indexings', $newIndexing)
                         );
 
-                        app(\App\Services\PlotWorkflowService::class)->flagDecommissioned(
-                            'file_indexings',
-                            fn ($q) => $q->where('file_number', $originalFileNo),
-                            'Change of Purpose to ' . $landUse,
-                            $commissionedBy,
-                            $fullFileNumber
-                        );
+                        if (!$copExtendedRecord) {
+                            app(\App\Services\PlotWorkflowService::class)->flagDecommissioned(
+                                'file_indexings',
+                                fn ($q) => $q->where('file_number', $originalFileNo),
+                                'Change of Purpose to ' . $landUse,
+                                $commissionedBy,
+                                $fullFileNumber
+                            );
+                        }
                     } else {
                         // Some legacy files only ever lived in the `fileNumber` table with no
                         // file_indexings counterpart (pre-dates indexing, or was migrated
@@ -2884,6 +3067,7 @@ class MlsFileNoController extends Controller
                             ? ChangeOfPurposeApplication::find($validated['change_of_purpose_app_id'])
                             : ChangeOfPurposeApplication::where('file_no', $originalFileNo)
                                 ->whereIn('status', ['approved', 'processing'])
+                                ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
                                 ->orderByDesc('id')
                                 ->first();
 
@@ -2934,6 +3118,17 @@ class MlsFileNoController extends Controller
                     if (!empty($passportUpload['stored']) && !empty($passportUpload['path'])) {
                         app(MlsCommissioningOssApplicationService::class)
                             ->attachPassport($fullFileNumber, $passportUpload['path']);
+                    }
+
+                    // The common tail also opens the file's tracking toward the office picked
+                    // on the Generation Summary. Returning early skipped it, so every Change of
+                    // Purpose output showed "No tracking opened" on its checklist.
+                    $copMlsRecord = DB::connection('sqlsrv')->table('mls_file_no')
+                        ->where('full_file_number', $fullFileNumber)
+                        ->orderByDesc('id')
+                        ->first();
+                    if ($copMlsRecord) {
+                        $this->startCommissioningTracking($request, $copMlsRecord);
                     }
 
                     $this->refreshFileNumberListingCache();
@@ -3197,10 +3392,36 @@ class MlsFileNoController extends Controller
                     $lookupFileNumber = $fullFileNumber;
                 }
 
-                // Try to fetch tracking ID from grouping table if not provided
-                $trackingId = $validated['tracking_id'] ?? null;
-                if (empty($trackingId)) {
-                    $trackingId = $this->tryFetchTrackingIdFromGrouping($lookupFileNumber);
+                $trackingId = trim((string) ($validated['tracking_id'] ?? ''));
+
+                // A File Extension ("X AND EXTENSION") is its own file and has no grouping
+                // row: it gets a tracking ID of its own, generated on the fly, never the
+                // mother's from grouping (Change Request 22102026, item 23). Any ID the form
+                // posted is ignored here — it was looked up off the mother's number.
+                $isOwnExtension = $fileOption === 'extension'
+                    && \App\Support\FileExtensionTracking::isExtensionNumber($fullFileNumber);
+                if ($isOwnExtension) {
+                    // The on-the-fly ID the form showed is kept when it is still free, so
+                    // the saved ID is the one the officer saw.
+                    $trackingId = \App\Support\FileExtensionTracking::resolveFor($fullFileNumber, $trackingId ?: null);
+                } else {
+                    $groupingTrackingId = $this->tryFetchTrackingIdFromGrouping($lookupFileNumber);
+                    if ($trackingId === '') {
+                        $trackingId = $groupingTrackingId;
+                    }
+
+                    if ($trackingId !== '' && $this->trackingIdAssignedToDifferentFile($trackingId, $fullFileNumber)) {
+                        if ($groupingTrackingId === null
+                            || $this->trackingIdAssignedToDifferentFile($groupingTrackingId, $fullFileNumber)) {
+                            throw new \RuntimeException(
+                                "Tracking ID {$trackingId} is already assigned to another file. Refresh the tracking ID and try again."
+                            );
+                        }
+
+                        // A retry can submit the previous serial's ID. The exact file's
+                        // grouping row is authoritative when that submitted ID is in use.
+                        $trackingId = $groupingTrackingId;
+                    }
                 }
 
                 // 2. Enforce grouping-table tracking ID policy (no auto-generation here).
@@ -3264,7 +3485,8 @@ class MlsFileNoController extends Controller
                     'tracking_id' => $trackingId,
                     'customer_type' => $validated['customer_type'],
                     'gender' => $validated['gender'] ?? null,
-                    'file_option' => $validated['file_option'] ?? 'normal',
+                    // Loss of Document numbers as a normal file, so only the stored tag differs.
+                    'file_option' => !empty($validated['loss_of_document']) ? 'loss_of_document' : ($validated['file_option'] ?? 'normal'),
                     'created_by' => $commissionedBy,
                     'purpose_id' => $validated['purpose_id'] ?? null,
                     'source' => $sourceValue,
@@ -3278,6 +3500,8 @@ class MlsFileNoController extends Controller
                     // anything later that needs to reach the holder.
                     'phone_no' => $validated['phone_no'] ?? null,
                     'rep_phone_no' => $validated['rep_phone_no'] ?? null,
+                    'address' => $validated['address'] ?? null,
+                    'rep_address' => $validated['rep_address'] ?? null,
                     'email' => $validated['email'] ?? null,
                     'sit_reason' => $fileOption === 'sit' ? ($validated['sit_reason'] ?? null) : null,
                     'old_fileno' => $fileOption === 'reissuance' ? ($validated['old_fileno'] ?? null) : null,
@@ -3319,6 +3543,8 @@ class MlsFileNoController extends Controller
                         // compat table for a contact number found nothing.
                         'phone_no' => $validated['phone_no'] ?? null,
                         'rep_phone_no' => $validated['rep_phone_no'] ?? null,
+                        'address' => $validated['address'] ?? null,
+                        'rep_address' => $validated['rep_address'] ?? null,
                         'email' => $validated['email'] ?? null,
                         'updated_at' => now()
                     ];
@@ -3396,7 +3622,11 @@ class MlsFileNoController extends Controller
                 $motherOwner = null;
 
 
-                try {
+                // An extension leaves the mother's grouping row alone: linking it would
+                // write "X AND EXTENSION" over the mother's own number there.
+                if (!empty($isOwnExtension)) {
+                    $this->logPlotsWorkflow('info', 'Extension: mother grouping row left untouched', ['file' => $fullFileNumber]);
+                } else try {
                     $groupingService = app(\App\Services\GroupingFileNumberService::class);
                     $registryName = $validated['registry'] ?? 'Lands Registry';
 
@@ -4220,7 +4450,12 @@ class MlsFileNoController extends Controller
                 if (($validated['file_option'] ?? '') === 'extension' && !empty($validated['existing_file_no'])) {
                     $oldFile = $validated['existing_file_no'];
 
-                    $oldIndexing = DB::connection('sqlsrv')->table('file_indexings')->where('file_number', $oldFile)->first();
+                    // "Keep the file number as-is": the extension IS the main file (same number).
+                    // The main file stays live — never decommissioned or linked as its own parent
+                    // (user, 2026-11-11: "the extension should not delete the main file").
+                    $keptAsIs = strcasecmp(trim((string) $oldFile), trim((string) $fullFileNumber)) === 0;
+
+                    $oldIndexing = $keptAsIs ? null : DB::connection('sqlsrv')->table('file_indexings')->where('file_number', $oldFile)->first();
 
                     if ($oldIndexing && $oldIndexing->prop_id) {
                         $newPropId = $propIdService->allocateOrRetrievePropId($fullFileNumber);
@@ -4241,8 +4476,11 @@ class MlsFileNoController extends Controller
                             ]);
                     }
 
-                    $res = $workflowService->decommissionFiles([$oldFile], "Plot Extension to $fullFileNumber", $commissionedBy, $fullFileNumber, false);
-                    $decommissionSummary['archived'] = array_merge($decommissionSummary['archived'], $res['archived']);
+                    if (! $keptAsIs) {
+                        // Flag only ($removeIndexedParent = false): the main file's records stay.
+                        $res = $workflowService->decommissionFiles([$oldFile], "Plot Extension to $fullFileNumber", $commissionedBy, $fullFileNumber, false);
+                        $decommissionSummary['archived'] = array_merge($decommissionSummary['archived'], $res['archived']);
+                    }
 
                     // The extension comment belongs on the EXTENSION file's own row. It used
                     // to be stamped on every pra row carrying the old file number as well,
@@ -4256,9 +4494,37 @@ class MlsFileNoController extends Controller
                         ->where('mlsFNo', $fullFileNumber)
                         ->update(['comments' => $extensionComment]);
 
+                    // Plot Extension application (Land / Deeds register): the one the form
+                    // linked, else the approved one for this file. Marked commissioned so the
+                    // register shows the new number and stops offering it.
+                    $extensionApp = null;
+                    if (!empty($validated['extension_app_id'])) {
+                        $extensionApp = \App\Models\PlotExtensionApplication::query()
+                            ->where('id', $validated['extension_app_id'])
+                            ->where('status', \App\Models\PlotExtensionApplication::STATUS_APPROVED)
+                            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                            ->first();
+                        if ($extensionApp && strcasecmp(trim((string) $extensionApp->file_no), trim((string) $oldFile)) !== 0) {
+                            Log::warning('Extension application belongs to another file; not linked', [
+                                'app_id' => $extensionApp->id, 'app_file_no' => $extensionApp->file_no, 'extended_file' => $oldFile,
+                            ]);
+                            $extensionApp = null;
+                        }
+                    }
+                    $extensionApp ??= \App\Http\Controllers\LandsOneStopShop\PlotExtensionController::approvedForFile($oldFile);
+                    if ($extensionApp) {
+                        $extensionApp->update([
+                            'status'     => \App\Models\PlotExtensionApplication::STATUS_COMMISSIONED,
+                            'remarks'    => trim(($extensionApp->remarks ? $extensionApp->remarks . ' | ' : '')
+                                . "Commissioned extension file: {$fullFileNumber} on " . now()->toDateTimeString()),
+                            'updated_by' => Auth::id(),
+                        ]);
+                        Log::info('Plot Extension application marked as commissioned', ['app_id' => $extensionApp->id, 'file_no' => $fullFileNumber]);
+                    }
+
                     $parcelNotifier->notifyCommissioned(
                         'extension',
-                        null,
+                        $extensionApp?->id,
                         $oldFile,
                         $fullFileNumber,
                         $commissionedBy
@@ -4809,6 +5075,247 @@ class MlsFileNoController extends Controller
     /**
      * Progress of a batch or duplex commissioning, polled by the modal while it waits.
      */
+    /**
+     * Why an Extension may not be commissioned, or null when it may: the file being extended
+     * must have an approved Plot Extension application (the one the form linked, else the
+     * newest approved one for that file). User, 2026-10-26.
+     */
+    /**
+     * A parcel update application can be master-deleted while approved (Super Admin,
+     * 2026-11-02). The pickers stop offering it, but a form left open still carries its
+     * id, so commissioning against a deleted application is refused here.
+     */
+    private function deletedParcelUpdateRefusal(array $validated): ?string
+    {
+        $links = [
+            'subdivision_app_id'       => [PlotSubdivisionApplication::class, 'Plot Subdivision'],
+            'merger_app_id'            => [PlotMergerApplication::class, 'Plot Merger'],
+            'separation_app_id'        => [PlotSeparationApplication::class, 'Plot Separation'],
+            'extension_app_id'         => [PlotExtensionApplication::class, 'Plot Extension'],
+            'change_of_purpose_app_id' => [ChangeOfPurposeApplication::class, 'Change of Purpose'],
+        ];
+
+        foreach ($links as $field => [$class, $label]) {
+            if (empty($validated[$field])) {
+                continue;
+            }
+            $app = $class::find((int) $validated[$field]);
+            if ($app && (int) ($app->is_deleted ?? 0) === 1) {
+                return "The {$label} application for " . ($app->file_no ?? 'this file')
+                    . ' has been deleted. Reload the page and select an active application.';
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Land FC's Parcel Update types pick land files only (Change Request 02122026 item 1): the
+     * drop-downs list land files only, and this holds on the server too, so a non-land mother or
+     * source file (KANGIS, SLTR, ST...) is refused before anything is minted. A duplex commits
+     * its stages through /internal/duplex-commission; its sources were checked when it was picked.
+     */
+    private function parcelUpdateLandRefusal(array $validated, Request $request): ?string
+    {
+        if ($request->is('internal/duplex-commission')) {
+            return null;
+        }
+
+        $links = [
+            'subdivision_app_id'       => [PlotSubdivisionApplication::class, 'Subdivision'],
+            'separation_app_id'        => [PlotSeparationApplication::class, 'Separation'],
+            'merger_app_id'            => [PlotMergerApplication::class, 'Merger'],
+            'change_of_purpose_app_id' => [ChangeOfPurposeApplication::class, 'Change of Purpose'],
+        ];
+
+        foreach ($links as $field => [$class, $label]) {
+            if (empty($validated[$field]) || !($app = $class::find((int) $validated[$field]))) {
+                continue;
+            }
+            $files = [$app->file_no];
+            if ($field === 'merger_app_id') {
+                $files = array_merge($files, DB::connection('sqlsrv')->table('plot_application_sizes')
+                    ->where('application_id', $app->id)
+                    ->where('application_type', 'merger')
+                    ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                    ->pluck('source_file_no')->all());
+            }
+            foreach ($files as $fileNo) {
+                if (trim((string) $fileNo) !== '' && !$this->isLandFile((string) $fileNo)) {
+                    return trim((string) $fileNo) . " is not a land file. A {$label} is commissioned on land files only, never a KANGIS, SLTR or ST file.";
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function extensionApplicationRefusal(?string $fileNo, $appId = null): ?string
+    {
+        $fileNo = trim((string) $fileNo);
+        if ($fileNo === '') {
+            return 'Select the existing file number to extend.';
+        }
+        // Only a land file is extended (user, 2026-11-25: MLKN 1852 was picked instead of its
+        // land file CON-COM-2018-45).
+        if (!$this->isLandFile($fileNo)) {
+            return "{$fileNo} is not a land file. An extension is commissioned on the land file only, never a KANGIS, SLTR or ST file.";
+        }
+
+        $app = null;
+        if (!empty($appId)) {
+            $app = PlotExtensionApplication::query()
+                ->where('id', (int) $appId)
+                ->where('status', PlotExtensionApplication::STATUS_APPROVED)
+                ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                ->first();
+            if ($app && strcasecmp(trim((string) $app->file_no), $fileNo) !== 0) {
+                $app = null;   // linked to another file
+            }
+        }
+        $app ??= \App\Http\Controllers\LandsOneStopShop\PlotExtensionController::approvedForFile($fileNo);
+
+        return $app ? null
+            : "{$fileNo} has no approved Plot Extension application. Capture and approve the extension under Parcel Update > Plot Extension first.";
+    }
+
+    /**
+     * A land (MLS) file: not a KANGIS / SLTR / ST / SIT / DCIV number, and, when indexed, indexed in the
+     * Lands Registry. A commissioned land file not yet indexed counts as a land file.
+     */
+    private function isLandFile(string $fileNo): bool
+    {
+        return \App\Support\LandFile::is($fileNo);
+    }
+
+    /**
+     * Extension dropdown (Land FC): land files that have an approved Plot Extension application,
+     * searchable by file number, applicant or plot. Select2 format.
+     */
+    public function extensionLandFiles(Request $request)
+    {
+        $term = mb_strtoupper(trim((string) $request->query('q', '')));
+
+        $apps = PlotExtensionApplication::query()
+            ->where('status', PlotExtensionApplication::STATUS_APPROVED)
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->when($term !== '', fn ($q) => $q->where(fn ($w) => $w
+                ->whereRaw('UPPER(file_no) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(applicant_name) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(plot_no) LIKE ?', ["%{$term}%"])))
+            ->orderByDesc('created_at')
+            ->limit(200)
+            ->get(['id', 'file_no', 'applicant_name', 'plot_no', 'district', 'lga']);
+
+        $results = [];
+        foreach ($apps as $app) {
+            $fileNo = trim((string) $app->file_no);
+            if ($fileNo === '' || isset($results[strtoupper($fileNo)]) || !$this->isLandFile($fileNo)) {
+                continue;
+            }
+            $detail = implode(' · ', array_filter([
+                trim((string) $app->applicant_name),
+                $app->plot_no ? 'Plot ' . trim((string) $app->plot_no) : null,
+                trim((string) $app->district),
+                trim((string) $app->lga),
+            ]));
+            $results[strtoupper($fileNo)] = [
+                'id' => $fileNo,
+                'text' => $fileNo . ($detail !== '' ? ' — ' . $detail : ''),
+                'app_id' => $app->id,
+            ];
+        }
+
+        return response()->json(['results' => array_values($results)]);
+    }
+
+    /**
+     * Subdivision mother file dropdown (Land FC, user 2026-12-02): only the mother files of
+     * Subdivision applications made through the Parcel Update workflow, approved and with plots
+     * still to commission, so another file cannot be picked from the global selector. Select2
+     * format, searchable by file number, applicant or plot.
+     */
+    public function subdivisionMotherFiles(Request $request)
+    {
+        $term = mb_strtoupper(trim((string) $request->query('q', '')));
+
+        $apps = \App\Models\PlotSubdivisionApplication::query()
+            ->where('status', \App\Models\PlotSubdivisionApplication::STATUS_APPROVED)
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->when($term !== '', fn ($q) => $q->where(fn ($w) => $w
+                ->whereRaw('UPPER(file_no) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(applicant_name) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(file_title) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(plot_no) LIKE ?', ["%{$term}%"])))
+            ->orderByDesc('created_at')
+            ->limit(200)
+            ->get();
+
+        $results = [];
+        foreach ($apps as $app) {
+            $fileNo = trim((string) $app->file_no);
+            $left = $app->remainingPlots();
+            if ($fileNo === '' || isset($results[strtoupper($fileNo)]) || $left <= 0 || !$this->isLandFile($fileNo)) {
+                continue;
+            }
+            $detail = implode(' · ', array_filter([
+                trim((string) ($app->file_title ?: $app->applicant_name)),
+                $app->plot_no ? 'Plot ' . trim((string) $app->plot_no) : null,
+                trim((string) $app->district),
+                $left . ' of ' . (int) $app->num_plots . ' plots to commission',
+            ]));
+            $results[strtoupper($fileNo)] = [
+                'id' => $fileNo,
+                'text' => $fileNo . ($detail !== '' ? ' — ' . $detail : ''),
+                'app_id' => $app->id,
+            ];
+        }
+
+        return response()->json(['results' => array_values($results)]);
+    }
+
+    /**
+     * Separation mother file dropdown (Land FC, user 2026-12-02), as Subdivision: only files with an
+     * approved Separation under Parcel Update, not master-deleted and not yet commissioned.
+     */
+    public function separationMotherFiles(Request $request)
+    {
+        $term = mb_strtoupper(trim((string) $request->query('q', '')));
+
+        $apps = \App\Models\PlotSeparationApplication::query()
+            ->where('status', \App\Models\PlotSeparationApplication::STATUS_APPROVED)
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->when($term !== '', fn ($q) => $q->where(fn ($w) => $w
+                ->whereRaw('UPPER(file_no) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(applicant_name) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(file_title) LIKE ?', ["%{$term}%"])
+                ->orWhereRaw('UPPER(plot_no) LIKE ?', ["%{$term}%"])))
+            ->orderByDesc('created_at')
+            ->limit(200)
+            ->get(['id', 'file_no', 'file_title', 'applicant_name', 'plot_no', 'district', 'num_plots']);
+
+        $results = [];
+        foreach ($apps as $app) {
+            $fileNo = trim((string) $app->file_no);
+            if ($fileNo === '' || isset($results[strtoupper($fileNo)]) || !$this->isLandFile($fileNo)) {
+                continue;
+            }
+            $detail = implode(' · ', array_filter([
+                trim((string) ($app->file_title ?: $app->applicant_name)),
+                $app->plot_no ? 'Plot ' . trim((string) $app->plot_no) : null,
+                trim((string) $app->district),
+                (int) $app->num_plots > 0 ? (int) $app->num_plots . ' plots' : null,
+            ]));
+            $results[strtoupper($fileNo)] = [
+                'id' => $fileNo,
+                'text' => $fileNo . ($detail !== '' ? ' — ' . $detail : ''),
+                'app_id' => $app->id,
+            ];
+        }
+
+        return response()->json(['results' => array_values($results)]);
+    }
+
     public function commissioningProgress(string $token)
     {
         return response()->json(\App\Services\CommissioningProgress::get($token) ?? ['pending' => true])
@@ -4904,6 +5411,15 @@ class MlsFileNoController extends Controller
                 'location_entries.*.phone_no' => ['nullable', 'string', 'max:100', new NigerianPhone()],
                 'location_entries.*.address' => 'nullable|string|max:500',
                 'location_entries.*.gender' => 'nullable|string|in:Male,Female,Corporate,Joint',
+                // Per-file applicant details, set file by file or through "Apply to All"'s
+                // field picker. Each falls back to the batch-wide value when absent.
+                'location_entries.*.customer_type' => 'nullable|string|in:Individual,Corporate,Multiple',
+                'location_entries.*.email' => 'nullable|email|max:150',
+                'location_entries.*.rep_phone_no' => ['nullable', 'string', 'max:100', new NigerianPhone()],
+                'location_entries.*.rep_address' => 'nullable|string|max:500',
+                // Per-file purpose (a duplex's stages carry different land uses); the
+                // batch-wide purpose_id is the fallback.
+                'location_entries.*.purpose_id' => 'nullable|integer',
                 // Batch-wide applicant gender, as picked once on the form; an entry's own
                 // gender wins. Never validated here before, so every batch file was
                 // commissioned with no gender at all.
@@ -4931,6 +5447,9 @@ class MlsFileNoController extends Controller
                 // JSON array of {file_no, title, type, indexing_id}; see parseRelatedFiles().
                 'related_files' => 'nullable|string',
                 'passport' => 'nullable|image|mimes:jpeg,jpg,png|max:2048',
+                // One passport per entry, keyed by entry index (user, 2026-11-21).
+                'entry_passports' => 'nullable|array',
+                'entry_passports.*' => 'nullable|image|mimes:jpeg,jpg,png|max:2048',
                 // The applicant's number as typed once on the form, used for every entry
                 // that carries none of its own. The per-entry field only ever holds the
                 // number for the entry that was on screen when Generate was pressed, so
@@ -4941,11 +5460,34 @@ class MlsFileNoController extends Controller
                 // Optional applicant email, batch-wide like phone_no; see the single path.
                 'email' => 'nullable|email|max:150',
                 'phone_confirmed' => 'nullable|boolean',
+                // Batch numbers the officer confirmed as the applicant's in the shared-number
+                // check below (2026-12-04): a JSON list, or an array on the JSON path.
+                'phone_confirmed_numbers' => 'nullable',
+                'phone_confirm_reviewed' => 'nullable|boolean',
                 // Party 2 of each captured OP, by batch sequence. JSON because the batch
                 // payload is sent as flat form fields, not a nested array.
                 'op_batch_allottees' => ['nullable', 'string', 'max:20000'],
                 'op_batch' => 'nullable|string|max:50',
             ]);
+
+            if ($deletedRefusal = $this->deletedParcelUpdateRefusal($validated)) {
+                return response()->json(['success' => false, 'message' => $deletedRefusal], 422);
+            }
+
+            if ($landRefusal = $this->parcelUpdateLandRefusal($validated, $request)) {
+                return response()->json(['success' => false, 'message' => $landRefusal], 422);
+            }
+
+            // Extension in a batch: the same approved Plot Extension rule (2026-10-26).
+            if (($validated['file_option'] ?? '') === 'extension') {
+                $extensionRefusal = $this->extensionApplicationRefusal(
+                    $request->input('existing_file_no', $request->input('existing_file_no_manual')),
+                    $request->input('extension_app_id')
+                );
+                if ($extensionRefusal !== null) {
+                    return response()->json(['success' => false, 'message' => $extensionRefusal], 422);
+                }
+            }
 
             // Same guard as the single path: the TP picker's "Other" placeholder is a UI
             // sentinel and must never be stored as a TP number, on any entry in the batch.
@@ -5015,6 +5557,24 @@ class MlsFileNoController extends Controller
                             ? "A phone number is required to commission. Enter the applicant's number and use \"Apply Applicant Details to All\" to give it to every file in the batch."
                             : "A phone number is required to commission. These files in the batch have none: {$listed}. Enter the applicant's number, or use \"Apply Applicant Details to All\".",
                         'entries_without_phone' => $entriesWithoutPhone,
+                    ], 422);
+                }
+            }
+
+            // Auwal (OSS), 2026-12-04: batch applicants were not getting their file numbers.
+            // A number on several files of this batch, or already on many files elsewhere (an
+            // agent's or a clerk's), was texted once for the lot or held back as unconfirmed,
+            // with no way to confirm it as on single commissioning. Asked once, before anything
+            // is written: the officer confirms each such number as the applicant's (its text
+            // goes) or goes back and corrects it. Placeholders are not asked about: never texted.
+            if (empty($validated['phone_confirm_reviewed'])) {
+                $toConfirm = $this->batchPhonesToConfirm($validated);
+                if (!empty($toConfirm)) {
+                    return response()->json([
+                        'success' => false,
+                        'error_type' => 'batch_phone_confirm',
+                        'message' => 'Some phone numbers in this batch are on several files. Confirm each one belongs to the applicant, or go back and correct it.',
+                        'numbers' => $toConfirm,
                     ], 422);
                 }
             }
@@ -5445,17 +6005,46 @@ class MlsFileNoController extends Controller
                 $poolIndex = 0;
 
                 $groupingUpdates = [];
+                $batchTrackingIds = [];
                 foreach ($validated['location_entries'] as $index => $entry) {
                     $serial = $allocatedSerials[$index];
                     $fullFileNumber = $allFileNumbers[$index];
                     $normalizedKey = strtoupper(preg_replace('/[^A-Z0-9]/i', '', $fullFileNumber));
                     $cached = $groupingCache[$normalizedKey] ?? null;
 
-                    // Priority: 1. Manual, 2. Cached from grouping, 3. New Pool
-                    $trackingId = $entry['tracking_id'] ?? ($cached->tracking_id ?? null);
-                    if (empty($trackingId)) {
-                        $trackingId = $newTrackingIdPool[$poolIndex++];
+                    // Keep the submitted ID unless it is already assigned to another
+                    // file; in that case, use this file's grouping ID if it is available.
+                    $trackingId = trim((string) ($entry['tracking_id'] ?? ''));
+                    $groupingTrackingId = trim((string) ($cached->tracking_id ?? ''));
+                    $trackingIdKey = strtoupper($trackingId);
+                    $trackingIdIsReserved = $trackingId !== ''
+                        && (isset($batchTrackingIds[$trackingIdKey])
+                            || $this->trackingIdAssignedToDifferentFile($trackingId, $fullFileNumber));
+
+                    if ($trackingId === '' || $trackingIdIsReserved) {
+                        $trackingId = $groupingTrackingId;
+                        $trackingIdIsReserved = $trackingId !== ''
+                            && (isset($batchTrackingIds[strtoupper($trackingId)])
+                                || $this->trackingIdAssignedToDifferentFile($trackingId, $fullFileNumber));
                     }
+
+                    if ($trackingIdIsReserved) {
+                        throw new \RuntimeException(
+                            "Tracking ID {$trackingId} is already assigned to another file. Correct the grouping record and try again."
+                        );
+                    }
+
+                    if (empty($trackingId)) {
+                        $trackingId = $newTrackingIdPool[$poolIndex++] ?? $this->getUniqueTrackingId();
+                    }
+                    $trackingIdKey = strtoupper($trackingId);
+                    if (isset($batchTrackingIds[$trackingIdKey])) {
+                        throw new \RuntimeException(
+                            "Tracking ID {$trackingId} is already assigned to another file. Correct the tracking ID and try again."
+                        );
+                    }
+                    $batchTrackingIds[$trackingIdKey] = true;
+                    $this->generatedTrackingIds[$trackingIdKey] = true;
 
                     // Prepare for bulk updates to grouping table later
                     if ($cached) {
@@ -5472,6 +6061,21 @@ class MlsFileNoController extends Controller
                     }
 
                     $entryGender = ($entry['gender'] ?? null) ?: ($validated['gender'] ?? null);
+                    $entryCustomerType = ($entry['customer_type'] ?? null) ?: $validated['customer_type'];
+                    // An entry that carries the key speaks for itself (blank = none);
+                    // only an entry without it takes the batch-wide value.
+                    $entryText = function (string $key, $fallback = null) use ($entry) {
+                        if (!array_key_exists($key, $entry)) {
+                            return $fallback;
+                        }
+                        $value = trim((string) $entry[$key]);
+
+                        return $value !== '' ? $value : null;
+                    };
+                    $entryEmail = $entryText('email', $validated['email'] ?? null);
+                    $entryAddress = $entryText('address');
+                    $entryRepPhone = $entryText('rep_phone_no');
+                    $entryRepAddress = $entryText('rep_address');
 
                     // Prepare MLS  File numbers record
                     $mlsData[] = [
@@ -5488,13 +6092,13 @@ class MlsFileNoController extends Controller
                         'lga' => $entry['lga'] ?? null,
                         'district' => $entry['district'] ?? null,
                         'tracking_id' => $trackingId,
-                        'customer_type' => $validated['customer_type'],
+                        'customer_type' => $entryCustomerType,
                         'gender' => $entryGender,
                         'gender_source' => $entryGender ? \App\Services\GenderNormalizer::SOURCE_CAPTURED : null,
                         'file_option' => $validated['file_option'],
                         'batch_no' => $batchNo,
                         'created_by' => $commissionedBy,
-                        'purpose_id' => $validated['purpose_id'] ?? null,
+                        'purpose_id' => !empty($entry['purpose_id']) ? (int) $entry['purpose_id'] : ($validated['purpose_id'] ?? null),
                         'source' => $sourceValue,
                         'sub_source' => $validated['sub_source'] ?? null,
                         'system_sub_type' => $batchSystemSubType,
@@ -5506,7 +6110,12 @@ class MlsFileNoController extends Controller
                         // so batch-commissioned files had no number at all. The
                         // batch-wide number covers the entries that carry none.
                         'phone_no' => $entry['phone_no'] ?? ($validated['phone_no'] ?? null),
-                        'email' => $entry['email'] ?? ($validated['email'] ?? null),
+                        'email' => $entryEmail,
+                        // Applicant / Local Rep details: validated per entry but never
+                        // written, so batch files had none of them.
+                        'address' => $entryAddress,
+                        'rep_phone_no' => $entryRepPhone,
+                        'rep_address' => $entryRepAddress,
                         'created_at' => $now,
                         'updated_at' => $now
                     ];
@@ -5528,7 +6137,10 @@ class MlsFileNoController extends Controller
                         'is_deleted' => 0,
                         'created_by' => $commissionedBy,
                         'phone_no' => $entry['phone_no'] ?? ($validated['phone_no'] ?? null),
-                        'email' => $entry['email'] ?? ($validated['email'] ?? null),
+                        'email' => $entryEmail,
+                        'address' => $entryAddress,
+                        'rep_phone_no' => $entryRepPhone,
+                        'rep_address' => $entryRepAddress,
                         'created_at' => $now,
                         'updated_at' => $now
                     ];
@@ -5566,7 +6178,7 @@ class MlsFileNoController extends Controller
                     try {
                         // Create separate entity for each file in the batch
                         $entityId = DB::connection('sqlsrv')->table('entities_staging')->insertGetId([
-                            'entity_type' => $validated['customer_type'] ?? 'Individual',
+                            'entity_type' => $entryCustomerType ?? 'Individual',
                             'entity_name' => $entry['file_name'] ?? ($validated['file_name'] ?? 'N/A'),
                             'file_number' => $fullFileNumber,
                             'created_at' => $now,
@@ -5583,7 +6195,7 @@ class MlsFileNoController extends Controller
                         $propertyAddress = implode(', ', $addressParts);
 
                         DB::connection('sqlsrv')->table('customers_staging')->insert([
-                            'customer_type' => $validated['customer_type'] ?? 'Individual',
+                            'customer_type' => $entryCustomerType ?? 'Individual',
                             'file_number' => $fullFileNumber,
                             'customer_name' => $entry['file_name'] ?? ($validated['file_name'] ?? 'N/A'),
                             'property_address' => $propertyAddress ?: 'N/A',
@@ -6198,16 +6810,26 @@ class MlsFileNoController extends Controller
                     'folios'   => $edmsFolioSummary,
                 ];
 
-                // Subdivision batches share one applicant photo. Copy it into each
-                // new child's own EDMS folder so every commissioned file remains
-                // self-contained in Scan Upload / Page Typing.
+                // Each file is filed with its OWN entry's passport (entry_passports[i]);
+                // the old single shared 'passport' put the last photo chosen on every
+                // file of a batch of different applicants (user, 2026-11-21). A request
+                // still carrying only 'passport' keeps the old shared behaviour.
                 $passportUploads = [];
-                if ($request->hasFile('passport') && ($validated['customer_type'] ?? null) === 'Individual') {
+                $entryPassports = $request->file('entry_passports') ?: [];
+                $sharedPassport = $request->file('passport');
+                if (!empty($entryPassports) || $sharedPassport) {
                     foreach ($generatedFiles as $index => $generatedFileNumber) {
+                        $entryType = $validated['location_entries'][$index]['customer_type']
+                            ?? ($validated['customer_type'] ?? null);
+                        $passportFile = !empty($entryPassports) ? ($entryPassports[$index] ?? null) : $sharedPassport;
+                        if (!$passportFile || $entryType !== 'Individual') {
+                            continue;
+                        }
                         $passportUpload = $this->storeCommissioningPassport(
                             $request,
                             $generatedFileNumber,
-                            $edmsFolders[$index] ?? $this->ensureEdmsScanFolder($generatedFileNumber)
+                            $edmsFolders[$index] ?? $this->ensureEdmsScanFolder($generatedFileNumber),
+                            $passportFile
                         );
                         if (!empty($passportUpload['stored']) && !empty($passportUpload['path'])) {
                             app(MlsCommissioningOssApplicationService::class)
@@ -6361,6 +6983,20 @@ class MlsFileNoController extends Controller
     {
         try {
             $preferred = trim((string) $request->query('preferred', ''));
+
+            // A File Extension ("X AND EXTENSION") has no grouping row: its tracking ID is
+            // its own, generated on the fly, and the form shows it as such.
+            $extension = strtoupper(trim((string) $request->query('extension', '')));
+            if ($extension !== '' && \App\Support\FileExtensionTracking::isExtensionNumber($extension)) {
+                return response()->json([
+                    'success' => true,
+                    'data' => [
+                        'tracking_id' => \App\Support\FileExtensionTracking::resolveFor($extension, $preferred ?: null),
+                        'on_the_fly' => true,
+                    ],
+                ]);
+            }
+
             $trackingId = $this->getUniqueTrackingId($preferred !== '' ? $preferred : null);
 
             return response()->json([
@@ -6610,14 +7246,14 @@ class MlsFileNoController extends Controller
      * @param  array{created:bool, existed:bool, path:?string, registry:?string, reason:string}  $edmsFolder
      * @return array{stored:bool, path:?string, scanning_id:?int, reason:string}|null  null when no file was sent
      */
-    private function storeCommissioningPassport(Request $request, string $fileNumber, array $edmsFolder): ?array
+    private function storeCommissioningPassport(Request $request, string $fileNumber, array $edmsFolder, ?UploadedFile $file = null): ?array
     {
-        if (!$request->hasFile('passport')) {
+        $file = $file ?: $request->file('passport');
+        if (!$file) {
             return null;
         }
 
         try {
-            $file = $request->file('passport');
 
             // ensureEdmsScanFolder() has already resolved the registry slug and scrubbed
             // the file number; only recompute if creating the folder failed outright, so
@@ -6764,7 +7400,6 @@ class MlsFileNoController extends Controller
      * Property to track generated tracking IDs within a request
      */
     private $generatedTrackingIds = [];
-    //
 
     /**
      * Generate a unique tracking ID
@@ -6776,20 +7411,16 @@ class MlsFileNoController extends Controller
 
         do {
             $candidate = $preferred && $attempts === 0 ? $preferred : $this->generateTrackingId();
+            $candidateKey = strtoupper($candidate);
 
-            if (isset($this->generatedTrackingIds[$candidate])) {
+            if (isset($this->generatedTrackingIds[$candidateKey])) {
                 $preferred = null;
                 $attempts++;
                 continue;
             }
 
-            $exists = DB::connection('sqlsrv')
-                ->table('fileNumber')
-                ->where('tracking_id', $candidate)
-                ->exists();
-
-            if (!$exists) {
-                $this->generatedTrackingIds[$candidate] = true;
+            if (!$this->trackingIdExists($candidate)) {
+                $this->generatedTrackingIds[$candidateKey] = true;
                 return $candidate;
             }
 
@@ -6828,32 +7459,84 @@ class MlsFileNoController extends Controller
         $candidates = array_unique($candidates);
         $candidates = array_slice($candidates, 0, $limit); // Trim back to limit
 
-        // Check against DB in one query
-        $existing = DB::connection('sqlsrv')
-            ->table('fileNumber')
-            ->where(fn ($q) => $this->whereInVarchar($q, 'tracking_id', $candidates))
-            ->pluck('tracking_id')
-            ->toArray();
-
-        $existingMap = array_flip($existing);
+        $existing = [];
+        foreach (['fileNumber', 'mls_file_no', 'file_indexings', 'grouping'] as $table) {
+            $existing = array_merge(
+                $existing,
+                DB::connection('sqlsrv')
+                    ->table($table)
+                    ->where(fn ($q) => $this->whereInVarchar($q, 'tracking_id', $candidates))
+                    ->pluck('tracking_id')
+                    ->toArray()
+            );
+        }
+        $existingMap = array_fill_keys(array_map('strtoupper', $existing), true);
 
         foreach ($candidates as $candidate) {
-            if (!isset($existingMap[$candidate])) {
+            $candidateKey = strtoupper($candidate);
+            if (!isset($existingMap[$candidateKey]) && !isset($this->generatedTrackingIds[$candidateKey])) {
                 $ids[] = $candidate;
+                $this->generatedTrackingIds[$candidateKey] = true;
                 if (count($ids) >= $count) {
                     break;
                 }
             }
         }
 
-        // Extremely rare fallback: if we still don't have enough, generate sequentially with microtime
-        // This avoids any DB hits for the fallback.
         while (count($ids) < $count) {
-            $micro = microtime(true);
-            $ids[] = "TRK-" . date('ymdHis') . "-" . substr(md5($micro . rand()), 0, 6);
+            $ids[] = $this->getUniqueTrackingId();
         }
 
         return $ids;
+    }
+
+    private function trackingIdExists(string $trackingId): bool
+    {
+        foreach (['fileNumber', 'mls_file_no', 'file_indexings', 'grouping'] as $table) {
+            if (DB::connection('sqlsrv')->table($table)->where('tracking_id', $trackingId)->exists()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function trackingIdAssignedToDifferentFile(string $trackingId, string $fileNumber): bool
+    {
+        foreach ([
+            ['fileNumber', 'mlsfNo'],
+            ['mls_file_no', 'full_file_number'],
+            ['file_indexings', 'file_number'],
+        ] as [$table, $fileNumberColumn]) {
+            if (DB::connection('sqlsrv')
+                ->table($table)
+                ->where('tracking_id', $trackingId)
+                ->where(function ($query) use ($fileNumberColumn, $fileNumber) {
+                    $query->whereNull($fileNumberColumn)->orWhere($fileNumberColumn, '<>', $fileNumber);
+                })
+                ->exists()) {
+                return true;
+            }
+        }
+
+        $groupingRows = DB::connection('sqlsrv')
+            ->table('grouping')
+            ->where('tracking_id', $trackingId)
+            ->get(['mls_fileno', 'awaiting_fileno']);
+
+        foreach ($groupingRows as $groupingRow) {
+            $groupedFileNumbers = array_filter([
+                trim((string) ($groupingRow->mls_fileno ?? '')),
+                trim((string) ($groupingRow->awaiting_fileno ?? '')),
+            ]);
+
+            if (!$groupedFileNumbers
+                || !collect($groupedFileNumbers)->contains(fn ($number) => strcasecmp($number, $fileNumber) === 0)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
 
@@ -7288,7 +7971,5 @@ class MlsFileNoController extends Controller
         return $mapping[$baseLandUse] ?? $landUse;
     }
 }
-
-
 
 

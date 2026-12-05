@@ -184,6 +184,18 @@ class LegalSearchController extends Controller
             });
             $directLink = route('legal_search.index', $queryParams);
 
+            // The Transaction Token Control (TTC) token the search ran on: the one passed
+            // in, else the file's latest. Its Requesting Body makes the search Official,
+            // a General token makes it Commercial; no token leaves the type blank.
+            $ttc = null;
+            if ($request->filled('token')) {
+                $ttc = \App\Models\LegalSearchToken::where('token', $request->input('token'))->first();
+            }
+            if (!$ttc && $searchParam === 'File Number') {
+                $ttc = $this->searchService->latestSearchToken((string) $searchValue);
+            }
+            $requester = $this->searchService->requesterDetails($ttc);
+
             \App\Models\LegalSearchLog::create([
                 'user_id' => auth()->id(),
                 'search_parameter' => $searchParam,
@@ -191,10 +203,11 @@ class LegalSearchController extends Controller
                 'result_status' => $resultStatus,
                 'results_count' => $totalCount,
                 'lga' => $request->input('lga'),
-                'receipt_no' => $request->input('token'),
+                'receipt_no' => $requester['receipt_number'] ?? $request->input('token'),
                 'printed' => false,
                 'direct_link' => $directLink,
                 'search_source' => $this->printTemplateRouteName,
+                'search_type' => $requester['search_type'] ?? null,
             ]);
         }
 
@@ -259,6 +272,8 @@ class LegalSearchController extends Controller
                 'lga' => $request->input('lga'),
                 'printed' => false,
                 'search_source' => 'legal_search.print.online',
+                // Online searches are paid for by the public: always Commercial.
+                'search_type' => 'Commercial',
             ]);
         }
 
@@ -397,12 +412,23 @@ class LegalSearchController extends Controller
             ];
         })->values();
 
+        // Scanned but not yet filed to the Digital Archive: the Blind Scan folder and, as a
+        // fallback, the raw scans on the records server (user, 2026-11-01).
+        $scanCheck = null;
+        try {
+            $scanCheck = app(\App\Services\Scanning\ScanPresenceService::class)->check((string) $request->input('file_number'));
+            $scanCheck['sources'] = array_values(array_filter($scanCheck['sources'], fn ($s) => $s['source'] !== 'digital_archive'));
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Legal Search: scan check failed', ['error' => $e->getMessage()]);
+        }
+
         return response()->json([
             'success' => true,
             'file_number' => $request->input('file_number'),
             'folders' => $folders,
-            'message' => $folders->isEmpty()
-                ? 'No files found in the digital archive for this file.'
+            'scan_check' => $scanCheck,
+            'message' => $folders->isEmpty() && empty($scanCheck['sources'])
+                ? 'No files found in the digital archive or the scanned folders for this file.'
                 : null,
         ]);
     }
@@ -657,8 +683,8 @@ class LegalSearchController extends Controller
             ], 404);
         }
 
+        // file_title is never written from Legal Search (user, 2026-11-16): a sent value is ignored.
         $record->fill([
-            'file_title' => $validated['file_title'] ?? null,
             'plot_number' => $validated['plot_no'] ?? null,
             'plot_size' => $validated['size'] ?? null,
             'tp_no' => $validated['tp_no'] ?? null,
@@ -671,6 +697,13 @@ class LegalSearchController extends Controller
             'term' => trim((string) ($validated['term'] ?? '')) ?: null,
         ]);
         $record->save();
+
+        // The file's cadastral cases keep their own copy of plot / district / LGA (2026-11-19).
+        app(\App\Services\CadastralDept\CadastralCaseSync::class)->sync(
+            $record->file_number,
+            ['plot_no' => $record->plot_number, 'district' => $record->district, 'lga' => $record->lga],
+            (int) $record->id
+        );
 
         return response()->json([
             'success' => true,

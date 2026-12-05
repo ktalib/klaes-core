@@ -20,7 +20,6 @@ document.addEventListener('DOMContentLoaded', function () {
     const financialWordsInput = document.querySelector('input[name="consideration_words"]');
     const financialInput = document.querySelector('input[name="consideration"]');
 
-    const selectFilenoBtn = document.getElementById('select-fileno-btn');
     const filenoInput = document.getElementById('file_number');
     const selectionIndicator = document.getElementById('file-selection-indicator');
     const applicationIdInput = document.getElementById('application_id');
@@ -128,6 +127,8 @@ document.addEventListener('DOMContentLoaded', function () {
         // choice resets the fields to them; a loaded record keeps its own.
         setRateDefault('registration', registrationRate, fromUser);
         setRateDefault('stamp_duty', stampRate, fromUser);
+        applyFixedLine('registration', profile);
+        applyFixedLine('stamp_duty', profile);
 
         // The processing fee's fallback follows the type (₦12,000 / ₦20,000).
         const processingEl = document.getElementById('bill_processing_fee');
@@ -149,10 +150,14 @@ document.addEventListener('DOMContentLoaded', function () {
                     + (isFederal ? 'border-indigo-200 bg-indigo-50 text-indigo-900' : 'border-emerald-200 bg-emerald-50 text-emerald-900');
                 const setByConsent = transactionTypeSelect.dataset.locked === '1'
                     ? ' <span class="font-normal opacity-75">(set by Consent Type)</span>' : '';
+                const regText = fixedFee('registration', profile) !== null
+                    ? formatMoney(fixedFee('registration', profile)) + ' (flat)' : formatRate(profile.registration_rate);
+                const sdText = fixedFee('stamp_duty', profile) !== null
+                    ? formatMoney(fixedFee('stamp_duty', profile)) + ' (flat)' : formatRate(profile.stamp_duty_rate);
                 summary.innerHTML = '<div class="font-bold mb-0.5">' + profile.label + setByConsent + '</div>'
-                    + 'Registration ' + formatRate(profile.registration_rate)
+                    + 'Registration ' + regText
                     + ' + Processing ' + formatMoney(profile.processing_fee) + ' to the Ministry.<br>'
-                    + 'Stamp duty <strong>' + formatRate(profile.stamp_duty_rate) + '</strong> payable to the <strong>'
+                    + 'Stamp duty <strong>' + sdText + '</strong> payable to the <strong>'
                     + payeeName + '</strong>.';
             }
         }
@@ -184,6 +189,37 @@ document.addEventListener('DOMContentLoaded', function () {
      * edited rate is recomputed and audited server-side.
      */
     const rateInput = (key) => document.querySelector(`[data-rate-input="${key}"]`);
+
+    // A flat amount for this line under the type (Gift), or null for a percentage line.
+    function fixedFee(key, profile) {
+        if (!profile) return null;
+        const raw = key === 'registration' ? profile.registration_fee_fixed : profile.stamp_duty_fixed;
+        return raw === undefined || raw === null ? null : Number(raw);
+    }
+
+    // Show a flat line as "Registration Fee" with no "( 5 %)" field, and back.
+    function applyFixedLine(key, profile) {
+        const input = rateInput(key);
+        if (!input) return;
+        const flat = fixedFee(key, profile);
+        const wrap = input.parentElement;
+        const spans = wrap ? wrap.querySelectorAll('span') : [];
+        if (spans.length >= 2) {
+            if (!spans[0].dataset.name) spans[0].dataset.name = spans[0].textContent.replace(/\s*\($/, '');
+            spans[0].textContent = flat !== null ? spans[0].dataset.name : spans[0].dataset.name + ' (';
+            spans[1].classList.toggle('hidden', flat !== null);
+        }
+        input.classList.toggle('hidden', flat !== null);
+        const row = input.closest('.bill-row');
+        if (row) {
+            const note = row.querySelector('.bill-row-note');
+            if (note) {
+                if (!note.dataset.text) note.dataset.text = note.textContent;
+                note.textContent = flat !== null ? 'Flat fee' : note.dataset.text;
+            }
+            row.dataset.default = (flat !== null ? flat : 0).toFixed(2);
+        }
+    }
 
     function syncRateName(input) {
         const value = parseFloat(String(input.value).replace(/[^0-9.]/g, ''));
@@ -428,6 +464,15 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (sourceEl) sourceEl.textContent = '';
                 showWarning(isGift ? null : message);
                 setRows(null);
+                // No valuation is exactly when the assessed amount is
+                // overridden by hand; the rows must show what it bills.
+                // A flat-fee type (Gift) is billed without one, so paint it.
+                const flatProfile = currentTransactionType();
+                if (fixedFee('registration', flatProfile) !== null || fixedFee('stamp_duty', flatProfile) !== null) {
+                    rebasePercentageFees(currentBillBase());
+                } else {
+                    refreshBillPreview();
+                }
                 return;
             }
 
@@ -438,11 +483,7 @@ document.addEventListener('DOMContentLoaded', function () {
             // The server computed at the type's default rates. An overridden
             // assessed amount or an edited percentage keeps governing the
             // percentage lines, so recompute on screen with them.
-            const basisFlag = document.getElementById('bill_basis_overridden');
-            const ratesEdited = !!document.querySelector('[data-rate-input][name]');
-            if ((basisFlag && basisFlag.value === '1') || ratesEdited) {
-                rebasePercentageFees(currentBillBase());
-            }
+            refreshBillPreview();
             statusEl.innerHTML = 'Valuation linked';
             statusEl.className = 'text-xs font-medium text-emerald-600';
             showWarning(null);
@@ -557,6 +598,10 @@ document.addEventListener('DOMContentLoaded', function () {
             if (event.isTrusted) {
                 delete this.dataset.autofilled;
             }
+            if (this.value.trim() !== '') {
+                setFieldError('consideration_error', '');
+                this.classList.remove('border-red-400');
+            }
         });
     }
 
@@ -631,9 +676,15 @@ document.addEventListener('DOMContentLoaded', function () {
             ['bill_registration_fee', currentRate('registration', profile ? profile.registration_rate : section.dataset.registrationRate)]
         ];
 
+        const flatFor = { bill_stamp_duty: fixedFee('stamp_duty', profile), bill_registration_fee: fixedFee('registration', profile) };
         pairs.forEach(([id, rate]) => {
             const el = document.getElementById(id);
             if (!el) return;
+            // A flat line (Gift) does not depend on the base.
+            if (flatFor[id] !== null) {
+                el.textContent = money(flatFor[id]);
+                return;
+            }
             // Round each line before it is summed, matching the server.
             el.textContent = money(Math.round(base * rate) / 100);
         });
@@ -680,7 +731,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     // Seed with the calculated figure so an override is an edit
                     // of the real number, not a blank box.
                     if (!amount.value) {
-                        const shown = row.querySelector('.font-mono');
+                        const shown = row.querySelector('div.font-mono');
                         amount.value = shown ? shown.textContent.replace(/[^0-9.]/g, '') : '';
                     }
                     amount.focus();
@@ -731,9 +782,11 @@ document.addEventListener('DOMContentLoaded', function () {
             if (stampExcluded && row.dataset.fee === 'stamp_duty_amount') return;
             const override = row.querySelector('[data-override-amount]');
             const useOverride = override && override.name && override.value.trim() !== '';
+            // div: the amount. The rate box on a percentage line is font-mono too, and an input has no
+            // textContent, so the Registration Fee was left out of the total (2026-12-01).
             const raw = useOverride
                 ? override.value
-                : (row.querySelector('.font-mono') || {}).textContent || '0';
+                : (row.querySelector('div.font-mono') || {}).textContent || '0';
             total += parseFloat(String(raw).replace(/[^0-9.]/g, '')) || 0;
         });
 
@@ -743,6 +796,96 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     initBillOverrides();
+
+    /**
+     * Repaint the bill from whatever governs it on screen: an overridden
+     * assessed amount or edited rate rebases the percentage lines, and open
+     * line overrides feed the total. Run after every valuation lookup, which
+     * paints the rows from the server's figures and would otherwise hide both.
+     */
+    function refreshBillPreview() {
+        const basisFlag = document.getElementById('bill_basis_overridden');
+        const ratesEdited = !!document.querySelector('[data-rate-input][name]');
+        if ((basisFlag && basisFlag.value === '1') || ratesEdited) {
+            rebasePercentageFees(currentBillBase());
+        } else {
+            updateBillTotalPreview();
+        }
+    }
+
+    // Close every line override and drop the basis flag, so one record's
+    // overrides never post with the next.
+    function clearBillOverrides() {
+        document.querySelectorAll('#consent-bill-section .bill-row').forEach((row) => {
+            const panel = row.querySelector('.bill-override');
+            const amount = row.querySelector('[data-override-amount]');
+            const reason = row.querySelector('[data-override-reason]');
+            if (panel) panel.classList.add('hidden');
+            [amount, reason].forEach((el) => {
+                if (!el) return;
+                el.value = '';
+                el.removeAttribute('name');
+            });
+            const note = row.querySelector('.bill-row-note');
+            if (note) note.classList.remove('text-amber-600');
+        });
+        const flag = document.getElementById('bill_basis_overridden');
+        const note = document.getElementById('consideration-override-note');
+        if (flag) flag.value = '';
+        if (note) note.classList.add('hidden');
+    }
+
+    /**
+     * Put a saved record's overrides back on the form.
+     *
+     * update() recomputes the bill from what is posted, so an edit that did not
+     * re-post the saved assessed amount and line overrides showed ₦0.00 and
+     * saved the bill away. bill_overrides holds each one as {effective, reason}.
+     */
+    function restoreSavedBill(appData) {
+        clearBillOverrides();
+
+        let overrides = appData ? appData.bill_overrides : null;
+        if (typeof overrides === 'string') {
+            try { overrides = JSON.parse(overrides); } catch (e) { overrides = null; }
+        }
+        if (!overrides || typeof overrides !== 'object') {
+            refreshBillPreview();
+            return;
+        }
+
+        const basis = overrides.valuation_amount;
+        if (basis && Number(basis.effective) > 0) {
+            const flag = document.getElementById('bill_basis_overridden');
+            const note = document.getElementById('consideration-override-note');
+            if (flag) flag.value = '1';
+            if (note) note.classList.remove('hidden');
+            if (financialInput) {
+                financialInput.value = Number(basis.effective).toLocaleString('en-NG', { maximumFractionDigits: 2 });
+                delete financialInput.dataset.autofilled;
+            }
+        }
+
+        document.querySelectorAll('#consent-bill-section .bill-row').forEach((row) => {
+            const saved = overrides[row.dataset.fee];
+            if (!saved || saved.effective === undefined || saved.effective === null) return;
+            const panel = row.querySelector('.bill-override');
+            const amount = row.querySelector('[data-override-amount]');
+            const reason = row.querySelector('[data-override-reason]');
+            if (!panel || !amount) return;
+            panel.classList.remove('hidden');
+            amount.name = `bill_override[${row.dataset.fee}]`;
+            amount.value = String(saved.effective);
+            if (reason) {
+                reason.name = `bill_override_reason[${row.dataset.fee}]`;
+                reason.value = saved.reason || '';
+            }
+            const note = row.querySelector('.bill-row-note');
+            if (note) note.classList.add('text-amber-600');
+        });
+
+        refreshBillPreview();
+    }
 
     /**
      * Make sure a prefix's LGA dropdown holds its state's LGAs, then select one.
@@ -1115,9 +1258,35 @@ document.addEventListener('DOMContentLoaded', function () {
         return !!(el && el.offsetParent !== null);
     }
 
+    /**
+     * The consideration must be entered before a consent is saved: the letter
+     * works the registration fee and stamp duty out from it. The field is
+     * readonly until the pencil unlocks it, and the browser skips `required`
+     * on readonly inputs, so it is checked here. Mirrored server-side in
+     * ConsentApplicationController::considerationRules().
+     */
+    function checkConsideration() {
+        const field = document.getElementById('consideration_figures');
+        if (!field || field.disabled) return true;
+        const raw = field.value.trim();
+        const digits = raw.replace(/[^0-9.]/g, '');
+        const ok = raw !== '' && !raw.startsWith('-') && digits !== '' && Number(digits) > 0;
+        setFieldError('consideration_error', ok ? '' : 'Consideration is required. Click the pencil to unlock the field and enter the amount in figures.');
+        field.classList.toggle('border-red-400', !ok);
+        if (!ok) {
+            const errorEl = document.getElementById('consideration_error');
+            if (errorEl) errorEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return ok;
+    }
+
     function validateWizardStep(stepNumber) {
         const stepEl = wizardSteps.find(step => Number(step.dataset.step) === stepNumber);
         if (!stepEl) return true;
+
+        if (stepEl.contains(document.getElementById('consideration_figures')) && !checkConsideration()) {
+            return false;
+        }
 
         // Step 1's two required choices get inline messages. The file number is
         // readonly — filled only by the selector — and the browser skips
@@ -1130,7 +1299,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 ok = false;
             }
             if (filenoInput && !filenoInput.disabled && !filenoInput.value.trim()) {
-                setFieldError('file_number_error', 'No file selected. Use the search button to pick the file this consent is for.');
+                setFieldError('file_number_error', 'No file selected. Pick the file this consent is for from the File Number dropdown.');
                 ok = false;
             } else {
                 setFieldError('file_number_error', '');
@@ -1204,6 +1373,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function resetWizard() {
         currentWizardStep = 1;
+        setFieldError('consideration_error', '');
+        document.getElementById('consideration_figures')?.classList.remove('border-red-400');
         updateWizardControls();
     }
 
@@ -1228,6 +1399,16 @@ document.addEventListener('DOMContentLoaded', function () {
                 remainingParts.push(part);
             }
         });
+
+        // A property description saved since 2026-12-01 is District, LGA, State, with no street or plot;
+        // older ones lead with the street (and a "Plot ..." part). Read the new shape when its first part
+        // is one of the listed districts, so an old record still restores its street.
+        if (type === 'property') {
+            const rest = remainingParts.filter(p => !/^plot\b/i.test(p));
+            const distList = document.getElementById('property_district');
+            const listed = p => !!distList && [...distList.options].some(o => o.value !== 'Other' && o.value.toLowerCase() === p.toLowerCase());
+            if (rest.length >= 1 && rest.length <= 2 && listed(rest[0])) remainingParts = [''].concat(rest);
+        }
 
         // Remaining parts in order: street, district, lga
         if (remainingParts.length >= 1) street = remainingParts[0];
@@ -1383,6 +1564,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     setRateValues(appData.registration_rate, appData.stamp_duty_rate);
                 }
             }
+            restoreSavedBill(appData);
 
             parseAndPopulateAddress(appData.applicant_address, 'applicant');
             parseAndPopulateAddress(appData.party_address, 'party');
@@ -1510,6 +1692,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const considerationEl = document.querySelector('input[name="consideration"]');
             if (considerationEl) delete considerationEl.dataset.autofilled;
             lastBilledFileNumber = null;
+            clearBillOverrides();
 
             // form.reset() unticks the box but leaves the fields it disabled,
             // so unlock them explicitly or the next application opens with an
@@ -1743,6 +1926,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     setRateValues(appData.registration_rate, appData.stamp_duty_rate);
                 }
             }
+            restoreSavedBill(appData);
 
             // Explicitly set application_type from record (preserve original)
             if (applicationTypeInput && appData.application_type) {
@@ -1755,12 +1939,126 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    // Global File Number Selector Integration
-    if (selectFilenoBtn) {
-        selectFilenoBtn.addEventListener('click', function () {
-            if (typeof GlobalFileNoModal !== 'undefined') {
-                GlobalFileNoModal.open({
-                    callback: async function (result) {
+    /* --- File Number dropdown --------------------------------------------------
+     * The file is picked from a searchable Select2 dropdown over the indexing
+     * table plus the temporary "(T)" files (include_temporary), not from the
+     * global file-number modal. The input stays the value the form posts and
+     * every other line reads; it is only hidden, and the dropdown mirrors it.
+     * A pick is handed on in the modal's result shape ({ fileNumber, file_title,
+     * record }), so the backfill below is the same code the modal fed.
+     * ------------------------------------------------------------------------ */
+    const FILE_NUMBER_DROPDOWN_URL = '/api/file-numbers/indexing-search';
+
+    function escapeOptionText(value) {
+        return String(value == null ? '' : value)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function attachFileNumberDropdown(input, { onPick, onClear } = {}) {
+        if (!input || !(window.jQuery && jQuery.fn.select2)) return;
+
+        const select = document.createElement('select');
+        select.className = 'fileno-dropdown w-full';
+        input.classList.add('hidden');   // still a text input, so form.reset() clears it
+        input.insertAdjacentElement('afterend', select);
+
+        const $select = jQuery(select);
+        const modal = document.getElementById('generate-modal');
+        let syncing = false;
+
+        $select.select2({
+            width: '100%',
+            placeholder: 'Search a file number or holder…',
+            allowClear: true,
+            minimumInputLength: 0,
+            dropdownParent: modal ? jQuery(modal) : jQuery(document.body),
+            ajax: {
+                url: FILE_NUMBER_DROPDOWN_URL,
+                dataType: 'json',
+                delay: 250,
+                data: params => ({ q: params.term || '', page: params.page || 1, per_page: 30, include_temporary: 1 }),
+                processResults: data => ({
+                    results: (data && data.results) ? data.results : [],
+                    pagination: { more: !!(data && data.pagination && data.pagination.more) },
+                }),
+            },
+            templateResult: item => {
+                if (!item.id) return item.text;
+                const tag = item.is_temporary ? '<span class="fileno-option__tag">TEMP</span>' : '';
+                return jQuery(
+                    '<div><div class="fileno-option__no">' + escapeOptionText(item.text) + tag + '</div>'
+                    + (item.subtitle ? '<div class="fileno-option__sub">' + escapeOptionText(item.subtitle) + '</div>' : '')
+                    + '</div>'
+                );
+            },
+            templateSelection: item => item.text || item.id || '',
+        });
+
+        // Show `value` without treating it as a pick.
+        function mirror(value) {
+            const wanted = String(value || '').trim();
+            syncing = true;
+            try {
+                select.innerHTML = '';
+                if (wanted) select.appendChild(new Option(wanted, wanted, true, true));
+                select.disabled = input.disabled;
+                $select.trigger('change.select2');
+            } finally {
+                syncing = false;
+            }
+        }
+
+        // Every write of input.value (edit load, reset after save, a pick
+        // refused as a duplicate) is mirrored, not just the ones that fire events.
+        const nativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        Object.defineProperty(input, 'value', {
+            configurable: true,
+            get() { return nativeValue.get.call(this); },
+            set(next) {
+                nativeValue.set.call(this, next);
+                if (!syncing) mirror(next);
+            },
+        });
+        // form.reset() bypasses the setter; view mode toggles input.disabled.
+        if (input.form) input.form.addEventListener('reset', () => setTimeout(() => mirror(input.value)));
+        new MutationObserver(() => mirror(input.value)).observe(input, { attributes: true, attributeFilter: ['disabled'] });
+
+        $select.on('select2:select', async function (event) {
+            if (syncing) return;
+            const data = (event.params && event.params.data) || {};
+            const fileNumber = String(data.file_number || data.id || '').trim();
+            if (!fileNumber) return;
+            if (onPick) {
+                await onPick({
+                    fileNumber: fileNumber,
+                    system: String(data.system || 'mls').toUpperCase(),
+                    file_title: data.file_title || '',
+                    file_name: data.file_title || '',
+                    record: data.record || null,
+                    is_temporary: !!data.is_temporary,
+                });
+            }
+            mirror(input.value);   // a refused pick snaps back to what the input holds
+        });
+
+        $select.on('select2:clear', function () {
+            if (syncing) return;
+            nativeValue.set.call(input, '');
+            if (onClear) onClear();
+        });
+
+        mirror(input.value);
+    }
+
+    // Primary file number
+    if (filenoInput) {
+        attachFileNumberDropdown(filenoInput, {
+            onClear: function () {
+                if (selectionIndicator) selectionIndicator.classList.add('hidden');
+                setRightOfOccupancyNumber('');
+                updateMultiPropertyNotice();
+            },
+            onPick: async function (result) {
                         console.log('File selected:', result);
                         if (result && result.fileNumber) {
                             filenoInput.value = result.fileNumber;
@@ -1858,13 +2156,6 @@ document.addEventListener('DOMContentLoaded', function () {
                             // check by hand now that the holder name is known.
                             checkAssigneeNameConflict();
                         }
-                    }
-                });
-            } else {
-                console.error('GlobalFileNoModal is not defined.');
-                if (typeof Swal !== 'undefined') {
-                    Swal.fire('Error', 'File selector component missing.', 'error');
-                }
             }
         });
     }
@@ -1933,10 +2224,8 @@ document.addEventListener('DOMContentLoaded', function () {
             ? fieldValue(block, 'additional_property_district_other[]')
             : fieldValue(block, 'additional_property_district[]');
 
+        // District, LGA, State only, as the main property (user, 2026-12-01).
         const fullAddress = composeAddress({
-            houseNo: fieldValue(block, 'additional_property_house_no[]'),
-            plotNo: fieldValue(block, 'additional_property_plot_no[]'),
-            street: getSelectOrManualValue(block.querySelector('select[name="additional_property_street[]"]')),
             district: district,
             lga: fieldValue(block, 'additional_property_lga[]'),
             state: fieldValue(block, 'additional_property_state[]')
@@ -2037,11 +2326,17 @@ document.addEventListener('DOMContentLoaded', function () {
 
         additionalFilenosContainer.appendChild(filenoTemplate.content.cloneNode(true));
         const block = additionalFilenosContainer.lastElementChild;
+        const rowInput = block.querySelector('.additional-fileno-input');
 
         if (value) {
-            block.querySelector('.additional-fileno-input').value = value;
+            rowInput.value = value;
             block.querySelector('.additional-fileno-indicator').classList.remove('hidden');
         }
+
+        attachFileNumberDropdown(rowInput, {
+            onPick: result => applyAdditionalFileSelection(block, result),
+            onClear: () => syncPropertyBlockHeaders(),
+        });
 
         // New rows inherit the form's current interactive state (view mode stays read-only).
         if (!formIsInteractive) {
@@ -2049,6 +2344,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 btn.disabled = true;
                 btn.classList.add('opacity-50', 'cursor-not-allowed');
             });
+            rowInput.disabled = true;
         }
 
         addPropertyBlock();
@@ -2133,84 +2429,71 @@ document.addEventListener('DOMContentLoaded', function () {
                 syncPropertyBlockHeaders();
                 return;
             }
-
-            const searchBtn = e.target.closest('.additional-fileno-search-btn');
-            if (!searchBtn) return;
-
-            if (typeof GlobalFileNoModal === 'undefined') {
-                console.error('GlobalFileNoModal is not defined.');
-                if (typeof Swal !== 'undefined') {
-                    Swal.fire('Error', 'File selector component missing.', 'error');
-                }
-                return;
-            }
-
-            const block = searchBtn.closest('.additional-fileno-block');
-            const input = block.querySelector('.additional-fileno-input');
-
-            GlobalFileNoModal.open({
-                // Without this the picker writes every selection straight into
-                // [name="file_number"] — the primary input — clobbering it.
-                autoPopulateGenericFields: false,
-                callback: function (result) {
-                    if (!result || !result.fileNumber) return;
-
-                    const picked = result.fileNumber.trim();
-                    const taken = getSelectedFileNumbers();
-
-                    // Re-picking into a row that already holds a value must not clash with itself.
-                    const own = input.value.trim().toUpperCase();
-                    const ownIndex = own ? taken.indexOf(own) : -1;
-                    if (ownIndex > -1) taken.splice(ownIndex, 1);
-
-                    if (taken.includes(picked.toUpperCase())) {
-                        warn('Duplicate', `File number ${picked} is already on this application.`);
-                        return;
-                    }
-
-                    input.value = picked;
-                    block.querySelector('.additional-fileno-indicator').classList.remove('hidden');
-
-                    const pairedIndex = filenoRows().indexOf(block);
-
-                    // Backfill the paired Step 2 Right of Occupancy row's applicant.
-                    // Same precedence the primary file number uses.
-                    const record = result.record || {};
-                    setRofoRowValues(
-                        rofoRows()[pairedIndex],
-                        picked,
-                        record.applicant_name || record.owner_name || record.file_name || result.file_name || ''
-                    );
-
-                    // Seed the paired Property Description from the selected file's record.
-                    const pairedProperty = propertyBlocks()[pairedIndex];
-                    if (pairedProperty && result.record) {
-                        const houseNo = pairedProperty.querySelector('input[name="additional_property_house_no[]"]');
-                        if (houseNo) houseNo.value = record.plot_no || record.house_no || '';
-                        setStreetSelectValue(
-                            pairedProperty.querySelector('select[name="additional_property_street[]"]'),
-                            record.street || record.street_name || ''
-                        );
-                        setDistrictValue(
-                            pairedProperty.querySelector('select[name="additional_property_district[]"]'),
-                            pairedProperty.querySelector('input[name="additional_property_district_other[]"]'),
-                            record.district || ''
-                        );
-                        setSelectValueWithFallback(
-                            pairedProperty.querySelector('select[name="additional_property_lga[]"]'),
-                            record.lga || record.lga_name || ''
-                        );
-                        setSelectValueWithFallback(
-                            pairedProperty.querySelector('select[name="additional_property_state[]"]'),
-                            record.state || 'Kano'
-                        );
-                        updateAdditionalPropertyAddress(pairedProperty);
-                    }
-
-                    syncPropertyBlockHeaders();
-                }
-            });
         });
+    }
+
+    // A file picked in an additional row's dropdown. A duplicate is refused and
+    // the dropdown snaps back to the row's previous value.
+    function applyAdditionalFileSelection(block, result) {
+        if (!result || !result.fileNumber) return;
+        const input = block.querySelector('.additional-fileno-input');
+
+        const picked = result.fileNumber.trim();
+        const taken = getSelectedFileNumbers();
+
+        // Re-picking into a row that already holds a value must not clash with itself.
+        const own = input.value.trim().toUpperCase();
+        const ownIndex = own ? taken.indexOf(own) : -1;
+        if (ownIndex > -1) taken.splice(ownIndex, 1);
+
+        if (taken.includes(picked.toUpperCase())) {
+            warn('Duplicate', `File number ${picked} is already on this application.`);
+            return;
+        }
+
+        input.value = picked;
+        block.querySelector('.additional-fileno-indicator').classList.remove('hidden');
+
+        const pairedIndex = filenoRows().indexOf(block);
+
+        // Backfill the paired Step 2 Right of Occupancy row's applicant.
+        // Same precedence the primary file number uses.
+        const record = result.record || {};
+        setRofoRowValues(
+            rofoRows()[pairedIndex],
+            picked,
+            record.applicant_name || record.owner_name || record.file_name || result.file_name || ''
+        );
+
+        // Seed the paired Property Description from the selected file's record.
+        // House No. and Plot No. each go to their own field, as on the primary.
+        const pairedProperty = propertyBlocks()[pairedIndex];
+        if (pairedProperty && result.record) {
+            const houseNo = pairedProperty.querySelector('input[name="additional_property_house_no[]"]');
+            if (houseNo) houseNo.value = record.house_no || '';
+            const plotNo = pairedProperty.querySelector('input[name="additional_property_plot_no[]"]');
+            if (plotNo) plotNo.value = record.plot_no || '';
+            setStreetSelectValue(
+                pairedProperty.querySelector('select[name="additional_property_street[]"]'),
+                record.street || record.street_name || ''
+            );
+            setDistrictValue(
+                pairedProperty.querySelector('select[name="additional_property_district[]"]'),
+                pairedProperty.querySelector('input[name="additional_property_district_other[]"]'),
+                record.district || ''
+            );
+            setSelectValueWithFallback(
+                pairedProperty.querySelector('select[name="additional_property_lga[]"]'),
+                record.lga || record.lga_name || ''
+            );
+            setSelectValueWithFallback(
+                pairedProperty.querySelector('select[name="additional_property_state[]"]'),
+                record.state || 'Kano'
+            );
+            updateAdditionalPropertyAddress(pairedProperty);
+        }
+
+        syncPropertyBlockHeaders();
     }
 
     if (additionalPropertiesContainer) {
@@ -2613,9 +2896,8 @@ document.addEventListener('DOMContentLoaded', function () {
             hiddenInput = partyAddressHidden;
             previewSpan = document.getElementById('party_address_preview');
         } else if (type === 'property') {
-            houseNo = getVal('property_house_no');
-            plotNo = getVal('property_plot_no');
-            street = getStreetValueById('property_street');
+            // The property description is District, LGA, State only (user, 2026-12-01): no house no., plot no.
+            // or street, as for instruments. House No. / Plot No. / Street stay on the form for reference.
             district = getVal('property_district') === 'Other' ? getVal('property_district_other') : getVal('property_district');
             lga = getVal('property_lga');
             state = getVal('property_state');
@@ -3052,11 +3334,11 @@ document.addEventListener('DOMContentLoaded', function () {
                         <select id="pt-type" class="${field}"><option value="">Select transfer type…</option>${typeOptions}</select>
                     </div>
                     <div>
-                        <label class="${label}">Registration (%)</label>
+                        <label class="${label}" id="pt-reg-label">Registration (%)</label>
                         <input id="pt-reg" type="text" inputmode="decimal" class="${field} font-mono">
                     </div>
                     <div>
-                        <label class="${label}">Stamp Duty (%)</label>
+                        <label class="${label}" id="pt-sd-label">Stamp Duty (%)</label>
                         <input id="pt-sd" type="text" inputmode="decimal" class="${field} font-mono">
                     </div>
                     <div class="col-span-2 text-xs text-slate-500" id="pt-payee"></div>
@@ -3080,9 +3362,17 @@ document.addEventListener('DOMContentLoaded', function () {
                         document.getElementById('pt-payee').textContent = '';
                         return;
                     }
-                    // Defaults follow the type; the percentages stay editable.
-                    document.getElementById('pt-reg').value = String(profile.registration_rate);
-                    document.getElementById('pt-sd').value = String(profile.stamp_duty_rate);
+                    // Defaults follow the type; the percentages stay editable. A
+                    // flat line (Gift: N50,000 / N20,000) shows its amount, read-only.
+                    [['registration', 'pt-reg', 'Registration', profile.registration_rate],
+                     ['stamp_duty', 'pt-sd', 'Stamp Duty', profile.stamp_duty_rate]].forEach(([key, id, name, rate]) => {
+                        const input = document.getElementById(id);
+                        const flat = fixedFee(key, profile);
+                        document.getElementById(id + '-label').textContent = name + (flat !== null ? ' (₦, flat)' : ' (%)');
+                        input.value = flat !== null ? formatMoney(flat) : String(rate);
+                        input.readOnly = flat !== null;
+                        input.classList.toggle('bg-slate-100', flat !== null);
+                    });
                     document.getElementById('pt-payee').textContent = profile.label + ': stamp duty payable to the '
                         + (STAMP_DUTY_PAYEES[profile.payee] || profile.payee)
                         + '. Processing fee ' + formatMoney(profile.processing_fee) + '.';
@@ -3104,9 +3394,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     consent_type: document.getElementById('pt-consent').value,
                     bill_rate: {}
                 };
-                // Only rates that differ from the type's are sent as edits.
+                // Only rates that differ from the type's are sent as edits. A flat
+                // line has no rate to edit; the server bills its fixed amount.
                 [['registration', 'pt-reg', profile.registration_rate], ['stamp_duty', 'pt-sd', profile.stamp_duty_rate]]
                     .forEach(([key, el, fallback]) => {
+                        if (fixedFee(key, profile) !== null) return;
                         const v = parseFloat(document.getElementById(el).value);
                         if (!isNaN(v) && Math.abs(v - Number(fallback)) > 0.00005) body.bill_rate[key] = v;
                     });
@@ -3169,6 +3461,10 @@ document.addEventListener('DOMContentLoaded', function () {
             // Basic validation
             if (!form.checkValidity()) {
                 form.reportValidity();
+                return;
+            }
+
+            if (!checkConsideration()) {
                 return;
             }
 

@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use App\Services\LegalSearchService;
+use App\Services\PropertyTimelineCount;
 use App\Services\TimelineWeightingService;
 
 class PropertySearchController extends Controller
@@ -45,26 +46,30 @@ class PropertySearchController extends Controller
 
         $columns = [
             'file_number',        // 0
-            'party_1',            // 1
-            'party_2',            // 2
-            'transaction_type',   // 3
-            'land_use',           // 4
-            'registration',       // 5
-            'transaction_date',   // 6
-            'location',           // 7
-            'source_table',       // 8
+            'plot_no',            // 1
+            'tp_no',              // 2
+            'party_1',            // 3
+            'party_2',            // 4
+            'transaction_type',   // 5
+            'land_use',           // 6
+            'registration',       // 7
+            'transaction_date',   // 8
+            'location',           // 9
+            'source_table',       // 10
         ];
 
-        $orderColumnIndex = (int) $request->input('order.0.column', 6);
+        $orderColumnIndex = (int) $request->input('order.0.column', 8);
         $orderDir = strtolower($request->input('order.0.dir', 'desc')) === 'asc' ? 'ASC' : 'DESC';
         $orderColumn = $columns[$orderColumnIndex] ?? 'transaction_date';
 
         try {
             $connection = DB::connection('sqlsrv');
 
-            $baseQuery = $this->buildCollapsedQuery($connection);
+            $recordsTotal = $this->buildCollapsedQuery($connection)->count();
 
-            $recordsTotal = (clone $baseQuery)->count();
+            $plotNo = trim((string) $request->input('plot_no', ''));
+            $tpNo = trim((string) $request->input('tp_no', ''));
+            $baseQuery = $this->buildCollapsedQuery($connection, $plotNo, $tpNo);
 
             if ($searchValue !== '') {
                 $escaped = str_replace(['%', '_'], ['\\%', '\\_'], $searchValue);
@@ -88,24 +93,22 @@ class PropertySearchController extends Controller
                 ->limit($length)
                 ->get();
 
+            // The "Timeline (N)" badge counts itself after the table draws (public/js/property-timeline-counts.js,
+            // the same count the timeline card shows), as on the other pages; working it out here for every row
+            // made one page take over two minutes (user, 2026-11-25: "the table is taking too long to load").
             $data = $records->map(function ($row) {
-                $propId = trim((string) ($row->prop_id_raw ?? ''));
-                $fileNo = trim((string) ($row->file_number ?? ''));
-
-                $rawRecords = $this->timelineService->getRawRecords($fileNo, $propId);
-                $weightedCount = $this->timelineService->getWeightedCount($rawRecords);
-
                 return [
                     'file_number' => $row->file_number ?: 'N/A',
                     'party_1' => $row->party_1 ?: 'N/A',
                     'party_2' => $row->party_2 ?: 'N/A',
                     'transaction_type' => $row->transaction_type ?: 'N/A',
                     'land_use' => $row->land_use ?: 'N/A',
+                    'tp_no' => trim((string) $row->tp_no) ?: 'N/A',
+                    'plot_no' => trim((string) $row->plot_no) ?: 'N/A',
                     'registration' => $row->registration ?: 'N/A',
                     'transaction_date' => $this->formatDate($row->transaction_date),
                     'location' => $row->location ?: 'N/A',
                     'source_table' => $row->source_table,
-                    'timeline_count' => max(1, $weightedCount),
                     'prop_id' => $row->prop_id_raw,
                 ];
             });
@@ -129,42 +132,128 @@ class PropertySearchController extends Controller
     }
 
     /**
+     * The TP No. dropdown: the TP numbers of the tp_lookups table (the layout register list the forms offer; user,
+     * 2026-11-27: "map it [to] the look up table of tp nos"), each with how many records it finds. A record belongs
+     * to a lookup TP when their TpNumberKey keys match, as OPs are grouped, so TP/KN/215M on a record is found
+     * under TP/K/215M. Record values no lookup TP matches (plot numbers or dates typed as the TP No.) are not offered.
+     * Kept for 10 minutes.
+     * GET /property-search/tp-numbers
+     */
+    public function tpNumbers()
+    {
+        $rows = \Illuminate\Support\Facades\Cache::remember('property-search:tp-lookups', 600, function () {
+            $counts = [];
+            foreach ($this->recordTpValues() as $r) {
+                if (($key = \App\Support\TpNumberKey::key($r['tp'])) !== null) {
+                    $counts[$key] = ($counts[$key] ?? 0) + $r['n'];
+                }
+            }
+
+            return DB::connection('sqlsrv')->table('tp_lookups')
+                ->selectRaw('LTRIM(RTRIM(tp_no)) AS tp')
+                ->whereRaw("NULLIF(LTRIM(RTRIM(tp_no)), '') IS NOT NULL")
+                ->distinct()
+                ->orderBy('tp')
+                ->pluck('tp')
+                ->map(fn ($tp) => ['tp' => $tp, 'n' => $counts[\App\Support\TpNumberKey::key($tp)] ?? 0])
+                ->all();
+        });
+
+        return response()->json(['data' => $rows]);
+    }
+
+    /**
+     * The TP No. values as written on the records that a lookup TP picked from the dropdown finds: every spelling
+     * with the same TpNumberKey key, or the TP itself when it has no key.
+     */
+    protected function recordTpSpellings(string $lookupTp): array
+    {
+        $key = \App\Support\TpNumberKey::key($lookupTp);
+        if ($key === null) {
+            return [$lookupTp];
+        }
+        $values = [];
+        foreach ($this->recordTpValues() as $r) {
+            if (\App\Support\TpNumberKey::key($r['tp']) === $key) {
+                $values[] = $r['tp'];
+            }
+        }
+
+        return $values ?: [$lookupTp];
+    }
+
+    /**
+     * The distinct TP No. values on record (File History + PRA, the two sources that carry one), with how many
+     * records hold each. Kept for 10 minutes.
+     */
+    protected function recordTpValues(): array
+    {
+        return \Illuminate\Support\Facades\Cache::remember('property-search:tp-numbers', 600, function () {
+            $connection = DB::connection('sqlsrv');
+            $tp = "LTRIM(RTRIM(CAST(tp_no AS NVARCHAR(100))))";
+            $part = fn (string $table) => $connection->table($table)
+                ->selectRaw("{$tp} AS tp")
+                ->whereRaw("NULLIF({$tp}, '') IS NOT NULL");
+
+            return $connection->query()
+                ->fromSub($part('file_history_staging')->unionAll($part('pra')), 't')
+                ->selectRaw('MIN(tp) AS tp, COUNT(*) AS n')
+                ->groupBy('tp')
+                ->orderBy('tp')
+                ->get()
+                ->map(fn ($r) => ['tp' => $r->tp, 'n' => (int) $r->n])
+                ->all();
+        });
+    }
+
+    /**
      * Dashboard metrics for the Property Records page.
      */
     public function stats()
     {
         try {
-            $connection = DB::connection('sqlsrv');
-            $collapsed = $this->buildCollapsedQuery($connection);
+            // The cards (user, 2026-11-25: "the cards are not displaying the count"): the old counts ran four
+            // lookups for each of ~177,000 groups and never came back. One grouped pass over the same rows gives
+            // the same figures in under a second; kept for 10 minutes.
+            $data = \Illuminate\Support\Facades\Cache::remember('property-search:stats', 600, function () {
+                $connection = DB::connection('sqlsrv');
+                $collapsed = $this->buildCollapsedQuery($connection);
 
-            $totalRecords = (clone $collapsed)->count();
-            $withTimeline = (clone $collapsed)->where('timeline_count', '>', 1)->count();
+                // Groups and their number of rows (a "timeline" = a group with more than one transaction).
+                $groups = $connection->query()->fromSub($this->buildUnionQuery($connection), 'u')
+                    ->select('group_key', DB::raw('COUNT(*) AS n'))
+                    ->groupBy('group_key');
+                $g = $connection->query()->fromSub($groups, 'g')
+                    ->selectRaw('COUNT(*) AS total, SUM(CASE WHEN n > 1 THEN 1 ELSE 0 END) AS multi')
+                    ->first();
+                $totalRecords = (int) ($g->total ?? 0);
+                $withTimeline = (int) ($g->multi ?? 0);
 
-            $sourceCounts = [
-                'file_history' => (clone $collapsed)->where('source_table', 'File History')->count(),
-                'cofo' => (clone $collapsed)->where('source_table', 'CofO')->count(),
-                'pra' => (clone $collapsed)->where('source_table', 'PRA')->count(),
-                'deed_registration' => (clone $collapsed)->where('source_table', 'Deed Registration')->count(),
-            ];
+                $bySource = (clone $collapsed)->select('source_table', DB::raw('COUNT(*) AS total'))->groupBy('source_table')->pluck('total', 'source_table');
 
-            $topTypes = (clone $collapsed)
-                ->select('transaction_type', DB::raw('COUNT(*) as total'))
-                ->whereNotNull('transaction_type')
-                ->groupBy('transaction_type')
-                ->orderByDesc('total')
-                ->limit(5)
-                ->get();
+                $topTypes = (clone $collapsed)
+                    ->select('transaction_type', DB::raw('COUNT(*) as total'))
+                    ->whereNotNull('transaction_type')
+                    ->groupBy('transaction_type')
+                    ->orderByDesc('total')
+                    ->limit(5)
+                    ->get();
 
-            return response()->json([
-                'success' => true,
-                'data' => [
+                return [
                     'total_records' => $totalRecords,
                     'multi_timeline_records' => $withTimeline,
                     'single_timeline_records' => max(0, $totalRecords - $withTimeline),
-                    'source_counts' => $sourceCounts,
+                    'source_counts' => [
+                        'file_history' => (int) ($bySource['File History'] ?? 0),
+                        'cofo' => (int) ($bySource['CofO'] ?? 0),
+                        'pra' => (int) ($bySource['PRA'] ?? 0),
+                        'deed_registration' => (int) ($bySource['Deed Registration'] ?? 0),
+                    ],
                     'top_transaction_types' => $topTypes,
-                ],
-            ]);
+                ];
+            });
+
+            return response()->json(['success' => true, 'data' => $data]);
         } catch (\Throwable $e) {
             Log::error('PropertySearchController::stats error', ['error' => $e->getMessage()]);
 
@@ -201,7 +290,11 @@ class PropertySearchController extends Controller
             if ($fileNumber !== '') {
                 $query['file_number'] = $fileNumber;
             }
-            if ($propId !== '') {
+            // The Prop ID is only the key when there is no file number. Sent together, the
+            // report keeps just that one property's rows, so the card lost the related and
+            // land files the Legal Search timeline shows (IND-2018-3: 5 rows instead of 9;
+            // user, 2026-11-17). The Prop ID is still shown on the card.
+            if ($propId !== '' && $fileNumber === '') {
                 $query['prop_id'] = $propId;
             }
 
@@ -319,6 +412,23 @@ class PropertySearchController extends Controller
     }
 
     /**
+     * The "Timeline (N)" badge count for one file: the number of rows the Property Timeline
+     * modal lists for the same identifiers. Badges fetch it after the list has rendered
+     * (public/js/property-timeline-modal.js); see PropertyTimelineCount.
+     */
+    public function timelineCount(Request $request, PropertyTimelineCount $counter)
+    {
+        $fileNumber = trim((string) $request->query('file_number', ''));
+        $propId = trim((string) $request->query('prop_id', ''));
+
+        if ($fileNumber === '' && $propId === '') {
+            return response()->json(['count' => 0]);
+        }
+
+        return response()->json(['count' => $counter->count($fileNumber, $propId)]);
+    }
+
+    /**
      * Timeline view – shows all transactions for a given file number across all 4 tables, chronologically.
      */
     public function timeline(Request $request)
@@ -340,6 +450,8 @@ class PropertySearchController extends Controller
         // nothing, so a file it cannot key on still renders something.
         $reportPayload = $this->buildTimelineFromLegalSearch($fileNumber, $propId);
         if ($reportPayload !== null) {
+            PropertyTimelineCount::remember($fileNumber, $propId, (int) $reportPayload['totalTransactions']);
+
             $viewData = [
                 'PageTitle' => 'Property Transaction Timeline',
                 'historyPayload' => $reportPayload,
@@ -446,6 +558,8 @@ class PropertySearchController extends Controller
             'omitted' => $omittedTxns->toArray(),
         ];
 
+        PropertyTimelineCount::remember($fileNumber, $propId, (int) $historyPayload['totalTransactions']);
+
         $viewData = [
             'PageTitle' => 'Property Transaction Timeline',
             'historyPayload' => $historyPayload,
@@ -482,6 +596,8 @@ class PropertySearchController extends Controller
                 DB::raw("TRY_CONVERT(DATE, transaction_date) AS transaction_date"),
                 'location',
                 DB::raw("'File History' AS source_table"),
+                DB::raw("CAST(plot_no AS NVARCHAR(100)) AS plot_no"),
+                DB::raw("CAST(tp_no AS NVARCHAR(100)) AS tp_no"),
             ]);
 
         // CofO_staging
@@ -498,6 +614,8 @@ class PropertySearchController extends Controller
                 DB::raw("TRY_CONVERT(DATE, transaction_date) AS transaction_date"),
                 'location',
                 DB::raw("'CofO' AS source_table"),
+                DB::raw("CAST(plot_no AS NVARCHAR(100)) AS plot_no"),
+                DB::raw("CAST(NULL AS NVARCHAR(100)) AS tp_no"),
             ]);
 
         // pra
@@ -514,6 +632,8 @@ class PropertySearchController extends Controller
                 DB::raw("TRY_CONVERT(DATE, transaction_date) AS transaction_date"),
                 'location',
                 DB::raw("'PRA' AS source_table"),
+                DB::raw("CAST(plot_no AS NVARCHAR(100)) AS plot_no"),
+                DB::raw("CAST(tp_no AS NVARCHAR(100)) AS tp_no"),
             ]);
 
         // deed_registrations — uses deeds_date
@@ -530,6 +650,8 @@ class PropertySearchController extends Controller
                 DB::raw("TRY_CONVERT(DATE, deeds_date) AS transaction_date"),
                 DB::raw("COALESCE(district, lga) AS location"),
                 DB::raw("'Deed Registration' AS source_table"),
+                DB::raw("CAST(plot_number AS NVARCHAR(100)) AS plot_no"),
+                DB::raw("CAST(NULL AS NVARCHAR(100)) AS tp_no"),
             ]);
 
         // Build UNION ALL, then add grouping key
@@ -542,12 +664,12 @@ class PropertySearchController extends Controller
     }
 
     /**
-     * Build collapsed (rank 1 per group key) query reused by list + stats.
-     *
-     * timeline_count uses correlated sub-queries against the four real tables
-     * (matching by prop_id) so the badge matches the timeline modal output.
+     * Build collapsed (rank 1 per group key) query reused by list + stats: the latest row of each prop_id / file
+     * number group. The per-group timeline counts that used to ride on it (four correlated look-ups per group,
+     * ~177,000 groups) are gone: the badge counts itself from the timeline (property-timeline-counts.js) and the
+     * stats count groups in one pass (2026-11-25).
      */
-    protected function buildCollapsedQuery($connection)
+    protected function buildCollapsedQuery($connection, string $plotNo = '', string $tpNo = '')
     {
         $unionQuery = $this->buildUnionQuery($connection);
 
@@ -555,21 +677,28 @@ class PropertySearchController extends Controller
             ->select('*')
             ->selectRaw("ROW_NUMBER() OVER (PARTITION BY group_key ORDER BY transaction_date DESC) AS grp_rank");
 
-        // Cross-table correlated count (mirrors OpsDashboardController pattern)
-        $timelineCountExpr = "CASE WHEN ranked.prop_id_raw IS NOT NULL AND LTRIM(RTRIM(ranked.prop_id_raw)) <> '' THEN "
-            . "(SELECT COUNT(*) FROM file_history_staging WHERE CAST(prop_id AS NVARCHAR(50)) = ranked.prop_id_raw) + "
-            . "(SELECT COUNT(*) FROM pra WHERE CAST(prop_id AS NVARCHAR(50)) = ranked.prop_id_raw AND (is_deleted IS NULL OR is_deleted = 0)) + "
-            . "(SELECT COUNT(*) FROM deed_registrations WHERE CAST(prop_id AS NVARCHAR(50)) = ranked.prop_id_raw) + "
-            . "(SELECT COUNT(*) FROM CofO_staging WHERE CAST(prop_id AS NVARCHAR(50)) = ranked.prop_id_raw) "
-            . "ELSE 1 END";
+        // Plot No. / TP No. search (user, 2026-11-26) filters the rows before they are ranked, so a group is found
+        // when any of its transactions carries the number, not only its latest one. TP No. is picked from the dropdown
+        // (a tp_lookups TP) and finds the records written in any spelling of that TP, never other numbers (user, 2026-11-27).
+        // Plot No. matches the whole plot number, not digits inside a longer one (user, 2026-11-27: "plot number
+        // should only search for plot number, not the file number"): SLTR records hold the SLTR serial as the plot,
+        // so a contains match on 2264 brought up SLTR-212264. 2264 still finds 2264A / 2264B and "2264 & 2265".
+        if ($plotNo !== '') {
+            $plot = strtoupper($plotNo);
+            $escaped = str_replace(['[', '%', '_'], ['[[]', '[%]', '[_]'], $plot);
+            $after = ctype_digit(substr($plot, -1)) ? '[^0-9]' : '[^0-9A-Z]';
+            $rankedQuery->whereRaw("' ' + UPPER(LTRIM(RTRIM(plot_no))) + ' ' LIKE ?", ["%[^0-9A-Z]{$escaped}{$after}%"]);
+        }
+        if ($tpNo !== '') {
+            // The TP is a tp_lookups value: find the records written in any spelling of it (tpNumbers()).
+            $spellings = $this->recordTpSpellings($tpNo);
+            $rankedQuery->whereRaw('LTRIM(RTRIM(tp_no)) IN (' . implode(',', array_fill(0, count($spellings), '?')) . ')', $spellings);
+        }
 
-        $collapsedWithTimeline = $connection->query()->fromSub($rankedQuery, 'ranked')
-            ->where('grp_rank', 1)
-            ->select('ranked.*')
-            ->selectRaw("({$timelineCountExpr}) AS timeline_count");
-
-        // Wrap so timeline_count is a real column usable in WHERE (e.g. stats)
-        return $connection->query()->fromSub($collapsedWithTimeline, 'collapsed');
+        return $connection->query()->fromSub(
+            $connection->query()->fromSub($rankedQuery, 'ranked')->where('grp_rank', 1)->select('ranked.*'),
+            'collapsed'
+        );
     }
 
     /**

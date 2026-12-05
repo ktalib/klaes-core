@@ -173,10 +173,11 @@
                     <table class="min-w-full text-sm">
                         <thead class="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
                             <tr>
-                                <th class="px-4 py-3 text-left">S/N</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap"><input type="checkbox" class="pu-batch-all h-3.5 w-3.5 mr-1.5 align-middle rounded border-slate-300 text-violet-600" aria-label="Select all on this page">S/N</th>
                                 <th class="px-4 py-3 text-left">Duplex ID</th>
                                 <th class="px-4 py-3 text-left">Applicant</th>
                                 <th class="px-4 py-3 text-left">Source File(s)</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap">New FileNo(s)</th>
                                 <th class="px-4 py-3 text-left">Stages (execution order)</th>
                                 <th class="px-4 py-3 text-left">Source</th>
                                 <th class="px-4 py-3 text-left">Date</th>
@@ -186,9 +187,13 @@
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
+                            @php
+                                // Final file numbers each duplex produced once committed.
+                                $newFileNos = app(\App\Services\ParcelUpdateNewFiles::class)->forDuplexes($records);
+                            @endphp
                             @forelse ($records as $record)
                             <tr class="hover:bg-slate-50/60">
-                                <td class="px-4 py-3 font-mono text-xs text-slate-400">{{ $records->firstItem() + $loop->index }}</td>
+                                <td class="px-4 py-3 font-mono text-xs text-slate-400 whitespace-nowrap">@include('deeds.parcel_update.partials.batch_check', ['file' => $record->duplex_id]){{ $records->firstItem() + $loop->index }}</td>
                                 <td class="px-4 py-3 font-black text-slate-700 whitespace-nowrap holding-no">{{ $record->duplex_id }}</td>
                                 {{-- One case for the column: names arrive as the officer typed
                                      them, so a register listing "IBRAHIM DANLADI" beside
@@ -205,6 +210,7 @@
                                         @endforelse
                                     </div>
                                 </td>
+                                @include('deeds.parcel_update.partials.new_file_nos_cell', ['newFiles' => $newFileNos[$record->id] ?? [], 'newFilesFrom' => $record->duplex_id])
                                 <td class="px-4 py-3">
                                     {{-- Ranked badges, in execution order — the same colours the
                                          wizard uses, so the two screens read as one thing. --}}
@@ -235,7 +241,7 @@
                                         : '';
                                 @endphp
                                 <td class="px-4 py-3 text-slate-600 text-xs font-semibold whitespace-nowrap">
-                                    {{ $creatorName !== '' ? \App\Support\PersonName::display($creatorName) : '—' }}
+                                    @include('deeds.parcel_update.partials.created_by_cell', ['userId' => $record->captured_by, 'name' => $creatorName])
                                 </td>
                                 <td class="px-4 py-3">
                                     @php
@@ -392,6 +398,8 @@
                                                 return $reason;
                                             };
                                         @endphp
+                                        {{-- The rights computed above, for the batch toolbar (the row checkbox is drawn before them). --}}
+                                        <span hidden data-pu-batch-flags="{{ $record->id }}" data-can-knupda="{{ $canKnupda ? 1 : 0 }}" data-can-approve="{{ $canApprove ? 1 : 0 }}" data-can-reject="{{ $canReject ? 1 : 0 }}"></span>
 
                                         <div id="row-menu-{{ $record->id }}"
                                             class="hidden fixed z-[999] w-60 rounded-xl bg-white shadow-xl ring-1 ring-black/5 divide-y divide-slate-100 text-left">
@@ -441,7 +449,7 @@
                                                  back.
 
                                                 <button onclick="generateDoc({{ $record->id }}, 'application')" @disabled(!$canGenApp)
-                                                    title="{{ $why($canGenApp, $record->application_generated_at ? 'Already generated' : 'KAMMA approval required') }}"
+                                                    title="{{ $why($canGenApp, $record->application_generated_at ? 'Already generated' : 'KAMMA/Physical Planning approval required') }}"
                                                     class="menu-item">Generate Application</button>
                                                 <a href="{{ route('duplex-parcel-update.print-application', $record->id) }}" target="_blank"
                                                     title="{{ $canPrintApp ? '' : 'Generate the application first' }}"
@@ -449,7 +457,7 @@
                                                 --}}
                                             <div class="py-1">
                                                 <button onclick="generateDoc({{ $record->id }}, 'recommendation')" @disabled(!$canGenRec)
-                                                    title="{{ $why($canGenRec, $record->recommendation_generated_at ? 'Already generated' : 'KAMMA approval required') }}"
+                                                    title="{{ $why($canGenRec, $record->recommendation_generated_at ? 'Already generated' : 'KAMMA/Physical Planning approval required') }}"
                                                     class="menu-item">Generate Recommendation</button>
                                                 <a href="{{ route('duplex-parcel-update.print-recommendation', $record->id) }}" target="_blank"
                                                     title="{{ $canPrintRec ? '' : ($recPrinted ? 'Already printed' : 'Generate the recommendation first') }}"
@@ -494,6 +502,7 @@
                                                 <button onclick="deleteDuplex({{ $record->id }})" @disabled(!$canDelete)
                                                     title="{{ $canDelete ? '' : 'A commissioned duplex cannot be deleted' }}"
                                                     class="menu-item text-red-600">Delete</button>
+                                                @include('deeds.parcel_update.partials.master_delete_item', ['mdType' => 'duplex', 'mdRecord' => $record, 'mdClass' => 'menu-item flex items-center gap-2'])
                                             </div>
                                         </div>
                                     </div>
@@ -501,7 +510,7 @@
                             </tr>
                             @empty
                             <tr>
-                                <td colspan="10" class="px-4 py-16 text-center">
+                                <td colspan="11" class="px-4 py-16 text-center">
                                     <i data-lucide="layers" class="w-8 h-8 text-slate-300 mx-auto"></i>
                                     <p class="text-sm font-bold text-slate-500 mt-3">No duplex records yet</p>
                                     <p class="text-xs text-slate-400 mt-1">Start one to carry several parcel updates as a single instruction.</p>
@@ -538,6 +547,9 @@
 
 @section('footer-scripts')
 <script src="{{ asset('js/global-fileno-modal.js') }}"></script>
+{{-- Searchable District on the wizard; same build the other KLAES pages load. --}}
+<link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+<script>window.jQuery && !jQuery.fn.select2 && document.write('<script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"><\/script>');</script>
 @include('deeds.parcel_update.duplex.js', [
     'types' => $types,
     'streetNames' => $streetNames,
@@ -576,4 +588,15 @@
     .dx-decision:disabled .dx-decision-title { color:#94a3b8; }
     .dx-decision:disabled .dx-decision-note  { color:#94a3b8; }
 </style>
+
+@include('deeds.parcel_update.partials.batch_decisions', [
+    'batchLabel' => 'Duplex',
+    'batchRoutes' => [
+        'knupda' => route('duplex-parcel-update.knupda', '__ID__'),
+        'approve' => route('duplex-parcel-update.approve', '__ID__'),
+        'reject' => route('duplex-parcel-update.reject', '__ID__'),
+    ],
+])
+@include('partials.decommissioned_before', ['dbSource' => 'dxSourceFiles', 'dbSourceIsFunction' => true, 'dbAnchor' => '#dx-sources'])
+@include('deeds.parcel_update.partials.master_delete_script')
 @endsection

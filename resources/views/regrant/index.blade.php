@@ -5,7 +5,12 @@
     // enforces it on the endpoints. Computed once here, above the pushes, so the styles,
     // the column header, the row cells, the empty-row colspan and the script all honour
     // the same decision and cannot drift apart.
-    $canCorrect = auth()->check() && auth()->user()->isSuperAdmin();
+    // Opened from the Cadastral sidebar (?url=cadastral) the page is view only: no
+    // Correct menu. The flag is kept on the tabs and filters so it stays view only
+    // and that sidebar keeps its entry lit.
+    $regrantReadOnly = in_array(request('url'), ['cadastral', 'survey'], true);
+    $regrantKeep = $regrantReadOnly ? '&url=' . urlencode(request('url')) : '';
+    $canCorrect = !$regrantReadOnly && auth()->check() && auth()->user()->isSuperAdmin();
 @endphp
 
 @if ($canCorrect)
@@ -78,23 +83,25 @@
                 Re-grant Management
             </h1>
             <p class="text-sm text-slate-500 mt-1">
-                Every Re-grant on record, and the files whose statutory term has already run out.
+                Every Re-grant on record, and the files whose statutory term has already run out{{ $regrantReadOnly ? ' (view only)' : '' }}.
             </p>
         </div>
 
         {{-- Two cards, mirroring the two tabs below. Each links to its own tab. --}}
+        @if (! in_array(request('url'), ['cadastral', 'survey'], true)) {{-- no dashboard cards from the Cadastral sidebar (user, 2026-10-18) --}}
         <div class="flex flex-wrap gap-2">
-            <a href="{{ route('regrant.index') }}?tab=register"
+            <a href="{{ route('regrant.index') }}?tab=register{{ $regrantKeep }}"
                class="px-4 py-2 rounded-lg bg-white border text-center min-w-[132px] transition hover:border-indigo-300 hover:shadow-sm {{ $tab === 'register' ? 'border-indigo-300 ring-1 ring-indigo-100' : 'border-slate-200' }}">
                 <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Re-grant Register</p>
                 <p class="text-lg font-bold text-slate-800">{{ number_format($stats['register_total']) }}</p>
             </a>
-            <a href="{{ route('regrant.index') }}?tab=due"
+            <a href="{{ route('regrant.index') }}?tab=due{{ $regrantKeep }}"
                class="px-4 py-2 rounded-lg bg-white border text-center min-w-[132px] transition hover:border-red-300 hover:shadow-sm {{ $tab === 'due' ? 'border-red-300 ring-1 ring-red-100' : 'border-slate-200' }}">
                 <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">To Be Re-granted</p>
                 <p class="text-lg font-bold text-red-600">{{ number_format($stats['due_total']) }}</p>
             </a>
         </div>
+        @endif
     </div>
 
     {{-- Tabs --}}
@@ -104,13 +111,13 @@
             $tabOn     = 'border-indigo-600 text-indigo-700';
             $tabOff    = 'border-transparent text-slate-500 hover:text-slate-700';
         @endphp
-        <a href="{{ route('regrant.index') }}?tab=register"
+        <a href="{{ route('regrant.index') }}?tab=register{{ $regrantKeep }}"
            class="{{ $tabBase }} {{ $tab === 'register' ? $tabOn : $tabOff }}">
             <i data-lucide="list" class="w-4 h-4"></i>
             Re-grant Register
             <span class="px-1.5 py-0.5 rounded text-[11px] bg-slate-100 text-slate-600">{{ number_format($stats['register_total']) }}</span>
         </a>
-        <a href="{{ route('regrant.index') }}?tab=due"
+        <a href="{{ route('regrant.index') }}?tab=due{{ $regrantKeep }}"
            class="{{ $tabBase }} {{ $tab === 'due' ? $tabOn : $tabOff }}">
             <i data-lucide="alarm-clock" class="w-4 h-4"></i>
             To Be Re-granted
@@ -121,6 +128,7 @@
     {{-- Filters --}}
     <form method="GET" action="{{ route('regrant.index') }}" class="flex flex-wrap items-end gap-3 mb-4">
         <input type="hidden" name="tab" value="{{ $tab }}">
+        @if ($regrantKeep)<input type="hidden" name="url" value="cadastral">@endif
 
         <div class="flex-1 min-w-[220px]">
             <label class="block text-[11px] font-semibold text-slate-500 mb-1">Search</label>
@@ -154,7 +162,7 @@
             <i data-lucide="search" class="w-4 h-4"></i> Filter
         </button>
         @if ($search || $filters['source'] || $filters['term'])
-            <a href="{{ route('regrant.index') }}?tab={{ $tab }}" class="px-3 py-2 text-sm text-slate-500 hover:text-slate-700">Reset</a>
+            <a href="{{ route('regrant.index') }}?tab={{ $tab }}{{ $regrantKeep }}" class="px-3 py-2 text-sm text-slate-500 hover:text-slate-700">Reset</a>
         @endif
     </form>
 
@@ -165,6 +173,7 @@
                 <table class="w-full text-sm">
                     <thead class="bg-slate-50 border-b border-slate-200">
                         <tr class="text-left text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                            <th class="px-4 py-3 text-center">S/N</th>
                             <th class="px-4 py-3">File No</th>
                             <th class="px-4 py-3">Re-granted From</th>
                             <th class="px-4 py-3">File Title / Holder</th>
@@ -186,7 +195,8 @@
                                 $linkedFrom = filled($r->see_fileno) ? $r->see_fileno : ($r->derived_see_fileno ?? null);
                                 $isDerived  = blank($r->see_fileno) && filled($linkedFrom);
                             @endphp
-                            <tr class="hover:bg-slate-50/70">
+                            <tr class="hover:bg-slate-50/70" data-rt-fileno="{{ $r->file_no }}">
+                                <td class="px-4 py-3 text-center text-slate-500 whitespace-nowrap">{{ $records->firstItem() + $loop->index }}</td>
                                 <td class="px-4 py-3 font-semibold text-slate-800 whitespace-nowrap">{{ $r->file_no }}</td>
                                 <td class="px-4 py-3 whitespace-nowrap">
                                     @if (filled($linkedFrom))
@@ -253,7 +263,7 @@
                                 @endif
                             </tr>
                         @empty
-                            <tr><td colspan="{{ $canCorrect ? 9 : 8 }}" class="px-4 py-10 text-center text-slate-400">No Re-grant records found.</td></tr>
+                            <tr><td colspan="{{ $canCorrect ? 10 : 9 }}" class="px-4 py-10 text-center text-slate-400">No Re-grant records found.</td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -277,6 +287,7 @@
                 <table class="w-full text-sm">
                     <thead class="bg-slate-50 border-b border-slate-200">
                         <tr class="text-left text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                            <th class="px-4 py-3 text-center">S/N</th>
                             <th class="px-4 py-3">File No</th>
                             <th class="px-4 py-3">Instrument</th>
                             <th class="px-4 py-3">Holder</th>
@@ -291,7 +302,8 @@
                     </thead>
                     <tbody class="divide-y divide-slate-100">
                         @forelse ($records as $r)
-                            <tr class="hover:bg-slate-50/70" data-file-no="{{ $r->file_no }}">
+                            <tr class="hover:bg-slate-50/70" data-file-no="{{ $r->file_no }}" data-rt-fileno="{{ $r->file_no }}">
+                                <td class="px-4 py-3 text-center text-slate-500 whitespace-nowrap">{{ $records->firstItem() + $loop->index }}</td>
                                 <td class="px-4 py-3 font-semibold text-slate-800 whitespace-nowrap">{{ $r->file_no }}</td>
                                 <td class="px-4 py-3">
                                     <span class="px-2 py-0.5 rounded text-[11px] font-bold uppercase
@@ -338,7 +350,7 @@
                                 <td class="px-4 py-3 text-slate-600 max-w-[300px] truncate" title="{{ $r->location }}">{!! $dash($r->location) !!}</td>
                             </tr>
                         @empty
-                            <tr><td colspan="9" class="px-4 py-10 text-center text-slate-400">No files are currently due for re-grant.</td></tr>
+                            <tr><td colspan="10" class="px-4 py-10 text-center text-slate-400">No files are currently due for re-grant.</td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -380,6 +392,18 @@
 @endsection
 
 @push('scripts')
+<script src="{{ asset('js/related-temp-expand.js') }}?v={{ @filemtime(public_path('js/related-temp-expand.js')) }}"></script>
+<script>
+    // Related / Temporary files under each Re-grant row (Change Request 22102026, items 4-6).
+    // The chevron sits at the start of the row; the expansion lists every related file.
+    document.addEventListener('DOMContentLoaded', function () {
+        document.querySelectorAll('tbody').forEach(function (tb) {
+            if (tb.querySelector('tr[data-rt-fileno]') && window.RelatedTempExpand) {
+                window.RelatedTempExpand.scan(tb);
+            }
+        });
+    });
+</script>
 <script>
 const REGRANT_RAISE_URL = '{{ route('regrant.raise') }}';
 const REGRANT_CSRF      = '{{ csrf_token() }}';

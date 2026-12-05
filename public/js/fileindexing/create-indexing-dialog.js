@@ -22,6 +22,281 @@
         return !!(box && box.checked);
     }
 
+    // KANGIS Block Indexing (fileindexing.partials.kangis_block_index). On a KANGIS
+    // Registry index the land file is the Related File No, and it may be related to one
+    // KANGIS file only. The box — offered while General Registry is KANGIS — marks the
+    // land file "multiple KANGIS files". Picking a land file already related to another
+    // KANGIS file asks Yes (tick the box) / No (clear the pick); users without the box
+    // are told which KANGIS file holds it. The controller enforces the same rule.
+    function isKangisRegistrySelected() {
+        return (document.getElementById('general-registry')?.value || '').toUpperCase().includes('KANGIS');
+    }
+
+    function kangisBlockIndexChecked() {
+        const wrapper = document.getElementById('kangis-block-index-wrapper');
+        const box = document.getElementById('kangis-block-index');
+        return !!(box && box.checked && wrapper && !wrapper.classList.contains('hidden'));
+    }
+
+    // Indexing Type follows the box (user, 2026-10-21): "KANGIS Block Indexing" is never
+    // picked by hand (its option is disabled); it is selected when the box is ticked and
+    // goes back to Regular when the box is cleared. "Land Block Indexing" is the old Block.
+    function setIndexingTypeForKangisBlock(on) {
+        const select = document.getElementById('indexing-type');
+        if (!select) return;
+        if (on && select.value !== 'KANGIS Block') {
+            select.value = 'KANGIS Block';
+        } else if (!on && select.value === 'KANGIS Block') {
+            select.value = 'Regular';
+        } else {
+            return;
+        }
+        // Alpine's x-model listens for change.
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    async function confirmKangisLandFile(input, landFile) {
+        const excludeId = (typeof editModeState !== 'undefined' && editModeState.isEditing) ? (editModeState.recordId || '') : '';
+        let status = null;
+        try {
+            const response = await fetch(`/fileindexing/api/kangis-land-file?land_file=${encodeURIComponent(landFile)}&exclude_id=${encodeURIComponent(excludeId)}`, {
+                headers: { Accept: 'application/json' },
+            });
+            status = await response.json().catch(() => null);
+        } catch (error) {
+            console.warn('KANGIS land file check failed; the save still enforces the rule.', error);
+        }
+        // Asked whenever the land file is on another KANGIS file, shared already or not (user, 2026-10-20).
+        if (!status || !status.success || !status.kangis_files?.length) return;
+        if (input.value.trim() !== landFile) return; // changed while we were asking
+
+        const list = status.kangis_files.map(escapeHtml).join(', ');
+        const box = document.getElementById('kangis-block-index');
+        if (status.can_mark_multiple && box) {
+            if (kangisBlockIndexChecked()) return;
+            const answer = await Swal.fire({
+                icon: 'question',
+                title: 'Land file already related to KANGIS',
+                html: `<b>${escapeHtml(landFile)}</b> is already related to KANGIS file <b>${list}</b>.<br><br>`
+                    + 'Relate it to this KANGIS file as well (KANGIS Block Indexing)?',
+                showCancelButton: true,
+                confirmButtonText: 'Yes',
+                cancelButtonText: 'No',
+            });
+            if (answer.isConfirmed) {
+                // Yes: the box appears, ticked; the land file stays picked.
+                box.checked = true;
+                document.getElementById('kangis-block-index-wrapper')?.classList.remove('hidden');
+                setIndexingTypeForKangisBlock(true);
+                return;
+            }
+        } else {
+            await Swal.fire({
+                icon: 'warning',
+                title: 'Land file already related to KANGIS',
+                html: `<b>${escapeHtml(landFile)}</b> is already related to KANGIS file <b>${list}</b>.<br>`
+                    + 'A land file may be related to one KANGIS file only.',
+            });
+        }
+
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    // KANGIS Block Indexing — Plot No. On a KANGIS index each Related File Number row
+    // (a land file) carries its own Plot No.; together they form the KANGIS file's Plot
+    // Number ("1, 2 and 3", synced into Property Details), and each one is added to its
+    // land file's Plot Number list on save. Same list format as the server
+    // (App\Services\FileIndexing\KangisBlockIndexing::plotList / formatPlots).
+    function kangisPlotList(value) {
+        return String(value || '')
+            .split(/\s*,\s*(?:and\s+|&\s*)?|\s+(?:and|&)\s+|\s*&\s*/i)
+            .map(p => p.trim())
+            .filter(Boolean);
+    }
+
+    function kangisFormatPlots(plots) {
+        const list = plots.filter(Boolean);
+        if (list.length <= 1) return list[0] || '';
+        return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
+    }
+
+    function kangisMainPlotInput() {
+        return document.getElementById('plot-number-0') || document.getElementById('plot-number');
+    }
+
+    /** The Plot No. typed beside a land file's Related File Number row. */
+    function relatedRowPlot(fileNo) {
+        if (!isKangisRegistrySelected()) return '';
+        const key = String(fileNo || '').toUpperCase().replace(/\s+/g, '');
+        const row = Array.from(document.querySelectorAll('#related-files-wrapper .related-file-row'))
+            .find(r => (r.querySelector('.related-file-input')?.value || '').toUpperCase().replace(/\s+/g, '') === key);
+        return (row?.querySelector('.related-plot-input')?.value || '').trim();
+    }
+
+    function initializeKangisBlockIndexUI() {
+        const wrapper = document.getElementById('kangis-block-index-wrapper');
+        const box = document.getElementById('kangis-block-index');
+        const registrySelect = document.getElementById('general-registry');
+        if (!registrySelect) return;
+
+        // The box stays hidden until a picked land file turns out to be on another KANGIS
+        // file and the user answers Yes (confirmKangisLandFile shows it, ticked). User,
+        // 2026-10-20. Leaving KANGIS Registry clears it.
+        function sync() {
+            const kangis = !window.isNewKnMode && isKangisRegistrySelected();
+            if (!kangis && box) box.checked = false;
+            if (wrapper) wrapper.classList.toggle('hidden', !(kangis && box?.checked));
+            // Off KANGIS Registry there is no KANGIS Block Indexing. On it, an unticked box
+            // leaves the type alone: an existing KANGIS Block record opens with the box clear.
+            if (!kangis) setIndexingTypeForKangisBlock(false);
+        }
+        registrySelect.addEventListener('change', sync);
+        sync();
+
+        // Unticked again: the box goes back out of sight (the save then refuses a land file
+        // that is still on another KANGIS file, naming it).
+        if (box) {
+            box.addEventListener('change', function () {
+                if (!box.checked && wrapper) wrapper.classList.add('hidden');
+                setIndexingTypeForKangisBlock(box.checked);
+            });
+        }
+
+        // Picking another Indexing Type by hand while the box is ticked clears the box.
+        document.getElementById('indexing-type')?.addEventListener('change', function (e) {
+            if (e.target.value !== 'KANGIS Block' && box?.checked) {
+                box.checked = false;
+                wrapper?.classList.add('hidden');
+            }
+        });
+
+        // A Plot No. box beside each Related File Number row (KANGIS Registry only), so the
+        // plot is entered without opening Related Details. Rows are cloned and rebuilt in
+        // several places, so the box is added here to whatever rows exist. On an existing
+        // record the KANGIS Plot Number list is spread back over the rows by position.
+        const relatedWrapper = document.getElementById('related-files-wrapper');
+        function ensureRelatedPlotInputs() {
+            if (!relatedWrapper) return;
+            const show = isKangisRegistrySelected();
+            const existing = kangisPlotList(kangisMainPlotInput()?.value);
+            relatedWrapper.querySelectorAll('.related-file-row').forEach((row, index) => {
+                if (!row.querySelector('.related-file-input')) return;
+                // Layout (user, 2026-10-20): the file number keeps the whole first line; Plot No.
+                // and Name sit on a second line under it (the row wraps).
+                row.classList.add('flex-wrap');
+                let extra = row.querySelector('.related-extra-fields');
+                if (!extra) {
+                    extra = document.createElement('div');
+                    extra.className = 'related-extra-fields w-full flex gap-2';
+                    row.appendChild(extra);
+                }
+                const inputClass = 'px-3 py-2 border border-gray-300 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm';
+
+                let plotInput = row.querySelector('.related-plot-input');
+                if (!plotInput) {
+                    plotInput = document.createElement('input');
+                    plotInput.type = 'text';
+                    plotInput.placeholder = 'Plot No.';
+                    plotInput.title = 'Plot No. of this land file';
+                    plotInput.setAttribute('aria-label', 'Plot No.');
+                    plotInput.value = existing[index] || '';
+                }
+                plotInput.className = 'related-plot-input w-40 flex-shrink-0 ' + inputClass;
+                if (plotInput.parentElement !== extra) extra.appendChild(plotInput);
+
+                // Name (user, 2026-10-20): added to the land file's File Title on a block land
+                // file. Mirrors this KANGIS file's own File Title until typed in.
+                let nameInput = row.querySelector('.related-name-input');
+                if (!nameInput) {
+                    nameInput = document.createElement('input');
+                    nameInput.type = 'text';
+                    nameInput.placeholder = 'Name';
+                    nameInput.title = 'Holder name added to this land file\'s File Title';
+                    nameInput.setAttribute('aria-label', 'Name');
+                    nameInput.dataset.auto = '1';
+                    nameInput.value = kangisOwnTitle();
+                }
+                nameInput.className = 'related-name-input flex-1 min-w-0 ' + inputClass;
+                if (nameInput.parentElement !== extra) extra.appendChild(nameInput);
+
+                extra.classList.toggle('hidden', !show);
+            });
+        }
+
+        function kangisOwnTitle() {
+            return (document.querySelector('input[name="file_title[]"], #file-title')?.value || '').trim();
+        }
+
+        // KANGIS File Title -> every Name box not typed in by the user.
+        function syncNamesFromTitle() {
+            if (!relatedWrapper) return;
+            const title = kangisOwnTitle();
+            relatedWrapper.querySelectorAll('.related-name-input').forEach(input => {
+                if (input.dataset.auto === '1' && input.value !== title) input.value = title;
+            });
+        }
+        document.addEventListener('input', function (e) {
+            if (e.target.matches?.('input[name="file_title[]"], #file-title')) syncNamesFromTitle();
+        });
+
+        // Rows' Plot No. -> Property Details Plot No. as "1, 2 and 3" (left as is while
+        // every row is empty, so a plot typed there is not wiped).
+        function syncPlotsToPropertyDetails() {
+            if (!isKangisRegistrySelected() || !relatedWrapper) return;
+            const plots = [];
+            relatedWrapper.querySelectorAll('.related-plot-input').forEach(input => {
+                const v = input.value.trim();
+                if (v && !plots.some(p => p.toUpperCase().replace(/\s+/g, '') === v.toUpperCase().replace(/\s+/g, ''))) plots.push(v);
+            });
+            const main = kangisMainPlotInput();
+            if (!plots.length || !main) return;
+            const value = kangisFormatPlots(plots);
+            if (main.value !== value) {
+                main.value = value;
+                main.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        }
+
+        if (relatedWrapper) {
+            new MutationObserver(function (mutations) {
+                mutations.forEach(m => {
+                    m.addedNodes.forEach(node => {
+                        // A cloned row carries the first row's box and value: start it empty.
+                        const cloned = node.querySelector?.('.related-plot-input');
+                        if (cloned) cloned.value = '';
+                        const clonedName = node.querySelector?.('.related-name-input');
+                        if (clonedName) { clonedName.dataset.auto = '1'; clonedName.value = kangisOwnTitle(); }
+                    });
+                    if (m.removedNodes.length) setTimeout(syncPlotsToPropertyDetails, 0);
+                });
+                ensureRelatedPlotInputs();
+            }).observe(relatedWrapper, { childList: true });
+            relatedWrapper.addEventListener('input', function (e) {
+                if (e.target.classList.contains('related-plot-input')) syncPlotsToPropertyDetails();
+                // Typed in: stop mirroring the File Title (empty again: mirror again).
+                if (e.target.classList.contains('related-name-input')) e.target.dataset.auto = e.target.value.trim() === '' ? '1' : '0';
+            });
+        }
+        registrySelect.addEventListener('change', ensureRelatedPlotInputs);
+        ensureRelatedPlotInputs();
+
+        // Related File No picks fire `input` (initializeDynamicRelatedFiles).
+        const asked = new WeakMap();
+        document.addEventListener('input', function (e) {
+            const input = e.target;
+            if (!input?.classList?.contains('related-file-input')) return;
+            const landFile = (input.value || '').trim();
+            if (!landFile) {
+                asked.delete(input);
+                return;
+            }
+            if (!isKangisRegistrySelected() || asked.get(input) === landFile) return;
+            asked.set(input, landFile);
+            confirmKangisLandFile(input, landFile);
+        });
+    }
+
     const referenceDataStore = {
         lgas: [],
         districts: [],
@@ -142,6 +417,10 @@
         districtSelect.innerHTML = '<option value="">Select District</option>';
 
         districts.forEach((district) => {
+            // The lookup has its own "Other" row; skip it, the explicit one is appended below.
+            if (/^others?$/i.test(String(district.name || '').trim())) {
+                return;
+            }
             const option = document.createElement('option');
             option.value = String(district.id);
             option.textContent = district.name;
@@ -565,6 +844,12 @@
         showEditModeBanner(record || editModeState.record);
         updateCreateButtonState();
 
+        // Physical File Sighted answers of the record being edited (checkIndexed sends them;
+        // a dedicated update page already rendered them, so leave those alone).
+        if (Array.isArray(record?.related_file_sightings)) {
+            window.RelatedFileSighting?.reload(record.related_file_sightings);
+        }
+
         const hasCofoToggle = document.getElementById('has-cofo-toggle');
         if (hasCofoToggle) {
             hasCofoToggle.disabled = false;
@@ -602,6 +887,7 @@
         editModeState.recordId = null;
         editModeState.record = null;
         editModeState.fileNumber = null;
+        window.RelatedFileSighting?.reload([]);
 
         const form = document.getElementById('new-file-form');
         if (form) {
@@ -750,6 +1036,16 @@
             return;
         }
 
+        // Never swap an extension for its mother: "RES-2025-23 AND EXTENSION" is a file of
+        // its own, and loading RES-2025-23's record here replaced the number and edited
+        // the mother instead (Change Request 22102026, item 23).
+        const EXT_RE = /\s*AND\s+EXTENSION\s*$/i;
+        const currentNumber = (document.getElementById('fileno')?.value || '').trim();
+        if (EXT_RE.test(currentNumber) && !EXT_RE.test(String(record.file_number || ''))) {
+            console.info('Extension selected; not loading the mother record', record.file_number);
+            return;
+        }
+
         enterEditMode(record);
         resetGroupingState();
 
@@ -772,8 +1068,16 @@
             }
         }
 
+        // A Land Block opened for editing already shows its own files, one per tab
+        // (create_indexing init(), block_files). The main record's title and full plot
+        // list must not overwrite file 1 (user, 2026-11-18).
+        const editing = window.editingRecord;
+        const isLoadedBlock = !!(editing && editing.indexing_type === 'Block'
+            && Array.isArray(editing.block_files) && editing.block_files.length
+            && String(editing.id) === String(record.id));
+
         const fileTitleInput = document.getElementById('file-title');
-        if (fileTitleInput) {
+        if (fileTitleInput && !isLoadedBlock) {
             setAutoFilledValue(fileTitleInput, record.file_title ?? '', { lock: false });
             applyAutofillLock([fileTitleInput.id], false);
         }
@@ -785,8 +1089,9 @@
             setAutoFilledValue('root-of-title', record.root_of_title, { lock: false });
         }
 
-        // Populate Original Holder
+        // Populate Original Holder (blanked again straight away under SLTR)
         setAutoFilledValue('original-holder', record.original_holder ?? '', { lock: false });
+        if (typeof window.syncOriginalHolderLock === 'function') window.syncOriginalHolderLock();
 
         // Populate Current Holder(s)
         // If record has current_holder data, use it; otherwise use file_title
@@ -859,12 +1164,14 @@
         if (record.land_use_type || record.landuse) {
             populateLandUseFromRecord(record.land_use_type ?? record.landuse, 0);
         }
+        if (!isLoadedBlock) {
         setAutoFilledValue('plot-number-0', record.plot_number ?? '', { lock: false });
         setAutoFilledValue('tp-number-0', record.tp_no ?? record.tp_number ?? '', { lock: false });
         setAutoFilledValue('lpkn-no-0', record.lpkn_no ?? '', { lock: false });
         setAutoFilledValue('location-0', record.location ?? '', { lock: false });
         if (typeof record.plot_size !== 'undefined') {
             setAutoFilledValue('plot-size-0', record.plot_size ?? '', { lock: false });
+        }
         }
 
         // Trigger input events for property details to ensure location auto-generation and Alpine sync
@@ -1171,7 +1478,11 @@
         if (hasExistingOccupancyPermit && occupancyPermitDetailsContainerEdit) {
             occupancyPermitDetailsContainerEdit.classList.remove('hidden');
             const occupancyPermitFieldMap = {
+                'occupancy-permit-op-source': record.occupancy_permit_op_source,
+                'occupancy-permit-op-source-mda': record.occupancy_permit_op_source_mda,
+                'occupancy-permit-op-source-other': record.occupancy_permit_op_source_other,
                 'occupancy-permit-op-type': record.occupancy_permit_op_type,
+                'occupancy-permit-op-type-other': record.occupancy_permit_op_type_other,
                 'occupancy-permit-op-category': record.occupancy_permit_op_category,
                 'occupancy-permit-op-serial-number': record.occupancy_permit_op_serial_number,
                 'occupancy-permit-date': record.occupancy_permit_date,
@@ -1205,6 +1516,23 @@
             }
             if (typeof window.applyOccupancyPermitLgaRules === 'function') {
                 window.applyOccupancyPermitLgaRules();
+            }
+            const opSerialNoneEdit = document.getElementById('occupancy-permit-op-serial-none');
+            if (opSerialNoneEdit) {
+                opSerialNoneEdit.checked = !!record.occupancy_permit_op_serial_generated && record.occupancy_permit_op_serial_generated !== '0';
+                if (typeof window.applyOccupancyPermitNoSerialRule === 'function') window.applyOccupancyPermitNoSerialRule(false);
+            }
+            // After the field map: the box must be enabled to show its stored value, and
+            // the rule only empties it when Source is not Other.
+            if (typeof window.applyOccupancyPermitSourceOtherRules === 'function') {
+                window.applyOccupancyPermitSourceOtherRules();
+                [
+                    ['occupancy-permit-op-source-other', record.occupancy_permit_op_source_other],
+                    ['occupancy-permit-op-type-other', record.occupancy_permit_op_type_other],
+                ].forEach(([id, stored]) => {
+                    const otherBox = document.getElementById(id);
+                    if (otherBox && !otherBox.disabled) otherBox.value = stored || '';
+                });
             }
         }
 
@@ -1640,6 +1968,11 @@
         // Strip temporary (T) suffix so RES-2026-1(T) looks up as RES-2026-1
         const trimmed = (fileNumber || '').trim().replace(/\(\s*T\s*\)\s*$/i, '').trim();
         indexedFeedbackState.currentFileNumber = trimmed || null;
+
+        // "Has this file been scanned?" panel under the File Number (scan-check-panel.js).
+        if (typeof window.klaesScanCheck === 'function') {
+            try { window.klaesScanCheck(trimmed); } catch (e) { console.error('Scan check failed', e); }
+        }
 
         if (indexedFeedbackState.promptShownFor
             && indexedFeedbackState.promptShownFor !== indexedFeedbackState.currentFileNumber) {
@@ -2509,6 +2842,8 @@
      */
     function showIndexingSavedCard(data, options = {}) {
         const { isUpdate = false, extraText = '', title = null, instrumentsOnly = false, extraHtml = '' } = options;
+        // Indexing piece-rate pay: the earnings strip refreshes and shows what this save earned.
+        try { window.dispatchEvent(new CustomEvent('klaes:indexing-saved', { detail: { isUpdate } })); } catch (e) { /* never block the card */ }
         const summary = data && data.storage_summary;
         // Present on the transaction-capture response; absent after plain indexing.
         const instruments = (data && data.instruments) || [];
@@ -4655,6 +4990,9 @@
         window.dispatchEvent(new CustomEvent('grouping-record-updated', { detail: record }));
     }
 
+    // The scan check (scan-check-panel.js) calls this when its result changes.
+    window.klaesUpdateCreateButton = function () { updateCreateButtonState(); };
+
     function updateCreateButtonState() {
         const createBtn = document.getElementById('create-file-btn');
         if (!createBtn) {
@@ -4667,6 +5005,17 @@
             createBtn.classList.add('opacity-60', 'cursor-not-allowed');
             return;
         }
+
+        // Not scanned yet: Create stays off until the pages are found (scan-check-panel.js
+        // re-checks on its own and calls this again once the scan is uploaded in Blind Scan).
+        if (!editModeState.isEditing && !window.isEditMode
+            && typeof window.klaesScanAllowsCreate === 'function' && !window.klaesScanAllowsCreate()) {
+            createBtn.disabled = true;
+            createBtn.classList.add('opacity-60', 'cursor-not-allowed');
+            createBtn.title = 'Disabled until this file has been scanned (see the scan check under File Number).';
+            return;
+        }
+        createBtn.removeAttribute('title');
 
         const canSubmit = editModeState.isEditing
             || (Boolean(groupingState.record) && !groupingState.mismatch);
@@ -5163,10 +5512,11 @@
         // Some conversion and direct-allocation files hold permits granted by an LGA rather
         // than by the Kano State Government. An LGA registers nothing in the state deeds
         // registry, so such a permit has no serial, page, volume, deeds date or deeds time —
-        // only which Local Government granted it. Selecting either LGA OP Type therefore swaps the
+        // only which Local Government granted it. Selecting Source = LGA therefore swaps the
         // read-only KANO STATE GOVERNMENT grantor for a picker of the 44 authorities and fixes
-        // the registration particulars at 0/0/0 with the dates left blank.
-        const opTypeSelect = document.getElementById('occupancy-permit-op-type');
+        // the registration particulars at 0/0/0 with the dates left blank. (LGA was an OP Type
+        // until 2026-10-15; it is a Source now.)
+        const opSourceSelect = document.getElementById('occupancy-permit-op-source');
         const opLgaGrantorSelect = document.getElementById('occupancy-permit-lga-grantor');
         const opGrantorInput = document.getElementById('occupancy-permit-grantor');
         const opLgaNote = document.getElementById('occupancy-permit-lga-note');
@@ -5179,12 +5529,8 @@
         //
         // A letter issued by a Local Government is NOT here: that is a Plot Allocation
         // Letter with Type 'LGA', captured on the transaction card, not a kind of permit.
-        const LGA_OP_TYPES = ['LGA'];
-
         function isOccupancyPermitLgaType() {
-            // Tolerant of the "OP " prefix the sibling screens put on their stored values.
-            const normalized = String(opTypeSelect?.value || '').trim().toUpperCase().replace(/^OP\s+/, '');
-            return LGA_OP_TYPES.includes(normalized);
+            return String(opSourceSelect?.value || '').trim().toUpperCase() === 'LGA';
         }
 
         function isOldOccupancyPermitCategory() {
@@ -5272,11 +5618,94 @@
             }
         }
 
+        // Source "Other" and Type "Other" each reveal one required "specify" box; any
+        // other choice hides, disables and empties it.
+        const opTypeSelect = document.getElementById('occupancy-permit-op-type');
+        const OP_OTHER_PAIRS = [
+            [opSourceSelect, document.getElementById('occupancy-permit-op-source-other')],
+            [opTypeSelect, document.getElementById('occupancy-permit-op-type-other')],
+        ];
+        // Source "Kano MDAs" reveals the MDA list instead; its own "Other" reuses the
+        // Source specify box, so the MDA (or its text) lands in op_source_other either way.
+        const opSourceMdaSelect = document.getElementById('occupancy-permit-op-source-mda');
+        function applyOccupancyPermitSourceOtherRules() {
+            const isMda = (opSourceSelect?.value || '') === 'Kano MDAs';
+            if (opSourceMdaSelect) {
+                opSourceMdaSelect.classList.toggle('hidden', !isMda);
+                opSourceMdaSelect.disabled = !isMda;
+                opSourceMdaSelect.required = isMda;
+                if (!isMda) opSourceMdaSelect.value = '';
+            }
+            OP_OTHER_PAIRS.forEach(([select, input]) => {
+                if (!input) return;
+                const isOther = (select?.value || '') === 'Other'
+                    || (select === opSourceSelect && isMda && (opSourceMdaSelect?.value || '') === 'Other');
+                if (select === opSourceSelect) input.placeholder = isMda ? 'Specify MDA *' : 'Specify source *';
+                input.classList.toggle('hidden', !isOther);
+                input.disabled = !isOther;
+                input.required = isOther;
+                if (!isOther) input.value = '';
+            });
+        }
+        window.applyOccupancyPermitSourceOtherRules = applyOccupancyPermitSourceOtherRules;
+
+        if (opSourceSelect) {
+            opSourceSelect.addEventListener('change', applyOccupancyPermitLgaRules);
+            opSourceSelect.addEventListener('change', applyOccupancyPermitSourceOtherRules);
+        }
         if (opTypeSelect) {
-            opTypeSelect.addEventListener('change', applyOccupancyPermitLgaRules);
+            opTypeSelect.addEventListener('change', applyOccupancyPermitSourceOtherRules);
+        }
+        if (opSourceMdaSelect) {
+            opSourceMdaSelect.addEventListener('change', applyOccupancyPermitSourceOtherRules);
+        }
+        applyOccupancyPermitSourceOtherRules();
+
+        // "This OP has no serial number" (user, 2026-10-16): the box greys out and the
+        // system generates the serial on save (000001, 000002, ...). Unticking releases it
+        // for the real serial; a system serial shown in it is cleared so the real one is typed.
+        const opSerialInput = document.getElementById('occupancy-permit-op-serial-number');
+        const opSerialNone = document.getElementById('occupancy-permit-op-serial-none');
+        const isSystemSerial = (v) => /^(?!0{6})0[0-9]{5}$/.test(String(v || '').trim());
+        function applyOccupancyPermitNoSerialRule(userChanged) {
+            if (!opSerialInput || !opSerialNone) return;
+            const none = opSerialNone.checked;
+            // The next system serial shows inside the greyed box (as placeholder, so it is
+            // never posted); the real number is set on save.
+            if (none && !isSystemSerial(opSerialInput.value) && window.KlaesOpSerialNone) {
+                window.KlaesOpSerialNone.next().then((serial) => {
+                    if (serial && opSerialNone.checked && !isSystemSerial(opSerialInput.value)) opSerialInput.placeholder = serial;
+                });
+            }
+            opSerialInput.readOnly = none;
+            opSerialInput.required = false;
+            opSerialInput.classList.toggle('bg-gray-100', none);
+            opSerialInput.classList.toggle('cursor-not-allowed', none);
+            opSerialInput.placeholder = none ? 'Generated by the system on save' : 'Enter OP serial number';
+            if (userChanged) {
+                // Ticked: a typed serial goes (the system supplies one). Unticked: a system
+                // serial goes, so the officer types the real one in its place.
+                if (none && !isSystemSerial(opSerialInput.value)) opSerialInput.value = '';
+                if (!none && isSystemSerial(opSerialInput.value)) opSerialInput.value = '';
+            }
+        }
+        window.applyOccupancyPermitNoSerialRule = applyOccupancyPermitNoSerialRule;
+        if (opSerialNone) opSerialNone.addEventListener('change', async () => {
+            // Ticking asks Yes / No first; No leaves the box unticked and free to type in.
+            if (opSerialNone.checked && window.KlaesOpSerialNone) {
+                const yes = await window.KlaesOpSerialNone.confirm();
+                if (!yes) {
+                    opSerialNone.checked = false;
+                    applyOccupancyPermitNoSerialRule(false);
+                    opSerialInput?.focus();
+                    return;
+                }
+            }
+            applyOccupancyPermitNoSerialRule(true);
+        });
+        applyOccupancyPermitNoSerialRule(false);
         if (opCategorySelect) {
             opCategorySelect.addEventListener('change', applyOccupancyPermitCategoryRules);
-        }
         }
         if (opLgaGrantorSelect) {
             opLgaGrantorSelect.addEventListener('change', function () {
@@ -5285,7 +5714,7 @@
         }
         // Reachable from the record-load and clear paths, which sit outside this closure.
         window.applyOccupancyPermitLgaRules = applyOccupancyPermitLgaRules;
-        // Runs once so a record loaded with an LGA OP Type opens in the right shape.
+        // Runs once so a record loaded with Source = LGA opens in the right shape.
         applyOccupancyPermitLgaRules();
 
         // Occupancy Permit Page No always mirrors Serial No (Page No is read-only).
@@ -5562,7 +5991,13 @@
         try {
             console.log('Fetching grouping record for awaiting file number:', lookupValue);
             const registry = document.getElementById('general-registry')?.value || '';
-            const response = await fetch(`/api/grouping/awaiting/${encodeURIComponent(lookupValue)}?registry=${encodeURIComponent(registry)}`);
+            // An extension is looked up by its FULL number: the API matches the mother's
+            // grouping row for batch / shelf details but returns the extension's own
+            // tracking ID (Change Request 22102026, item 23). Stripped, it got the mother's.
+            const apiValue = hasExtensionSuffix
+                ? (fileNumber || '').trim().replace(/\(\s*T\s*\)\s*$/i, '').trim()
+                : lookupValue;
+            const response = await fetch(`/api/grouping/awaiting/${encodeURIComponent(apiValue)}?registry=${encodeURIComponent(registry)}`);
             let payload = {};
 
             try {
@@ -5615,10 +6050,19 @@
             }
 
             if (archiveFileNoInput) {
-                setAutoFilledValue(archiveFileNoInput, awaitingValueResolved);
+                // An extension keeps its full number here too: the base is the mother's,
+                // and this field's own duplicate check would then find the mother.
+                setAutoFilledValue(archiveFileNoInput, hasExtensionSuffix
+                    ? ((fileNumberInput?.value || '').trim() || awaitingValueResolved)
+                    : awaitingValueResolved);
             }
 
-            await checkFileAlreadyIndexed(awaitingValueResolved, { source: 'grouping-autofill' });
+            // Check the number actually being indexed. For an extension the base number is
+            // the MOTHER: checking it loaded the mother's record over the extension.
+            const indexedCheckValue = hasExtensionSuffix
+                ? ((fileNumberInput?.value || '').trim() || awaitingValueResolved)
+                : awaitingValueResolved;
+            await checkFileAlreadyIndexed(indexedCheckValue, { source: 'grouping-autofill' });
             if (editModeState.isEditing) {
                 return groupingRecord;
             }
@@ -5857,7 +6301,10 @@
 
     function clearOccupancyPermitFields() {
         const occupancyPermitFields = [
+            'occupancy-permit-op-source',
+            'occupancy-permit-op-source-other',
             'occupancy-permit-op-type',
+            'occupancy-permit-op-type-other',
             'occupancy-permit-op-category',
             'occupancy-permit-op-serial-number',
             'occupancy-permit-date',
@@ -5891,6 +6338,14 @@
         }
         if (typeof window.applyOccupancyPermitLgaRules === 'function') {
             window.applyOccupancyPermitLgaRules();
+        }
+        if (typeof window.applyOccupancyPermitSourceOtherRules === 'function') {
+            window.applyOccupancyPermitSourceOtherRules();
+        }
+        const opSerialNoneReset = document.getElementById('occupancy-permit-op-serial-none');
+        if (opSerialNoneReset) {
+            opSerialNoneReset.checked = false;
+            if (typeof window.applyOccupancyPermitNoSerialRule === 'function') window.applyOccupancyPermitNoSerialRule(false);
         }
 
         // Instrument type is locked to Occupancy Permit
@@ -6150,8 +6605,8 @@
                 if (typeof Swal !== 'undefined') {
                     Swal.fire({
                         icon: 'warning',
-                        title: 'Root of Title Required',
-                        text: 'Please enter the Root of Title before saving.',
+                        title: rootOfTitleLabel() + ' Required',
+                        text: 'Please enter the ' + rootOfTitleLabel() + ' before saving.',
                         confirmButtonText: 'OK',
                         confirmButtonColor: '#f59e0b'
                     }).then(() => {
@@ -6159,7 +6614,7 @@
                         try { rootInput.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) { }
                     });
                 } else {
-                    alert('Please enter the Root of Title before saving.');
+                    alert('Please enter the ' + rootOfTitleLabel() + ' before saving.');
                     rootInput.focus();
                 }
                 updateCreateButtonState();
@@ -6410,9 +6865,36 @@
         const currentFileNumberForSource = hasTempFile ? tempFileNo : baseFileNumber;
         const resolvedSourceFileId = getSourceFileIdForSubmit(currentFileNumberForSource);
 
+        // Related File (Physical File is Sighted): every related file must be answered.
+        if (window.RelatedFileSighting && !window.RelatedFileSighting.validate()) {
+            updateCreateButtonState();
+            return;
+        }
+        const relatedSightingsField = document.getElementById('related-file-sightings');
+
         const formData = {
             file_number: hasTempFile ? tempFileNo : baseFileNumber,
+            // Absent when the form has no Related File section; the server checks only when sent.
+            related_file_sightings: relatedSightingsField
+                ? (window.RelatedFileSighting ? window.RelatedFileSighting.collect() : relatedSightingsField.value)
+                : undefined,
             override_year_block: yearOverrideChecked() ? 1 : 0,
+            kangis_block_index: kangisBlockIndexChecked() ? 1 : 0,
+            // Plot No. and Name beside each Related File Number row (KANGIS Registry), paired with its land file.
+            // Inline on purpose: this function declares its own `isKangisRegistrySelected`
+            // const further down, which shadows the shared helper (calling it here threw).
+            related_plots: (document.getElementById('general-registry')?.value || '').toUpperCase().includes('KANGIS') ? Array.from(document.querySelectorAll('#related-files-wrapper .related-file-row'))
+                .map(row => ({
+                    file_number: (row.querySelector('.related-file-input')?.value || '').trim(),
+                    plot_number: (row.querySelector('.related-plot-input')?.value || '').trim(),
+                    // Not typed in: the File Title as it is now (it is often backfilled without an input event).
+                    name: (() => {
+                        const box = row.querySelector('.related-name-input');
+                        if (!box) return '';
+                        return (box.dataset.auto === '1' ? (document.querySelector('input[name="file_title[]"], #file-title')?.value || '') : box.value).trim();
+                    })(),
+                }))
+                .filter(p => p.file_number !== '' && (p.plot_number !== '' || p.name !== '')) : [],
             has_temp_file: hasTempFile,
             temp_file_no: tempFileNo,
             file_title: collectArrayValues('file_title') || fileTitle,
@@ -6433,7 +6915,7 @@
             // so it stays a plain string in both Single and Block indexing.
             root_of_title: (document.getElementById('root-of-title')?.value || '').trim(),
             current_holder: indexingType === 'Block' ? currentHolders : (currentHolders[0] || fileTitle),
-            original_holder: indexingType === 'Block' ? (originalHolders && originalHolders.length > 0 ? originalHolders : [currentHolders[0] || fileTitle]) : (originalHolders ? originalHolders[0] : (currentHolders[0] || fileTitle)),
+            original_holder: (indexingType === 'Block' ? (originalHolders && originalHolders.length > 0 ? originalHolders : [currentHolders[0] || fileTitle]) : (originalHolders ? originalHolders[0] : (currentHolders[0] || fileTitle))),
             land_use_type: collectArrayValues('land_use_type') || (document.getElementById('land-use-type')?.value || ''),
             plot_number: collectArrayValues('plot_number') || (document.getElementById('plot-number')?.value || ''),
             tp_no: collectArrayValues('tp_number') || collectArrayValues('tp_no') || (document.getElementById('tp-number')?.value || ''),
@@ -6502,9 +6984,14 @@
             rofo_status: document.getElementById('rofo-status')?.value || 'Active',
             has_occupancy_permit: document.getElementById('has-occupancy-permit-toggle')?.checked || false,
             occupancy_permit_instrument_type: document.getElementById('occupancy-permit-instrument-type')?.value || '',
+            occupancy_permit_op_source: document.getElementById('occupancy-permit-op-source')?.value || '',
+            occupancy_permit_op_source_other: document.getElementById('occupancy-permit-op-source-other')?.value || '',
+            occupancy_permit_op_source_mda: document.getElementById('occupancy-permit-op-source-mda')?.value || '',
             occupancy_permit_op_type: document.getElementById('occupancy-permit-op-type')?.value || '',
+            occupancy_permit_op_type_other: document.getElementById('occupancy-permit-op-type-other')?.value || '',
             occupancy_permit_op_category: document.getElementById('occupancy-permit-op-category')?.value || '',
             occupancy_permit_op_serial_number: document.getElementById('occupancy-permit-op-serial-number')?.value || '',
+            occupancy_permit_op_serial_none: !!document.getElementById('occupancy-permit-op-serial-none')?.checked,
             occupancy_permit_date: document.getElementById('occupancy-permit-date')?.value || '',
             occupancy_permit_file_number: document.getElementById('occupancy-permit-file-number')?.value || '',
             occupancy_permit_land_use: document.getElementById('occupancy-permit-land-use')?.value || '',
@@ -6781,6 +7268,72 @@
             }
         }
 
+        // Original Holder is required on every registry. Check the boxes on screen, not
+        // formData: the payload falls back to the Current Holder / File Title when they
+        // are empty.
+        const originalHolderInputs = Array.from(document.querySelectorAll('input[name="original_holder[]"]'))
+            .filter(el => el.offsetParent !== null && !el.disabled);
+        if (originalHolderInputs.length && !originalHolderInputs.some(el => (el.value || '').trim() !== '')) {
+            const target = originalHolderInputs[0];
+            const focusOriginalHolder = () => {
+                target.focus();
+                target.classList.add('error-border');
+                try { target.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) { }
+                const clearError = () => {
+                    target.classList.remove('error-border');
+                    target.removeEventListener('input', clearError);
+                    target.removeEventListener('change', clearError);
+                };
+                target.addEventListener('input', clearError);
+                target.addEventListener('change', clearError);
+            };
+
+            if (typeof Swal !== 'undefined') {
+                Swal.fire({
+                    title: 'Original Holder Required',
+                    text: 'Please enter the Original Holder before submitting.',
+                    icon: 'warning',
+                    confirmButtonColor: '#f59e0b',
+                }).then(focusOriginalHolder);
+            } else {
+                alert('Please enter the Original Holder before submitting.');
+                focusOriginalHolder();
+            }
+            return;
+        }
+
+        // Current Holder is required on every registry too (at least one name in Block).
+        const currentHolderInputs = Array.from(document.querySelectorAll('input[name="current_holder[]"]'))
+            .filter(el => el.offsetParent !== null && !el.disabled);
+        if (currentHolderInputs.length && !currentHolderInputs.some(el => (el.value || '').trim() !== '')) {
+            const target = currentHolderInputs[0];
+            const focusCurrentHolder = () => {
+                target.focus();
+                target.classList.add('error-border');
+                try { target.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) { }
+                const clearError = () => {
+                    target.classList.remove('error-border');
+                    target.removeEventListener('input', clearError);
+                    target.removeEventListener('change', clearError);
+                };
+                target.addEventListener('input', clearError);
+                target.addEventListener('change', clearError);
+            };
+
+            if (typeof Swal !== 'undefined') {
+                Swal.fire({
+                    title: 'Current Holder Required',
+                    text: 'Please enter the Current Holder before submitting.',
+                    icon: 'warning',
+                    confirmButtonColor: '#f59e0b',
+                }).then(focusCurrentHolder);
+            } else {
+                alert('Please enter the Current Holder before submitting.');
+                focusCurrentHolder();
+            }
+            return;
+        }
+
         // Same rule for the CofO: Serial No / Page No / Vol No are required when the
         // file has one. Page No mirrors Serial No (read-only), so point at Serial No.
         if (document.getElementById('has-cofo-toggle')?.checked || document.getElementById('has-cofo')?.checked) {
@@ -6799,9 +7352,83 @@
         }
 
         if (document.getElementById('has-occupancy-permit-toggle')?.checked) {
+            // Source (Ministry / KANGIS / LGA) is required, and an LGA permit must name
+            // which Local Government issued it.
+            const opSourceInput = document.getElementById('occupancy-permit-op-source');
+            const opSource = (opSourceInput?.value || '').trim();
+            if (!['Ministry', 'KANGIS', 'LGA', 'Kano MDAs', 'Other'].includes(opSource)) {
+                showSelectionError('Please select the Source of the Occupancy Permit (Ministry, KANGIS, LGA, Kano MDAs or Other).', opSourceInput);
+                return;
+            }
+            if (opSource === 'Kano MDAs') {
+                const opMdaInput = document.getElementById('occupancy-permit-op-source-mda');
+                const mda = (opMdaInput?.value || '').trim();
+                if (mda === '') {
+                    showSelectionError('Source is Kano MDAs: please select the MDA that issued the Occupancy Permit.', opMdaInput);
+                    return;
+                }
+                if (mda === 'Other') {
+                    const opSourceOtherInput = document.getElementById('occupancy-permit-op-source-other');
+                    const specified = (opSourceOtherInput?.value || '').replace(/\s+/g, ' ').trim();
+                    if (specified === '') {
+                        showSelectionError('MDA is Other: please specify the MDA that issued the Occupancy Permit.', opSourceOtherInput);
+                        return;
+                    }
+                    const listedMda = Array.from(opMdaInput.options).map((o) => o.value)
+                        .find((v) => v && v !== 'Other' && v.toLowerCase() === specified.toLowerCase());
+                    if (listedMda) {
+                        showSelectionError(`"${listedMda}" is already in the MDA list; select it instead of Other.`, opSourceOtherInput);
+                        return;
+                    }
+                }
+            }
+            if (opSource === 'Other') {
+                const opSourceOtherInput = document.getElementById('occupancy-permit-op-source-other');
+                const specified = (opSourceOtherInput?.value || '').replace(/\s+/g, ' ').trim();
+                if (specified === '') {
+                    showSelectionError('Source is Other: please specify the Source of the Occupancy Permit.', opSourceOtherInput);
+                    return;
+                }
+                // A listed option typed in by hand is that option, not a new one.
+                const listed = ['Ministry', 'KANGIS', 'LGA', 'Kano MDAs'].find((o) => o.toLowerCase() === specified.toLowerCase());
+                if (listed) {
+                    showSelectionError(`"${listed}" is already in the Source list; select it instead of Other.`, opSourceOtherInput);
+                    return;
+                }
+            }
+
+            // OP Type stays optional, but "Other" must say what it is.
+            if ((document.getElementById('occupancy-permit-op-type')?.value || '') === 'Other') {
+                const opTypeOtherInput = document.getElementById('occupancy-permit-op-type-other');
+                const specifiedType = (opTypeOtherInput?.value || '').replace(/\s+/g, ' ').trim();
+                const bareType = specifiedType.replace(/^OP\s+/i, '').toLowerCase();
+                const listedType = ['Resettlement', 'Direct Allocation'].find((o) => o.toLowerCase() === bareType);
+                if (specifiedType === '') {
+                    showSelectionError('OP Type is Other: please specify the OP Type.', opTypeOtherInput);
+                    return;
+                }
+                if (listedType) {
+                    showSelectionError(`"${listedType}" is already in the OP Type list; select it instead of Other.`, opTypeOtherInput);
+                    return;
+                }
+                if (bareType === 'lga') {
+                    showSelectionError('LGA is a Source, not an OP Type: set Source to LGA instead.', opTypeOtherInput);
+                    return;
+                }
+            }
+            if (opSource === 'LGA') {
+                const opLgaGrantorInput = document.getElementById('occupancy-permit-lga-grantor');
+                if ((opLgaGrantorInput?.value || '').trim() === '') {
+                    showSelectionError('Source is LGA: please select the Local Government that issued the Occupancy Permit (Grantor).', opLgaGrantorInput);
+                    return;
+                }
+            }
+
             const serialInput = document.getElementById('occupancy-permit-op-serial-number');
-            if (!/^[1-9][0-9]*$/.test((serialInput?.value || '').trim())) {
-                alert('OP Serial Number is required and must contain positive digits without leading zeros.');
+            // "This OP has no serial number": the system generates (or keeps) one on save.
+            const noSerial = !!document.getElementById('occupancy-permit-op-serial-none')?.checked;
+            if (!noSerial && !/^[1-9][0-9]*$/.test((serialInput?.value || '').trim())) {
+                alert('OP Serial Number is required and must contain positive digits without leading zeros, or tick "This OP has no serial number".');
                 serialInput?.focus();
                 return;
             }
@@ -7064,6 +7691,7 @@
                     error.errorType = payload?.error_type || null;
                     error.existingRecord = payload?.existing_record || null;
                     error.duplicateAction = payload?.duplicate_action || null;
+                    error.scanCheck = payload?.scan_check || null;
                     throw error;
                 }
 
@@ -7172,6 +7800,12 @@
 
                 if (error.errorType === 'duplicate' && error.existingRecord) {
                     await handleDuplicateSubmissionConflict(error.existingRecord, error.message);
+                    return;
+                }
+
+                // Not scanned: the scan panel explains; Create stays off until the scan is found.
+                if (error.errorType === 'not_scanned' && typeof window.klaesScanBlocked === 'function') {
+                    await window.klaesScanBlocked(error.scanCheck, error.message);
                     return;
                 }
 
@@ -7462,14 +8096,11 @@
                 return;
             }
 
+            // Location is district + LGA only; the plot number has its own field.
             const parts = [];
-            const plotNumber = plotNumberInput?.value?.trim();
             const districtName = getDistrictValueLocal();
             const lgaName = getSelectedOptionName(lgaSelect);
 
-            if (plotNumber) {
-                parts.push(plotNumber);
-            }
             if (districtName) {
                 parts.push(districtName);
             }
@@ -7490,7 +8121,6 @@
 
         if (plotNumberInput) {
             plotNumberInput.removeEventListener('input', updateLocationField);
-            plotNumberInput.addEventListener('input', updateLocationField);
         }
 
         if (districtSelect) {
@@ -8381,7 +9011,12 @@
         const isLandRegistry3 = general.includes('LAND REGISTRY')
             && squash(physical).includes('REGISTRY3');
 
-        return isSltr || isLandRegistry3;
+        // Required on every registry since 2026-10-23 (Holders card: Root of Title /
+        // Ownership, Original Holder and Current Holder all carry the star). The
+        // registry tests above are kept for reference; the server still enforces only
+        // these two combinations, because other write paths share its endpoint.
+        void (isSltr || isLandRegistry3);
+        return true;
     }
 
     /**
@@ -8399,6 +9034,8 @@
 
         const applies = rootOfTitleApplies();
         group.classList.toggle('hidden', !applies);
+        const labelText = document.getElementById('root-of-title-label-text');
+        if (labelText) labelText.textContent = rootOfTitleLabel();
         // A hidden `required` input makes the browser refuse a native submit with
         // "not focusable", so the attribute has to come off with the field.
         if (applies) {
@@ -8408,6 +9045,46 @@
         }
     }
     window.rootOfTitleApplies = rootOfTitleApplies;
+
+    /** SLTR alone (General OR Physical Registry) — the SLTR half of rootOfTitleApplies(). */
+    function isSltrRegistry() {
+        const norm = (el) => (el?.value || '').toUpperCase();
+        return norm(document.getElementById('general-registry')).includes('SLTR')
+            || norm(document.getElementById('physical-registry')).includes('SLTR');
+    }
+    window.isSltrRegistry = isSltrRegistry;
+
+    /** SLTR calls it Root of Ownership (Change Request 22102026); the field and column stay root_of_title. */
+    function rootOfTitleLabel() {
+        return isSltrRegistry() ? 'Root of Ownership' : 'Root of Title';
+    }
+    window.rootOfTitleLabel = rootOfTitleLabel;
+
+    /**
+     * Original Holder stays open for every registry, SLTR included: the SLTR lock
+     * (Change Request 22102026, item 7) was withdrawn on 2026-10-23, and it is required
+     * on every registry. Kept as a function so its callers still run,
+     * and so it releases any box left disabled.
+     */
+    function syncOriginalHolderLock() {
+        const wrapper = document.getElementById('original-holders-wrapper');
+        if (!wrapper) return;
+        wrapper.dataset.sltrLocked = '0';
+        wrapper.querySelectorAll('input[name="original_holder[]"]').forEach((input) => {
+            input.disabled = false;
+            input.classList.remove('bg-gray-100', 'cursor-not-allowed');
+            if (input.placeholder.startsWith('Not used for SLTR')) input.placeholder = '';
+        });
+        const star = document.querySelector('label[for="original-holder"] span.text-red-500');
+        if (star) star.classList.remove('hidden');
+    }
+    window.syncOriginalHolderLock = syncOriginalHolderLock;
+
+    document.addEventListener('change', (e) => {
+        if (e.target && (e.target.id === 'general-registry' || e.target.id === 'physical-registry')) {
+            syncOriginalHolderLock();
+        }
+    });
 
     function handleRegistryFieldToggling() {
         const registrySelect = document.getElementById('general-registry');
@@ -8541,9 +9218,10 @@
                 }
             }
 
-            // Title Status / Title Status Update don't apply to SLTR, KANGIS or DCIV
-            // files — hide both cards and drop any selection already made.
-            const hideTitleStatus = isSltr || isKangis || isDciv;
+            // Title Status / Title Status Update don't apply to SLTR or DCIV files —
+            // hide both cards and drop any selection already made. KANGIS files can
+            // carry title statuses, so they keep both cards.
+            const hideTitleStatus = isSltr || isDciv;
             [titleStatusBlock, titleStatusUpdateBlock].forEach((block) => {
                 if (block) block.classList.toggle('hidden', hideTitleStatus);
             });
@@ -8666,6 +9344,7 @@
 
             // Root of Title only applies to SLTR and to Land Registry / Registry 3.
             syncRootOfTitleVisibility();
+            syncOriginalHolderLock();
         }
 
         function hidekangisPlaceholderFeedback() {
@@ -9040,7 +9719,7 @@
 
         // Function to update first holder from file title
         function syncFirstHolder() {
-            if (indexingTypeSelect.value === 'Regular' && fileTitleInput) {
+            if (indexingTypeSelect.value !== 'Block' && fileTitleInput) {
                 const firstInput = holdersWrapper.querySelector('.current-holder-input');
                 if (firstInput) {
                     firstInput.value = fileTitleInput.value;
@@ -9669,7 +10348,7 @@
                             </div>
                             <div>
                                 <label class="block text-sm font-medium text-gray-700 mb-1">Plot Number</label>
-                                <input type="text" name="related_details[${index}][plot_number]" value="${cached.plot_number || ''}"
+                                <input type="text" name="related_details[${index}][plot_number]" value="${escapeAttribute(cached.plot_number || relatedRowPlot(item.fileNo))}"
                                     class="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm placeholder-gray-400 focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm bg-white">
                             </div>
                             <div>
@@ -9988,6 +10667,7 @@
         init(initializeNewKangisTransactions, 'NewKangisTransactions');
         init(initializeDynamicRelatedFiles, 'DynamicRelatedFiles');
         init(initializeBlockIndexingUI, 'BlockIndexingUI');
+        init(initializeKangisBlockIndexUI, 'KangisBlockIndexUI');
         init(initializeRelatedFilesDetails, 'RelatedFilesDetails');
 
         // new_kn mode: extra setup

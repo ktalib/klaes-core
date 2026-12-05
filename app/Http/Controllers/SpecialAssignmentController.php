@@ -92,6 +92,7 @@ class SpecialAssignmentController extends Controller
                     'fi.current_holder', 'fn.FileName as file_title',
                     'spa.id as spa_id', 'spa.owner_name as spa_owner', 'spa.status as spa_status',
                     'spa.existing_use', 'spa.created_at as spa_created_at',
+                    DB::raw(SpaApplication::supportsSpaId() ? 'spa.spa_id as spa_ref' : 'NULL as spa_ref'),
                     DB::raw('('.self::REGISTRY_CASE_SQL.') as registry_group')
                 );
 
@@ -172,6 +173,7 @@ class SpecialAssignmentController extends Controller
                     'DT_RowIndex'   => $start + $i + 1,
                     'id'            => $r->spa_id,
                     'registry'      => $r->registry_group ?? 'MLS',
+                    'spa_ref'       => $r->spa_ref ?? '—',
                     'file_number'   => $r->file_number ?? '—',
                     'owner_name'    => $ownerName,
                     'phone'         => $r->phone ?? '—',
@@ -224,14 +226,56 @@ class SpecialAssignmentController extends Controller
     public function fieldData(Request $request)
     {
         if ($request->ajax()) {
-            $query = SpaApplication::with('fieldData')->orderByDesc('created_at');
+            $query = SpaApplication::with('fieldData.surveyor')->orderByDesc('created_at');
             $total = $query->count();
             $data  = $query->skip($request->input('start', 0))
                            ->take($request->input('length', 10))
                            ->get()
                            ->map(function ($a, $i) use ($request) {
-                               $inspection = $a->fieldData->first();
+                               // A record can carry several inspections (revisits by other
+                               // officers). The row shows the latest; View lists them all.
+                               $visits = $a->fieldData
+                                   ->sortByDesc(fn ($f) => ($f->inspection_date?->format('Ymd') ?? '00000000') . str_pad((string) $f->id, 12, '0', STR_PAD_LEFT))
+                                   ->values();
+                               $inspection = $visits->first();
                                $hasInspection = $inspection !== null;
+                               $user = auth()->user();
+                               $canEditRecord = SpaMobileService::canEditRecord($a, $user);
+                               $canEditVisit  = $hasInspection && SpaMobileService::canEditInspection($inspection, $user);
+                               $item = 'w-full text-left px-3 py-2 text-xs hover:bg-gray-50 flex items-center gap-2';
+
+                               // Edit: one item that opens the Add Land Record card with the record
+                               // and its latest visit filled in. The record's part is editable by
+                               // the officer who captured it or a Super Admin; the visit's part by
+                               // the officer who made it or a Super Admin (the server checks both).
+                               $toUrlsEdit = fn ($paths) => array_values(array_map(fn ($p) => asset('storage/'.$p), array_filter((array) $paths)));
+                               $inspCoords = $hasInspection
+                                   ? (is_array($inspection->coordinates) ? $inspection->coordinates : json_decode((string) $inspection->coordinates, true))
+                                   : null;
+                               $editData = [
+                                   'id' => $a->id, 'file' => $a->file_number, 'spa_id' => $a->spa_id,
+                                   'land_title_type' => $a->land_title_type ?: ($a->is_indexed ? 'statutory' : 'customary'),
+                                   'owner_name' => $a->owner_name, 'phone' => $a->phone,
+                                   'sticker_number' => $a->sticker_number,
+                                   'district' => $a->district, 'lga' => $a->lga, 'location' => $a->location,
+                                   'land_use_type' => $a->land_use_type, 'proposed_use' => $a->proposed_use, 'existing_use' => $a->existing_use,
+                                   'file_indexing_id' => $a->file_indexing_id, 'tracking_id' => $a->tracking_id, 'is_indexed' => (bool) $a->is_indexed,
+                                   'photos' => $toUrlsEdit($a->photos),
+                                   'can_edit_record' => $canEditRecord,
+                                   'can_edit_visit'  => $canEditVisit,
+                                   'inspection' => $hasInspection ? [
+                                       'id' => $inspection->id,
+                                       'date' => $inspection->inspection_date?->format('Y-m-d'),
+                                       'findings' => $inspection->findings,
+                                       'coords' => ($inspCoords && isset($inspCoords['lat'], $inspCoords['lng'])) ? $inspCoords['lat'].', '.$inspCoords['lng'] : '',
+                                       'geometry' => $inspection->parcel_geometry,
+                                       'photos' => $toUrlsEdit($inspection->photos),
+                                       'by' => trim((string) optional($inspection->surveyor)->name) ?: ($inspection->created_by ?: '—'),
+                                   ] : null,
+                               ];
+                               $editRecordBtn = ($canEditRecord || $canEditVisit)
+                                   ? '<button class="btn-edit-full '.$item.' text-gray-700" data-edit=\''.e(json_encode($editData)).'\'><svg class="w-3.5 h-3.5 text-[rgb(140,144,8)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Edit</button>'
+                                   : '';
 
                                // Contravening flag
                                $applied    = strtoupper(trim($a->land_use_type ?? ''));
@@ -239,50 +283,101 @@ class SpecialAssignmentController extends Controller
                                $contravening = $applied && $prevailing && $applied !== $prevailing;
 
                                // Build action dropdown.
-                               // The inspection is captured inside the "Add Land Record" card, so the
-                               // row menu no longer offers "Log Inspection" — a record without an
-                               // inspection row simply has no actions to offer.
-                               $action = '';
+                               // The inspection is normally captured inside the "Add Land Record" card,
+                               // but its date and findings are optional there, so a record can arrive
+                               // without one. Those rows offer "Log Inspection" — without it they had
+                               // no menu at all and no way to complete the record.
+                               $action = '<div class="relative inline-block">'
+                                   . '<button class="btn-action-toggle p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-700 border border-transparent hover:border-gray-200 transition-colors">'
+                                   . '<svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>'
+                                   . '</button>'
+                                   . '<div class="action-dropdown hidden absolute right-0 top-full z-50 mt-1 w-52 bg-white border border-gray-200 rounded-lg shadow-lg overflow-hidden">';
 
-                               if ($hasInspection) {
-                                   $action = '<div class="relative inline-block">'
-                                       . '<button class="btn-action-toggle p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-700 border border-transparent hover:border-gray-200 transition-colors">'
-                                       . '<svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>'
-                                       . '</button>'
-                                       . '<div class="action-dropdown hidden absolute right-0 top-full z-50 mt-1 w-40 bg-white border border-gray-200 rounded-lg shadow-lg overflow-hidden">';
-
+                               if (! $hasInspection) {
+                                   $action .= '<button class="btn-log-inspection w-full text-left px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 flex items-center gap-2"'
+                                       . ' data-id="'.$a->id.'" data-file="'.e($a->file_number).'" data-spa="'.e($a->spa_id).'">'
+                                       . '<svg class="w-3.5 h-3.5 text-[rgb(140,144,8)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Log Inspection</button>'
+                                       . $editRecordBtn;
+                               } else {
                                    $inspector = optional($inspection->surveyor)->name ?? '—';
-                                   $inspPhotos = $inspection->photos ? array_map(fn($p) => asset('storage/'.$p), $inspection->photos) : [];
+                                   $toUrls = fn ($paths) => array_values(array_map(fn ($p) => asset('storage/'.$p), array_filter((array) $paths)));
+                                   $inspPhotos = $toUrls($inspection->photos);
+                                   // Photos taken with the land record (the Add Land Record card,
+                                   // web or app) live on the application, not the inspection —
+                                   // shown too, so every picture of the site is in one place.
+                                   $propertyPhotos = array_values(array_diff($toUrls($a->photos), $inspPhotos));
+                                   // Earlier visits too, newest first — the record's history.
+                                   $history = $visits->map(fn ($v) => [
+                                       'date'     => $v->inspection_date?->format('d/m/Y'),
+                                       'by'       => trim((string) optional($v->surveyor)->name) ?: ($v->created_by ?: '—'),
+                                       'findings' => $v->findings,
+                                       'photos'   => $toUrls($v->photos),
+                                   ])->all();
                                    $viewData = e(json_encode([
+                                       'id'        => $a->id,
                                        'file'      => $a->file_number,
+                                       'spa_id'    => $a->spa_id,
                                        'date'      => $inspection->inspection_date?->format('d/m/Y'),
                                        'inspector' => $inspector,
                                        'findings'  => $inspection->findings,
                                        'photos'    => $inspPhotos,
+                                       'property_photos' => $propertyPhotos,
+                                       'visits'    => $history,
                                    ]));
-                                   $action .= '<button class="btn-view-field w-full text-left px-3 py-2 text-xs text-gray-700 hover:bg-gray-50 flex items-center gap-2"'
+                                   $action .= '<button class="btn-view-field '.$item.' text-gray-700"'
                                        . ' data-info=\''.$viewData.'\''
-                                       . '><svg class="w-3.5 h-3.5 text-blue-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>View</button>'
-                                       . '<button class="btn-delete-field w-full text-left px-3 py-2 text-xs text-red-600 hover:bg-red-50 flex items-center gap-2" data-id="'.$inspection->id.'">'
-                                       . '<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>Delete</button>';
-
-                                   $action .= '</div></div>';
+                                       . '><svg class="w-3.5 h-3.5 text-blue-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>View'.($visits->count() > 1 ? ' ('.$visits->count().' visits)' : '').'</button>'
+                                       // Edit: the record and its latest visit, in the Add Land Record card.
+                                       . $editRecordBtn
+                                       // Revisit: anyone inspecting the same site again continues this record.
+                                       . (SpaMobileService::revisitsAllowed()
+                                           ? '<button class="btn-log-inspection '.$item.' text-gray-700" data-id="'.$a->id.'" data-file="'.e($a->file_number).'" data-spa="'.e($a->spa_id).'" data-revisit="1">'
+                                             . '<svg class="w-3.5 h-3.5 text-indigo-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><polyline points="3 3 3 9 9 9"/></svg>Add Revisit Inspection</button>'
+                                           : '')
+                                       . ($canEditVisit
+                                           ? '<button class="btn-delete-field '.$item.' text-red-600 hover:bg-red-50" data-id="'.$inspection->id.'">'
+                                             . '<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>Delete Inspection</button>'
+                                           : '');
                                }
+
+                               if ($user && $user->isSuperAdmin()) {
+                                   $action .= '<div class="border-t border-gray-100"></div>'
+                                       . '<button class="btn-master-delete '.$item.' text-red-700 font-semibold hover:bg-red-50" data-id="'.$a->id.'">'
+                                       . '<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>Master Delete (everything)</button>';
+                               }
+
+                               $action .= '</div></div>';
 
                                return [
                                    'DT_RowIndex'         => $request->input('start', 0) + $i + 1,
                                    'id'                  => $a->id,
-                                   'file_number'         => $a->file_number ?? '—',
+                                   'spa_id'              => $a->spa_id ?? '—',
+                                   'file_number'         => $a->file_number ?: '—',
+                                   'sticker_number'      => $a->sticker_number ?? '—',
                                    'owner_name'          => $a->owner_name ?? '—',
                                    'location'            => $a->location ?? '—',
                                    'land_use_type'       => $a->land_use_type ?? '',
                                    'existing_use'        => $a->existing_use ?? '',
                                    'contravening'        => $contravening,
-                                   // A land record is only added from the field, with the inspection
-                                   // captured in the same card — so an added record counts as inspected.
-                                   'inspection_status'   => 'inspected',
+                                   // Pending until an inspection row exists: the Add card's inspection
+                                   // fields are optional, so an added record is not always inspected.
+                                   'inspection_status'   => $hasInspection ? 'inspected' : 'pending',
                                    'inspection_date'     => $hasInspection ? ($inspection->inspection_date?->format('d/m/Y') ?? '—') : '—',
+                                   'visits'              => $visits->count(),
                                    'findings'            => $hasInspection ? \Str::limit($inspection->findings ?? '', 50) : '—',
+                                   // Who did the inspection: the surveyor, else whoever captured it.
+                                   'inspected_by'        => $hasInspection ? (trim((string) optional($inspection->surveyor)->name) ?: ($inspection->created_by ?: '—')) : '—',
+                                   // Where the record came from: the SPAS app stamps a device id (client_uuid)
+                                   // on everything it pushes; the web forms (desktop and mobile page) do not.
+                                   'source'              => $a->client_uuid ? 'mobile' : 'web',
+                                   'date_created'        => $a->created_at?->format('d/m/Y H:i') ?? '—',
+                                   // Who captured the record (web or app), and every picture of the
+                                   // site: the record's own and every visit's, newest visit first.
+                                   'created_by'          => $a->created_by ?: '—',
+                                   'photos'              => array_values(array_unique(array_merge(
+                                       array_map(fn ($p) => asset('storage/'.$p), array_filter((array) $a->photos)),
+                                       ...$visits->map(fn ($v) => array_map(fn ($p) => asset('storage/'.$p), array_filter((array) $v->photos)))->all()
+                                   ))),
                                    'action'       => $action,
                                ];
                            });
@@ -300,11 +395,9 @@ class SpecialAssignmentController extends Controller
 
         $landUseTypes = DB::connection('sqlsrv')->table('klas.dbo.land_uses')->orderBy('landuse')->pluck('landuse');
 
-        // Customary land is only ever held for these three uses, so the General
-        // Landuse dropdown shown for a customary title omits Industrial.
-        $customaryLandUses = $landUseTypes
-            ->filter(fn ($u) => in_array(strtoupper(trim($u)), ['RESIDENTIAL', 'COMMERCIAL', 'AGRICULTURAL'], true))
-            ->values();
+        // The uses a customary title's General Landuse dropdown offers — one list,
+        // shared with the mobile page and the app API (SpaMobileService).
+        $customaryLandUses = SpaMobileService::customaryLandUses($landUseTypes);
 
         // Kano's 44 LGAs, for the customary-title address picker. Small enough to
         // render inline; districts (1,818 of them) are fetched on demand instead.
@@ -381,13 +474,22 @@ class SpecialAssignmentController extends Controller
                 // applications carrying a spa_field_data row: the inspection section
                 // of "Add Land Record" is optional, and that restriction silently
                 // hid notices that had already been issued and sent.
+                // A First Serve is only owed where the property is in contravention;
+                // it is served automatically then (SpaNoticeService). The rest are
+                // listed as "no contravention" rather than as pending.
+                $billing = app(\App\Services\SpaBillingService::class);
                 $rows = SpaApplication::orderByDesc('created_at')->get()
                     ->map(fn ($a) => (object) [
                         'id'          => $a->id,
-                        'file_number' => $a->file_number,
+                        // No file number given: the SPAS ID stands in, so the row is
+                        // never matched against another record that also has none.
+                        'file_number' => $a->reference,
+                        'spa_id'      => $a->spa_id,
+                        'file_shown'  => $a->file_number,
                         'owner_name'  => $a->owner_name,
                         'phone'       => $a->phone,
                         'created_at'  => $a->created_at,
+                        'contravenes' => $billing->contravenes($a),
                     ]);
 
                 // storeNotice accepts any file number, indexed or not, so a notice can
@@ -403,9 +505,12 @@ class SpecialAssignmentController extends Controller
                     ->map(fn ($n) => (object) [
                         'id'          => null,
                         'file_number' => $n->file_number,
+                        'spa_id'      => optional($n->application)->spa_id,
+                        'file_shown'  => $n->file_number,
                         'owner_name'  => $n->recipient_name,
                         'phone'       => $n->phone,
                         'created_at'  => $n->created_at,
+                        'contravenes' => true,
                     ]);
 
                 $all   = $rows->concat($orphans)->sortByDesc('created_at')->values();
@@ -416,7 +521,7 @@ class SpecialAssignmentController extends Controller
                              ->map(function ($a, $i) use ($request) {
                                    $notice = SpaNotice::where('notice_type', 'first')
                                        ->where(fn($q) => $q->when($a->id, fn($qq) => $qq->where('spa_application_id', $a->id))
-                                                           ->orWhere('file_number', $a->file_number))
+                                                           ->when($a->file_number, fn($qq) => $qq->orWhere('file_number', $a->file_number)))
                                        ->orderByDesc('created_at')->first();
 
                                    $served    = $notice !== null;
@@ -424,31 +529,71 @@ class SpecialAssignmentController extends Controller
                                    $phone     = $notice->phone ?? $a->phone ?? '—';
                                    $daysAgo   = ($served && $notice->served_date) ? now()->diffInDays($notice->served_date) : null;
 
-                                   $hasSecond = $served
+                                   $second = $served
                                        ? SpaNotice::where('notice_type', 'second')
                                               ->when($notice->spa_application_id,
                                                   fn($q) => $q->where('spa_application_id', $notice->spa_application_id),
                                                   fn($q) => $q->whereNull('spa_application_id')->where('file_number', $notice->file_number))
-                                              ->exists()
-                                       : false;
+                                              ->orderByDesc('created_at')->first()
+                                       : null;
 
-                                   if (!$served) {
-                                       $action = '<button data-file="'.e($a->file_number).'" data-owner="'.e($a->owner_name).'" data-phone="'.e($a->phone).'" class="btn-issue-first inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-[rgb(186,191,12)] text-white hover:opacity-90"><svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>Issue 1st Serve</button>';
-                                   } elseif ($hasSecond) {
-                                       $action = '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-700"><svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>Served</span>';
+                                   // One ⋮ menu per row, holding whatever this row can do.
+                                   $items = [];
+                                   if (!$served && !$a->contravenes) {
+                                       $items[] = ['label' => 'No notice required (no contravention)', 'disabled' => true];
+                                   } elseif (!$served) {
+                                       $items[] = ['label' => 'Issue 1st Serve', 'class' => 'btn-issue-first', 'tone' => 'text-[rgb(140,144,8)] font-semibold',
+                                                   'data' => ['file' => $a->file_number, 'owner' => $a->owner_name, 'phone' => $a->phone]];
                                    } else {
-                                       $action = '<button data-id="'.$notice->id.'" data-app="'.$notice->spa_application_id.'" class="btn-trigger-second inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-300 hover:bg-amber-200"><svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>Not Served</button>';
+                                       $items[] = ['label' => 'Print 1st Serve notice', 'href' => route('special-assignment.notice.print', $notice->id)];
+                                       if (!$notice->sms_sent) {
+                                           $items[] = ['label' => 'Resend 1st Serve SMS', 'class' => 'btn-resend-sms', 'data' => ['id' => $notice->id]];
+                                       }
+                                       $responded = $this->noticeHasResponse($notice);
+                                       // The response comes before the Second Serve: recording one is what stops it.
+                                       array_push($items, ...$this->noticeResponseItems($notice, $responded));
+                                       if ($second) {
+                                           $items[] = ['label' => 'Print 2nd Serve notice', 'href' => route('special-assignment.notice.print', $second->id)];
+                                       } elseif ($responded) {
+                                           $items[] = ['label' => 'Response received — no 2nd Serve', 'disabled' => true];
+                                       } else {
+                                           $items[] = ['label' => 'Issue 2nd Serve now', 'class' => 'btn-trigger-second', 'tone' => 'text-amber-700',
+                                                       'data' => ['id' => $notice->id, 'app' => $notice->spa_application_id]];
+                                       }
+                                   }
+                                   $action = $this->noticeActionMenu($items);
+
+                                   // Where this record stands on its Second Serve.
+                                   if (! $served) {
+                                       $secondServe = '<span class="text-gray-400 text-xs">—</span>';
+                                   } elseif ($second) {
+                                       $secondServe = '<span class="px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-700" style="white-space:nowrap">Issued '
+                                           . e($second->served_date?->format('d/m/Y') ?? '') . '</span>';
+                                   } elseif (! empty($responded)) {
+                                       $secondServe = '<span class="px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700" style="white-space:nowrap">Not needed — responded</span>';
+                                   } elseif (! $notice->sms_sent) {
+                                       $secondServe = '<span class="text-xs text-gray-500" style="white-space:nowrap">Waits for 1st SMS</span>';
+                                   } else {
+                                       $due = $notice->scheduled_date
+                                           ?? $notice->served_date?->copy()->addDays(SpaNotice::SECOND_SERVE_AFTER_DAYS);
+                                       $secondServe = $due && $due->isFuture()
+                                           ? '<span class="text-xs text-gray-600" style="white-space:nowrap">Due ' . e($due->format('d/m/Y')) . '</span>'
+                                           : '<span class="px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-700" style="white-space:nowrap">Due now</span>';
                                    }
 
                                    return [
                                        'DT_RowIndex' => $request->input('start', 0) + $i + 1,
-                                       'file_number' => $a->file_number ?? '—',
+                                       // The 1st Serve to print, once served (batch print).
+                                       'notice_id'   => $served ? $notice->id : null,
+                                       'spa_id'      => $a->spa_id ?? '—',
+                                       'file_number' => $a->file_shown ?: '—',
                                        'recipient'   => $recipient,
                                        'phone'       => $phone,
                                        'served_date' => $served ? ($notice->served_date?->format('d/m/Y') ?? '—') : '—',
                                        'sms_sent'    => ($served && $notice->sms_sent) ? '<span class="text-green-600 text-xs">✓ Sent</span>' : '<span class="text-gray-400 text-xs">—</span>',
-                                       'status'      => $served ? $notice->status : 'pending',
+                                       'status'      => $served ? $notice->status : ($a->contravenes ? 'pending' : 'no_contravention'),
                                        'days_ago'    => $daysAgo,
+                                       'second_serve' => $secondServe,
                                        'action'      => $action,
                                    ];
                                });
@@ -485,8 +630,11 @@ class SpecialAssignmentController extends Controller
                                                   fn($q) => $q->whereNull('spa_application_id')->where('file_number', $n->file_number))
                                               ->orderByDesc('created_at')->first();
 
+                               $responded = $this->noticeHasResponse($n);
+
                                return [
                                    'DT_RowIndex'   => $request->input('start', 0) + $i + 1,
+                                   'spa_id'        => optional($n->application)->spa_id ?? '—',
                                    'file_number'   => $n->file_number ?? '—',
                                    'recipient'     => $n->recipient_name ?? '—',
                                    'phone'         => $n->phone ?? '—',
@@ -496,10 +644,20 @@ class SpecialAssignmentController extends Controller
                                    'sms_sent'      => $second && $second->sms_sent
                                        ? '<span class="text-green-600 text-xs">✓ Sent</span>'
                                        : '<span class="text-gray-400 text-xs">—</span>',
-                                   'status'        => $second ? ($second->status ?: 'served') : 'due',
-                                   'action'        => $second
-                                       ? '<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-700"><svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>Issued</span>'
-                                       : '<button data-id="'.$n->id.'" data-app="'.$n->spa_application_id.'" class="btn-trigger-second inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-300 hover:bg-amber-200"><svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>Issue Now</button>',
+                                   'status'        => $second ? ($second->status ?: 'served') : ($responded ? 'responded' : 'due'),
+                                   'action'        => $this->noticeActionMenu(array_merge($this->noticeResponseItems($n, $responded), $second
+                                       ? array_values(array_filter([
+                                           ['label' => 'Print 2nd Serve notice', 'href' => route('special-assignment.notice.print', $second->id)],
+                                           $second->sms_sent ? null : ['label' => 'Resend 2nd Serve SMS', 'class' => 'btn-resend-sms', 'data' => ['id' => $second->id]],
+                                           ['label' => 'Print 1st Serve notice', 'href' => route('special-assignment.notice.print', $n->id)],
+                                         ]))
+                                       : [
+                                           $responded
+                                               ? ['label' => 'Response received — no 2nd Serve', 'disabled' => true]
+                                               : ['label' => 'Issue 2nd Serve now', 'class' => 'btn-trigger-second', 'tone' => 'text-amber-700 font-semibold',
+                                                  'data' => ['id' => $n->id, 'app' => $n->spa_application_id]],
+                                           ['label' => 'Print 1st Serve notice', 'href' => route('special-assignment.notice.print', $n->id)],
+                                         ])),
                                ];
                            });
 
@@ -550,6 +708,7 @@ class SpecialAssignmentController extends Controller
                                    . '</div></div>';
                                return [
                                    'DT_RowIndex'   => $request->input('start', 0) + $i + 1,
+                                   'spa_id'        => optional($r->application)->spa_id ?? '—',
                                    'file_number'   => $r->file_number ?? '—',
                                    'owner_name'    => optional($r->application)->owner_name ?? '—',
                                    'referred_by'   => optional($r->referredBy)->name ?? '—',
@@ -570,7 +729,7 @@ class SpecialAssignmentController extends Controller
         }
 
         $PageTitle       = 'Special Assignment – Other Departments';
-        $PageDescription = 'Cadastral, Physical Planning/KAMMA, and Survey department records.';
+        $PageDescription = 'Cadastral, KAMMA/Physical Planning, and Survey department records.';
         $stats = [
             'total'     => SpaDepartmentReferral::count(),
             'pending'   => SpaDepartmentReferral::where('status', 'pending')->count(),
@@ -578,7 +737,13 @@ class SpecialAssignmentController extends Controller
             'approved'  => SpaDepartmentReferral::where('status', 'approved')->count(),
         ];
 
-        return view('special_assignment.other_departments.index', compact('PageTitle', 'PageDescription', 'stats'));
+        // The Refer Case picker: SPAS records only, newest first. It used to read
+        // the first 500 rows of the Land Records list — the whole file index,
+        // mostly files not in SPAS (no record to refer) — and missed the rest.
+        $referApps = SpaApplication::orderByDesc('created_at')
+            ->get(['id', 'spa_id', 'file_number', 'owner_name', 'location']);
+
+        return view('special_assignment.other_departments.index', compact('PageTitle', 'PageDescription', 'stats', 'referApps'));
     }
 
     public function recordDepartmentResponse(Request $request, int $id)
@@ -617,6 +782,7 @@ class SpecialAssignmentController extends Controller
                                return [
                                    'DT_RowIndex' => $request->input('start', 0) + $i + 1,
                                    'cert_number' => $c->cert_number ?? '—',
+                                   'spa_id'      => optional($c->application)->spa_id ?? '—',
                                    'file_number' => $c->file_number ?? '—',
                                    'holder_name' => $c->holder_name ?? '—',
                                    'from_use'    => $c->from_use ?? '—',
@@ -639,8 +805,8 @@ class SpecialAssignmentController extends Controller
             ]);
         }
 
-        $PageTitle       = 'Special Assignment – Change of Purpose Sheet';
-        $PageDescription = 'Issue and track Change of Purpose Sheets.';
+        $PageTitle       = 'Special Assignment – Contravention Sheet';
+        $PageDescription = 'Issue and track Contravention Sheets.';
         $stats = [
             'total'     => SpaCertificate::count(),
             'issued'    => SpaCertificate::where('status', 'issued')->count(),
@@ -660,8 +826,15 @@ class SpecialAssignmentController extends Controller
         $approvedAppIds = SpaMemo::where('commissioner_decision', 'approved')->pluck('spa_application_id')->filter();
         $approvedFiles  = SpaApplication::whereIn('id', $approvedAppIds)->pluck('file_number')->filter()->unique();
 
+        // The new file number a settled contravention was given (Change of
+        // Purpose or New Conversion) comes with the record, so the sheet takes it
+        // by default instead of the officer picking from the pool.
+        if (\App\Services\SpaNewFileService::supported()) {
+            app(\App\Services\SpaNewFileService::class)->syncAll();
+        }
         $certApplications = SpaApplication::orderBy('file_number')
-            ->get(['id', 'file_number', 'owner_name', 'land_use_type', 'existing_use'])
+            ->get(array_merge(['id', 'file_number', 'owner_name', 'land_use_type', 'existing_use'],
+                \App\Services\SpaNewFileService::supported() ? ['new_file_number'] : []))
             ->map(function ($a) use ($approvedAppIds, $approvedFiles) {
                 // Matched by id OR by file number, the same way issueCertificate
                 // does: re-adding a file to SPAS gives it a new application id,
@@ -687,20 +860,23 @@ class SpecialAssignmentController extends Controller
                                return [
                                    'DT_RowIndex'   => $request->input('start', 0) + $i + 1,
                                    'memo_no'       => $m->memo_no ?? '—',
+                                   'spa_id'        => optional($m->application)->spa_id ?? '—',
                                    'file_number'   => optional($m->application)->file_number ?? '—',
                                    'forwarded_to'  => $m->forwarded_to ?? '—',
                                    'forwarded_at'  => $m->forwarded_at?->format('d/m/Y') ?? '—',
                                    'decision'      => $m->commissioner_decision,
                                    'decided_at'    => $m->decided_at?->format('d/m/Y') ?? '—',
-                                   // A memo is printable at every stage: pending
-                                   // ones are what gets carried to the
-                                   // Commissioner for signing in the first place.
+                                   // Print only once approved (2026-10-12); until
+                                   // then the button shows, disabled, and says why.
                                    'action'        => '<div class="flex items-center gap-2">'
                                        .($m->commissioner_decision === 'pending'
                                            ? '<button data-id="'.$m->id.'" data-memo="'.e($m->memo_no).'" class="btn-decide text-xs px-3 py-1 rounded bg-[rgb(186,191,12)] text-white">Approve</button>'
                                            : '<span class="text-xs text-gray-400">'.ucfirst($m->commissioner_decision).'</span>')
-                                       .'<a href="'.route('special-assignment.memo.print', $m->id).'" target="_blank" '
-                                       .'class="text-xs px-3 py-1 rounded border border-gray-200 text-gray-600 hover:bg-gray-50">Print</a>'
+                                       .($m->commissioner_decision === 'approved'
+                                           ? '<a href="'.route('special-assignment.memo.print', $m->id).'" target="_blank" '
+                                             .'class="text-xs px-3 py-1 rounded border border-gray-200 text-gray-600 hover:bg-gray-50">Print</a>'
+                                           : '<button type="button" disabled aria-disabled="true" title="Print is available once the memo is approved" '
+                                             .'class="text-xs px-3 py-1 rounded border border-gray-100 text-gray-300 bg-gray-50 cursor-not-allowed">Print</button>')
                                        .'</div>',
                                ];
                            });
@@ -759,9 +935,7 @@ class SpecialAssignmentController extends Controller
 
         // Same two lists the desktop Field Data page builds, so both Add Land
         // Record forms offer identical choices (see fieldData()).
-        $customaryLandUses = $landUseTypes
-            ->filter(fn ($u) => in_array(strtoupper(trim($u)), ['RESIDENTIAL', 'COMMERCIAL', 'AGRICULTURAL'], true))
-            ->values();
+        $customaryLandUses = SpaMobileService::customaryLandUses($landUseTypes);
 
         $lgaOptions = DB::connection('sqlsrv')->table('lgas')
             ->where('is_active', 1)
@@ -865,7 +1039,9 @@ class SpecialAssignmentController extends Controller
 
     public function nextCustomaryFileNumber(Request $request)
     {
-        return response()->json(['file_number' => SpaApplication::generateCustomaryFileNumber()]);
+        $next = SpaApplication::generateSpasId();
+
+        return response()->json(['file_number' => $next, 'spa_id' => $next]);
     }
 
     public function storeLandRecord(Request $request, SpaMobileService $spa)
@@ -878,7 +1054,8 @@ class SpecialAssignmentController extends Controller
         // One SPAS application per file number. Enforced in the database by
         // UQ_spa_applications_file_number; checked here first so a duplicate
         // reads as a form error instead of a raw unique-constraint 500.
-        $duplicate = $spa->duplicateFileNumberError($request->land_title_type, $request->file_number);
+        $duplicate = $spa->duplicateFileNumberError($request->land_title_type, $request->file_number)
+            ?? $spa->duplicateStickerError($request->input('sticker_number'));
 
         if ($duplicate) {
             return response()->json(['success' => false, 'message' => $duplicate], 422);
@@ -892,7 +1069,53 @@ class SpecialAssignmentController extends Controller
             auth()->user()->name ?? auth()->id()
         );
 
-        return response()->json(['success' => true, 'id' => $app->id, 'file_number' => $app->file_number, 'message' => 'Land record saved.']);
+        return response()->json(['success' => true, 'id' => $app->id, 'file_number' => $app->file_number, 'spa_id' => $app->spa_id, 'message' => 'Land record saved.']);
+    }
+
+    /**
+     * Edit one inspection. Only the officer who made that visit, or a Super
+     * Admin, may change it; anyone else revisiting the site adds a new one.
+     * New photos are added to the visit's own; none are removed here.
+     */
+    public function updateFieldData(Request $request, int $id, SpaMobileService $spa)
+    {
+        $record = SpaFieldData::findOrFail($id);
+
+        if (! SpaMobileService::canEditInspection($record, auth()->user())) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only the officer who made this inspection or a Super Admin can edit it. Add your own visit to the record instead.',
+            ], 403);
+        }
+
+        $request->validate([
+            'inspection_date' => 'required|date',
+            'findings'        => 'required|string',
+            'photos.*'        => 'nullable|image|max:8192',
+            'parcel_geometry' => 'nullable|string',
+        ]);
+
+        try {
+            $coordinates = $spa->normalizeCoordinates($request->input('coordinates'));
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json(['success' => false, 'message' => $e->validator->errors()->first('coordinates')], 422);
+        }
+
+        $photos = $spa->storePhotos($request->file('photos'), 'spa/field-data');
+
+        $record->update([
+            'inspection_date' => $request->inspection_date,
+            'findings'        => $request->findings,
+            // An emptied coordinates box keeps the pin already on the visit.
+            'coordinates'     => $coordinates ?? $record->coordinates,
+            // The traced boundary, when the edit card sends one; otherwise kept.
+            'parcel_geometry' => $request->filled('parcel_geometry')
+                ? (json_decode($request->input('parcel_geometry'), true) ?: $record->parcel_geometry)
+                : $record->parcel_geometry,
+            'photos'          => $photos ? array_values(array_unique(array_merge((array) $record->photos, $photos))) : $record->photos,
+        ]);
+
+        return response()->json(['success' => true, 'message' => 'Inspection updated.']);
     }
 
     public function updateLandRecord(Request $request, int $id, SpaMobileService $spa)
@@ -903,9 +1126,42 @@ class SpecialAssignmentController extends Controller
         // cannot drift away from what the forms and the offline app enforce.
         // withStatus: only the office may move a record through its workflow —
         // the API omits it, so a field device cannot approve its own record.
-        $request->validate($spa->landRecordUpdateRules(withStatus: true));
+        // Status is optional so the Field Data edit card can save details alone.
+        $rules = $spa->landRecordUpdateRules(withStatus: true);
+        $rules['status'] = 'sometimes|' . $rules['status'];
+        // The edit card (the Add Land Record card in edit mode) can add property photos.
+        $rules['photos.*'] = 'nullable|image|max:8192';
+        $request->validate($rules);
 
-        $spa->applyLandRecordUpdate($app, $request->all(), withStatus: true);
+        // The captured details belong to the officer who captured them: only
+        // they or a Super Admin may change them. Moving a record through the
+        // office workflow (status alone) stays open to the office as before.
+        if ($stickerTaken = $spa->duplicateStickerError($request->input('sticker_number'), $app->id)) {
+            return response()->json(['success' => false, 'message' => $stickerTaken], 422);
+        }
+
+        $changesDetails = ! $spa->isNoOpUpdate($app, $request->except('status'));
+        if ($changesDetails && ! SpaMobileService::canEditRecord($app, auth()->user())) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only the officer who captured this record (' . ($app->created_by ?: 'unknown') . ') or a Super Admin can edit it. '
+                    . 'If you visited the site, add your inspection to the record instead.',
+            ], 403);
+        }
+
+        // New photos are added to the record's own; none are removed here.
+        if ($request->hasFile('photos')) {
+            if (! SpaMobileService::canEditRecord($app, auth()->user())) {
+                return response()->json(['success' => false, 'message' => 'Only the officer who captured this record or a Super Admin can add photos to it.'], 403);
+            }
+            $new = $spa->storePhotos($request->file('photos'), 'spa/land-records');
+            if ($new) {
+                $app->photos = array_values(array_unique(array_merge((array) $app->photos, $new)));
+                $app->save();
+            }
+        }
+
+        $spa->applyLandRecordUpdate($app, $request->except('photos'), withStatus: $request->has('status'));
 
         return response()->json(['success' => true, 'message' => 'Record updated.']);
     }
@@ -977,6 +1233,14 @@ class SpecialAssignmentController extends Controller
     public function deleteFieldData(int $id)
     {
         $record = SpaFieldData::findOrFail($id);
+
+        // Same rule as editing: the officer who made the visit, or a Super Admin.
+        if (! SpaMobileService::canEditInspection($record, auth()->user())) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only the officer who made this inspection or a Super Admin can delete it.',
+            ], 403);
+        }
         if ($record->photos) {
             foreach ($record->photos as $path) {
                 Storage::disk('public')->delete($path);
@@ -984,6 +1248,182 @@ class SpecialAssignmentController extends Controller
         }
         $record->delete();
         return response()->json(['success' => true, 'message' => 'Field record deleted.']);
+    }
+
+    /** SPAS dashboard: the workflow at a glance, what needs attention, recent records. */
+    public function dashboard(\App\Services\SpaPipelineService $pipeline, \App\Services\SpaBillingService $billing)
+    {
+        $db       = DB::connection('sqlsrv');
+        $summary  = $pipeline->summary(true);
+        $apps     = SpaApplication::orderByDesc('created_at')->get();
+        $contra   = $apps->filter(fn ($a) => $billing->contravenes($a));
+
+        $billed   = (float) $db->table('spa_bills')->sum('amount');
+        $paid     = (float) $db->table('spa_payments')->sum('amount_paid');
+        $withResp = \App\Models\SpaNoticeResponse::supported()
+            ? $db->table('spa_notice_responses')->pluck('spa_notice_id')->all() : [];
+
+        // 2nd Serve due: 1st Serve SMS sent, no 2nd Serve, no response, date reached.
+        $firsts = SpaNotice::where('notice_type', 'first')->whereNotNull('spa_application_id')->with('application')->get();
+        $seconds = SpaNotice::where('notice_type', 'second')->pluck('spa_application_id')->filter()->all();
+        $dueSecond = $firsts->filter(fn ($n) => $n->sms_sent && ! in_array($n->spa_application_id, $seconds) && ! in_array($n->id, $withResp))
+            ->map(function ($n) {
+                $n->due = $n->scheduled_date ?? optional($n->served_date)->copy()?->addDays(SpaNotice::SECOND_SERVE_AFTER_DAYS);
+                return $n;
+            })->sortBy('due')->values();
+
+        $stats = [
+            'records'        => $apps->count(),
+            'contraventions' => $contra->count(),
+            'cleared'        => $apps->count() - $contra->count(),
+            'not_inspected'  => $apps->count() - $summary['stages']['field']['done'],
+            'first_served'   => $firsts->count(),
+            'sms_not_sent'   => $firsts->where('sms_sent', false)->count(),
+            'second_issued'  => count(array_unique($seconds)),
+            'second_due_now' => $dueSecond->filter(fn ($n) => $n->due && ! $n->due->isFuture())->count(),
+            'responses'      => count($withResp),
+            'billed'         => $billed,
+            'collected'      => $paid,
+            'outstanding'    => max(0, $billed - $paid),
+            'bills_unpaid'   => $db->table('spa_bills')->where('status', 'unpaid')->count(),
+            'bills_partial'  => $db->table('spa_bills')->where('status', 'partial')->count(),
+            'bills_paid'     => $db->table('spa_bills')->where('status', 'paid')->count(),
+            'memo_pending'   => SpaMemo::where('commissioner_decision', 'pending')->count(),
+            'memo_approved'  => SpaMemo::where('commissioner_decision', 'approved')->count(),
+            'memo_rejected'  => SpaMemo::where('commissioner_decision', 'rejected')->count(),
+            'certificates'   => SpaCertificate::count(),
+        ];
+
+        $attention = [
+            'second'   => $dueSecond->take(6),
+            'memos'    => SpaMemo::with('application')->where('commissioner_decision', 'pending')->orderBy('forwarded_at')->take(6)->get(),
+            'bills'    => \App\Models\SpaBill::with('application')->whereIn('status', ['unpaid', 'partial'])->orderBy('created_at')->take(6)->get(),
+            'inspect'  => $apps->filter(fn ($a) => ($summary['positions'][$a->id] ?? null) === 'field')->take(6),
+            // Settled, handed on, still without the new number.
+            'newfile'  => \App\Services\SpaNewFileService::supported()
+                ? $apps->filter(fn ($a) => $a->new_file_route && ! $a->new_file_number)->take(6)
+                : collect(),
+        ];
+
+        $byLga = $apps->groupBy(fn ($a) => strtoupper(trim((string) $a->lga)) ?: 'NOT SET')
+            ->map(fn ($g) => ['total' => $g->count(), 'contra' => $g->filter(fn ($a) => $billing->contravenes($a))->count()])
+            ->sortByDesc('total')->take(8);
+
+        $recent    = $apps->take(8);
+        $positions = $summary['positions'];
+
+        $PageTitle       = 'Special Assignment – Dashboard';
+        $PageDescription = 'The SPAS workflow at a glance, and what needs attention.';
+
+        return view('special_assignment.dashboard.index', compact('PageTitle', 'PageDescription', 'summary', 'stats', 'attention', 'byLga', 'recent', 'positions'));
+    }
+
+    /**
+     * Record the new file number issued by hand for a New Conversion (manual for
+     * now: the officer issues it on the MLS screen). A Change of Purpose record
+     * gets its number automatically when commissioned, so it is refused here.
+     */
+    public function recordNewFileNumber(Request $request, int $id, \App\Services\SpaNewFileService $newFile)
+    {
+        if (! \App\Services\SpaNewFileService::supported()) {
+            return response()->json(['success' => false, 'message' => 'Run migration 2026_10_12_090000 first.'], 422);
+        }
+        $data = $request->validate(['new_file_number' => 'required|string|max:255']);
+        $number = strtoupper(trim($data['new_file_number']));
+        $app = SpaApplication::findOrFail($id);
+
+        if ($app->new_file_route !== \App\Services\SpaNewFileService::NEW_CONVERSION) {
+            return response()->json(['success' => false, 'message' => $app->new_file_route
+                ? 'This record goes through Change of Purpose — its number comes when the Change of Purpose is commissioned on the MLS screen.'
+                : 'This record is not waiting for a new file number yet (its bill is not settled).'], 422);
+        }
+        if ($app->new_file_number) {
+            return response()->json(['success' => false, 'message' => "This record already has {$app->new_file_number}."], 422);
+        }
+        if (SpaApplication::where('new_file_number', $number)->where('id', '!=', $app->id)->exists()) {
+            return response()->json(['success' => false, 'message' => "{$number} is already recorded on another SPAS record."], 422);
+        }
+
+        $newFile->record($app, $number);
+        app(\App\Services\AuditService::class)->logAction('SPAS New File Number', 'SpaApplication', $app->id,
+            ['new_file_number' => $number, 'route' => 'new_conversion'], null,
+            "New Conversion file number {$number} recorded for " . ($app->spa_id ?: $app->file_number) . '.');
+
+        return response()->json(['success' => true, 'message' => "{$number} recorded for " . ($app->spa_id ?: $app->file_number) . '.']);
+    }
+
+    /** Send a settled record to Change of Purpose, from the card on the Bills table. */
+    public function sendToChangeOfPurpose(Request $request, int $id, \App\Services\SpaNewFileService $newFile)
+    {
+        $data = $request->validate([
+            'type'        => 'required|in:change_of_purpose,conversion',
+            'old_file_no' => 'nullable|string|max:255',
+        ]);
+        $app = SpaApplication::findOrFail($id);
+
+        try {
+            $cop = $newFile->sendToChangeOfPurpose($app, $data['old_file_no'] ?? null, $data['type'], auth()->id());
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        app(\App\Services\AuditService::class)->logAction('SPAS Sent to Change of Purpose', 'SpaApplication', $app->id,
+            ['cop_id' => $cop->id, 'type' => $data['type'], 'old_file_no' => $cop->file_no], null,
+            ($app->spa_id ?: $app->file_number) . ' sent to Change of Purpose' . ($cop->file_no ? " ({$cop->file_no})" : ' (no old file number)') . '.');
+
+        return response()->json(['success' => true, 'cop_id' => $cop->id,
+            'message' => ($app->spa_id ?: $app->file_number) . ' sent to Change of Purpose — approved and ready to commission.']);
+    }
+
+    /** Workflow stages for the given records — painted by public/js/spas-pipeline.js. */
+    public function pipelineStatus(Request $request, \App\Services\SpaPipelineService $pipeline)
+    {
+        $ids = array_slice((array) $request->input('ids', []), 0, 500);
+
+        return response()->json(['success' => true, 'data' => (object) $pipeline->forApplications($ids)]);
+    }
+
+    /** What a master delete of this record would remove (for the confirm dialog). */
+    public function masterDeleteSummary(int $id, \App\Services\SpaRecordPurgeService $purge)
+    {
+        if (! (auth()->user()?->isSuperAdmin())) {
+            return response()->json(['success' => false, 'message' => 'Only a Super Admin can master-delete a record.'], 403);
+        }
+
+        return response()->json(['success' => true] + $purge->summary(SpaApplication::findOrFail($id)));
+    }
+
+    /**
+     * Master delete: the record and everything in the SPAS workspace linked to
+     * it. Super Admin only, and the caller must type the record's reference.
+     * Everything is exported to storage/app/audits first.
+     */
+    public function masterDelete(Request $request, int $id, \App\Services\SpaRecordPurgeService $purge)
+    {
+        $user = auth()->user();
+        if (! ($user?->isSuperAdmin())) {
+            return response()->json(['success' => false, 'message' => 'Only a Super Admin can master-delete a record.'], 403);
+        }
+
+        $app = SpaApplication::findOrFail($id);
+        $ref = $app->spa_id ?: $app->file_number;
+        if (strcasecmp(trim((string) $request->input('confirm')), trim((string) $ref)) !== 0) {
+            return response()->json(['success' => false, 'message' => 'Type '.$ref.' exactly to confirm.'], 422);
+        }
+
+        try {
+            $result = $purge->purge($app, $user);
+        } catch (\Throwable $e) {
+            report($e);
+            return response()->json(['success' => false, 'message' => 'Nothing was deleted: '.$e->getMessage()], 500);
+        }
+
+        \Illuminate\Support\Facades\Log::warning('SPAS master delete', ['by' => $user->id, 'name' => $user->name] + $result);
+
+        return response()->json([
+            'success' => true,
+            'message' => $ref.' and everything linked to it were deleted. A copy is kept in '.$result['export'].'.',
+        ] + $result);
     }
 
     public function storeNotice(Request $request)
@@ -999,7 +1439,8 @@ class SpecialAssignmentController extends Controller
 
         // Link to a Special Assignment application when one exists for this file,
         // otherwise leave it null (free-style / non-indexed file).
-        $spaApplicationId = SpaApplication::where('file_number', $request->file_number)->value('id');
+        $spaApplicationId = SpaApplication::where('file_number', $request->file_number)->value('id')
+            ?? (SpaApplication::supportsSpaId() ? SpaApplication::where('spa_id', $request->file_number)->value('id') : null);
 
         $notice = SpaNotice::create([
             'spa_application_id' => $spaApplicationId,
@@ -1309,7 +1750,7 @@ class SpecialAssignmentController extends Controller
 
         $app->update(['status' => 'certificate_issued']);
 
-        return response()->json(['success' => true, 'cert_number' => $cert->cert_number, 'message' => "Change of Purpose Sheet {$cert->cert_number} issued."]);
+        return response()->json(['success' => true, 'cert_number' => $cert->cert_number, 'message' => "Contravention Sheet {$cert->cert_number} issued."]);
     }
 
     public function printCertificate(int $id)
@@ -1329,7 +1770,7 @@ class SpecialAssignmentController extends Controller
 
             $query = DB::connection('sqlsrv')
                 ->table('spa_notices')
-                ->select('file_number', 'notice_type as section', 'recipient_name as description', 'status', 'created_at')
+                ->select('file_number', 'spa_application_id', 'notice_type as section', 'recipient_name as description', 'status', 'created_at')
                 ->when($from, fn($q) => $q->whereDate('created_at', '>=', $from))
                 ->when($to,   fn($q) => $q->whereDate('created_at', '<=', $to))
                 ->orderByDesc('created_at');
@@ -1342,6 +1783,7 @@ class SpecialAssignmentController extends Controller
                                return [
                                    'DT_RowIndex' => $request->input('start', 0) + $i + 1,
                                    'section'     => 'Notice (' . ucfirst($r->section) . ' Serve)',
+                                   'spa_id'      => ($r->spa_application_id ? SpaApplication::whereKey($r->spa_application_id)->value('spa_id') : null) ?? '—',
                                    'file_number' => $r->file_number ?? '—',
                                    'description' => 'Served to: ' . ($r->description ?? '—'),
                                    'officer'     => '—',
@@ -1427,92 +1869,28 @@ class SpecialAssignmentController extends Controller
         // (SpaBillingService) cannot disagree about the next reference.
         $refId = \App\Models\SpaBill::nextReference();
 
-        $bill = \App\Models\SpaBill::create([
-            'spa_application_id' => $request->spa_application_id,
-            'reference_id'       => $refId,
-            'bill_type'          => $request->bill_type,
-            'description'        => $request->description,
-            'amount'             => $request->amount,
-            'due_date'           => $request->due_date ?: null,
-            'status'             => 'unpaid',
-            'created_by'         => auth()->user()->name ?? auth()->id(),
-        ]);
+        // KLAES REV-M: the bill is mirrored into Bill Master under the same ref.
+        $bill = DB::connection('sqlsrv')->transaction(function () use ($request, $refId) {
+            $bill = \App\Models\SpaBill::create([
+                'spa_application_id' => $request->spa_application_id,
+                'reference_id'       => $refId,
+                'bill_type'          => $request->bill_type,
+                'description'        => $request->description,
+                'amount'             => $request->amount,
+                'due_date'           => $request->due_date ?: null,
+                'status'             => 'unpaid',
+                'created_by'         => auth()->user()->name ?? auth()->id(),
+            ]);
+            app(\App\Services\Billing\Modules\SpasBillMirror::class)->sync($bill, (string) (auth()->user()->name ?? auth()->id()), true);
+
+            return $bill;
+        });
 
         return response()->json(['success' => true, 'id' => $bill->id, 'reference_id' => $refId, 'message' => "Bill {$refId} saved."]);
     }
 
-    // ─── BILL ITEMS (the contravention tariff) ────────────────────────────────
-
-    /** The tariff, for the Bill Items Setting editor. */
-    public function billItems()
-    {
-        return response()->json([
-            'success' => true,
-            'data'    => \App\Models\SpaBillItem::orderBy('sort_order')->orderBy('name')->get(),
-        ]);
-    }
-
-    /**
-     * Replace the tariff with what the editor submitted.
-     *
-     * Rows the officer removed are DEACTIVATED, never deleted: bills already
-     * raised reference them, and deleting would leave historical lines pointing
-     * at nothing. Deactivated items simply stop being charged.
-     */
-    public function saveBillItems(Request $request)
-    {
-        $request->validate([
-            'items'             => 'required|array',
-            'items.*.name'      => 'required|string|max:150',
-            'items.*.amount'    => 'required|numeric|min:0',
-            'items.*.is_active' => 'required|boolean',
-        ]);
-
-        $actor = auth()->user()->name ?? auth()->id();
-        $keptIds = [];
-
-        DB::connection('sqlsrv')->transaction(function () use ($request, $actor, &$keptIds) {
-            foreach ($request->input('items') as $i => $row) {
-                $values = [
-                    'name'       => trim($row['name']),
-                    'amount'     => $row['amount'],
-                    'is_active'  => (bool) $row['is_active'],
-                    'sort_order' => $row['sort_order'] ?? ($i + 1),
-                    'updated_by' => $actor,
-                ];
-
-                $item = ! empty($row['id'])
-                    ? \App\Models\SpaBillItem::find($row['id'])
-                    : null;
-
-                if ($item) {
-                    $item->update($values);
-                } else {
-                    // updateOrCreate on the name, because the unique index makes
-                    // a re-added item collide with the row that was deactivated
-                    // earlier rather than creating a duplicate.
-                    $item = \App\Models\SpaBillItem::updateOrCreate(
-                        ['name' => $values['name']],
-                        $values + ['created_by' => $actor]
-                    );
-                }
-
-                $keptIds[] = $item->id;
-            }
-
-            \App\Models\SpaBillItem::whereNotIn('id', $keptIds)->update([
-                'is_active'  => 0,
-                'updated_by' => $actor,
-            ]);
-        });
-
-        $total = \App\Models\SpaBillItem::billable()->sum(fn ($i) => (float) $i->amount);
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Tariff saved. Each contravention will be billed ₦'.number_format($total, 2).'.',
-        ]);
-    }
+    // The contravention tariff (spa_bill_items) is edited on System Admin ->
+    // Configurable Entries -> SPAS Bill Items; see App\Services\SpaBillItemTariff.
 
     /**
      * The items on a bill, with what is still owed on each.
@@ -1530,17 +1908,33 @@ class SpecialAssignmentController extends Controller
             ->groupBy('spa_bill_line_id')
             ->pluck('paid', 'spa_bill_line_id');
 
-        $lines = $bill->lines->map(function ($line) use ($paidPerLine) {
+        $onDemand    = \App\Models\SpaBillItem::onDemand();
+        $onDemandIds = $onDemand->pluck('id')->map(fn ($id) => (int) $id)->all();
+
+        $lines = $bill->lines->map(function ($line) use ($paidPerLine, $onDemandIds, $bill) {
             $paid = (float) ($paidPerLine[$line->id] ?? 0);
 
             return [
                 'id'          => $line->id,
-                'name'        => $line->name,
+                'name'        => $line->display_name,   // current tariff name
                 'amount'      => (float) $line->amount,
                 'paid'        => $paid,
                 'outstanding' => max(0, (float) $line->amount - $paid),
+                // An added-when-needed item (a Penalty Fee) can be taken off again
+                // while nothing has been collected against it.
+                'removable'   => $bill->status !== 'paid' && $paid <= 0
+                    && in_array((int) $line->spa_bill_item_id, $onDemandIds, true),
             ];
         })->values();
+
+        // "When needed" items not yet on this bill, at the tariff amount, for the
+        // form's Add buttons. An item still at 0 on the tariff is listed so the
+        // officer is told where to set it, but cannot be added.
+        $onBill  = $bill->lines->pluck('spa_bill_item_id')->filter()->map(fn ($id) => (int) $id)->all();
+        $addable = $bill->status === 'paid' ? collect() : $onDemand
+            ->reject(fn ($item) => in_array((int) $item->id, $onBill, true))
+            ->map(fn ($item) => ['id' => $item->id, 'name' => $item->name, 'amount' => (float) $item->amount])
+            ->values();
 
         // Payments made before item-by-item entry existed have no lines, so the
         // per-item figures above cannot account for them. Report the bill-level
@@ -1563,7 +1957,105 @@ class SpecialAssignmentController extends Controller
                 'unallocated'  => $unallocated,
             ],
             'lines'   => $lines,
+            'addable' => $addable,
         ]);
+    }
+
+    /**
+     * Add an "add when needed" tariff item (a Penalty Fee) to one bill.
+     *
+     * The amount is the tariff's, never the browser's, and is copied onto the
+     * line like every other bill line. The bill's total grows by it.
+     */
+    public function addBillItem(Request $request, int $id)
+    {
+        $request->validate(['item_id' => 'required|integer']);
+
+        $bill = \App\Models\SpaBill::with('lines')->findOrFail($id);
+        $item = \App\Models\SpaBillItem::onDemand()->firstWhere('id', (int) $request->item_id);
+
+        if ($bill->status === 'paid') {
+            return response()->json(['success' => false, 'message' => 'This bill is fully paid. Nothing can be added to it.'], 422);
+        }
+        if (! $item) {
+            return response()->json(['success' => false, 'message' => 'That item cannot be added to a bill.'], 422);
+        }
+        if ((float) $item->amount <= 0) {
+            return response()->json([
+                'success' => false,
+                'message' => "{$item->name} has no amount yet. Set it on System Admin → Configurable Entries → SPAS Bill Items.",
+            ], 422);
+        }
+        if ($bill->lines->contains(fn ($line) => (int) $line->spa_bill_item_id === (int) $item->id)) {
+            return response()->json(['success' => false, 'message' => "{$item->name} is already on this bill."], 422);
+        }
+
+        DB::connection('sqlsrv')->transaction(function () use ($bill, $item) {
+            \App\Models\SpaBillLine::create([
+                'spa_bill_id'      => $bill->id,
+                'spa_bill_item_id' => $item->id,
+                'name'             => $item->name,
+                'amount'           => $item->amount,
+            ]);
+
+            $bill->update(['amount' => round((float) $bill->amount + (float) $item->amount, 2)]);
+            $this->refreshSpaBillStatus($bill);
+            app(\App\Services\Billing\Modules\SpasBillMirror::class)->sync($bill->fresh(), (string) (auth()->user()->name ?? auth()->id()));
+        });
+
+        app(\App\Services\AuditService::class)->logAction(
+            'Bill Item Added', 'SpaBill', $bill->id, null,
+            ['item' => $item->name, 'amount' => (float) $item->amount],
+            "{$item->name} of ₦" . number_format((float) $item->amount, 2) . " added to bill {$bill->reference_id}."
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => "{$item->name} of ₦" . number_format((float) $item->amount, 2) . " added to {$bill->reference_id}.",
+        ]);
+    }
+
+    /**
+     * Take an added-when-needed item back off a bill — for one added by mistake.
+     * Only while nothing has been collected against it; once paid it is history.
+     */
+    public function removeBillItem(Request $request, int $id)
+    {
+        $request->validate(['line_id' => 'required|integer']);
+
+        $bill = \App\Models\SpaBill::with('lines')->findOrFail($id);
+        $line = $bill->lines->firstWhere('id', (int) $request->line_id);
+        $onDemandIds = \App\Models\SpaBillItem::onDemand()->pluck('id')->map(fn ($v) => (int) $v)->all();
+
+        if (! $line || ! in_array((int) $line->spa_bill_item_id, $onDemandIds, true)) {
+            return response()->json(['success' => false, 'message' => 'Only an item added when needed can be taken off a bill.'], 422);
+        }
+        if ($bill->status === 'paid'
+            || \App\Models\SpaPaymentLine::where('spa_bill_line_id', $line->id)->sum('amount_paid') > 0) {
+            return response()->json(['success' => false, 'message' => "Payment has been recorded against {$line->display_name}, so it stays on the bill."], 422);
+        }
+
+        DB::connection('sqlsrv')->transaction(function () use ($bill, $line) {
+            $line->delete();
+            $bill->update(['amount' => max(0, round((float) $bill->amount - (float) $line->amount, 2))]);
+            $this->refreshSpaBillStatus($bill);
+            app(\App\Services\Billing\Modules\SpasBillMirror::class)->sync($bill->fresh(), (string) (auth()->user()->name ?? auth()->id()));
+        });
+
+        app(\App\Services\AuditService::class)->logAction(
+            'Bill Item Removed', 'SpaBill', $bill->id,
+            ['item' => $line->name, 'amount' => (float) $line->amount], null,
+            "{$line->name} of ₦" . number_format((float) $line->amount, 2) . " taken off bill {$bill->reference_id}."
+        );
+
+        return response()->json(['success' => true, 'message' => "{$line->display_name} taken off {$bill->reference_id}."]);
+    }
+
+    /** Status from what has been paid against the bill's (possibly changed) total. */
+    private function refreshSpaBillStatus(\App\Models\SpaBill $bill): void
+    {
+        $paid = (float) \App\Models\SpaPayment::where('spa_bill_id', $bill->id)->sum('amount_paid');
+        $bill->update(['status' => $paid <= 0 ? 'unpaid' : ($paid >= (float) $bill->amount ? 'paid' : 'partial')]);
     }
 
     /**
@@ -1579,6 +2071,12 @@ class SpecialAssignmentController extends Controller
      */
     public function recordBillPayment(Request $request)
     {
+        // A bill handed to KLAES REV-M is paid there (user decision, 2026-10-19).
+        if ($revm = \App\Services\Billing\Modules\SpasBillMirror::inBillMaster((int) $request->input('spa_bill_id'))->first()) {
+            return response()->json(['success' => false,
+                'message' => "This bill is paid under KLAES REV-M → Contravention Bill ({$revm->bill_ref_id})."], 422);
+        }
+
         $request->validate([
             'spa_bill_id'          => 'required|exists:sqlsrv.spa_bills,id',
             'payment_date'         => 'required|date',
@@ -1666,6 +2164,14 @@ class SpecialAssignmentController extends Controller
     }
 
     /** Printable receipt for one payment, itemised as it was collected. */
+    /** The printed BILL (what is owed) — Generate Bill on the Bills page. */
+    public function printBill(int $id)
+    {
+        $bill = \App\Models\SpaBill::with(['application', 'lines'])->findOrFail($id);
+
+        return view('special_assignment.bills.bill', compact('bill'));
+    }
+
     public function printBillReceipt(int $id)
     {
         $payment = \App\Models\SpaPayment::with(['lines', 'bill.application', 'bill.lines'])->findOrFail($id);
@@ -1775,41 +2281,237 @@ class SpecialAssignmentController extends Controller
      *         could not be sent" — which is unactionable on a production box
      *         where the log is not to hand.
      */
+    /**
+     * The ⋮ action menu on a Notice-page row.
+     *
+     * Each item is ['label' => .., 'class' => js-hook class, 'data' => [..]] for a
+     * button, ['label' => .., 'href' => ..] for a link (opens in a new tab), or
+     * ['label' => .., 'disabled' => true] for an explanatory greyed item. The page
+     * script opens the menu and handles the hook classes.
+     */
+    private function noticeActionMenu(array $items): string
+    {
+        $base = 'block w-full text-left px-3 py-2 text-xs ';
+        $html = '';
+
+        foreach ($items as $item) {
+            $label = e($item['label']);
+
+            if (! empty($item['disabled'])) {
+                $html .= '<span class="'.$base.'text-gray-400 cursor-default">'.$label.'</span>';
+            } elseif (! empty($item['href'])) {
+                $html .= '<a href="'.e($item['href']).'" target="_blank" rel="noopener" class="'.$base.e($item['tone'] ?? 'text-gray-700').' hover:bg-gray-50">'.$label.'</a>';
+            } else {
+                $attrs = '';
+                foreach ($item['data'] ?? [] as $key => $value) {
+                    $attrs .= ' data-'.$key.'="'.e((string) $value).'"';
+                }
+                $html .= '<button type="button" class="'.$base.e($item['class']).' '.($item['tone'] ?? 'text-gray-700').' hover:bg-gray-50"'.$attrs.'>'.$label.'</button>';
+            }
+        }
+
+        return '<div class="relative inline-block">'
+            . '<button type="button" class="btn-notice-menu p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-700" title="Actions">'
+            . '<svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>'
+            . '</button>'
+            . '<div class="notice-menu hidden w-52 bg-white border border-gray-200 rounded-lg shadow-lg overflow-hidden py-1">'.$html.'</div>'
+            . '</div>';
+    }
+
+    private function noticeHasResponse(SpaNotice $notice): bool
+    {
+        return \App\Models\SpaNoticeResponse::supported()
+            && \App\Models\SpaNoticeResponse::where('spa_notice_id', $notice->id)->exists();
+    }
+
+    /** Menu items for the allottee's response to a First Serve. */
+    private function noticeResponseItems(SpaNotice $notice, bool $responded): array
+    {
+        if (! \App\Models\SpaNoticeResponse::supported()) {
+            return [];
+        }
+
+        return $responded
+            ? [
+                ['label' => 'View / edit response', 'href' => route('special-assignment.notice.response', $notice->id), 'tone' => 'text-green-700 font-semibold'],
+                ['label' => 'Print response', 'href' => route('special-assignment.notice.response.print', $notice->id)],
+              ]
+            : [
+                ['label' => 'Record response', 'href' => route('special-assignment.notice.response', $notice->id), 'tone' => 'text-[rgb(140,144,8)] font-semibold'],
+                ['label' => 'Print blank response form', 'href' => route('special-assignment.notice.response.print', [$notice->id, 'blank' => 1])],
+              ];
+    }
+
+    /** The printable notice letter for one First or Second Serve. */
+    /**
+     * Batch print: the selected 1st Serve notices in one document, one per
+     * sheet, in the order they were picked. Anything that is not a 1st Serve
+     * is left out and counted.
+     */
+    public function printNoticeBatch(Request $request)
+    {
+        $ids = collect((array) $request->input('ids', []))->map(fn ($id) => (int) $id)->filter()->unique()->take(500)->values();
+        abort_if($ids->isEmpty(), 422, 'Select at least one notice to print.');
+
+        $found   = SpaNotice::with('application')->whereIn('id', $ids)->where('notice_type', 'first')->get()->keyBy('id');
+        $notices = $ids->map(fn ($id) => $found->get($id))->filter()->values();
+        $skipped = $ids->count() - $notices->count();
+        abort_if($notices->isEmpty(), 404, 'None of the selected items is a 1st Serve notice.');
+
+        return view('special_assignment.notice.print_batch', compact('notices', 'skipped'));
+    }
+
+    public function printNotice(int $id)
+    {
+        $notice = SpaNotice::with('application')->findOrFail($id);
+
+        return view('special_assignment.notice.print', compact('notice'));
+    }
+
+    // ── Allottee's response to a First Serve ─────────────────────────────────
+    // Keyed in from the Ministry's paper form (docs/templates/SPAS_Notice_Response.html).
+
+    /** The response form: new, prefilled from the notice and its record, or the saved one. */
+    public function noticeResponse(int $id)
+    {
+        $notice = SpaNotice::with('application')->findOrFail($id);
+        abort_unless(\App\Models\SpaNoticeResponse::supported(), 503, 'The notice response table has not been set up yet.');
+
+        $response = \App\Models\SpaNoticeResponse::where('spa_notice_id', $notice->id)->first()
+            ?? new \App\Models\SpaNoticeResponse($this->noticeResponseDefaults($notice));
+
+        $PageTitle       = 'Special Assignment – Notice Response';
+        $PageDescription = "Allottee's Response Form to Notice of Contravention of Land Use";
+
+        return view('special_assignment.notice.response', compact('notice', 'response', 'PageTitle', 'PageDescription'));
+    }
+
+    public function saveNoticeResponse(Request $request, int $id)
+    {
+        $notice = SpaNotice::findOrFail($id);
+        abort_unless(\App\Models\SpaNoticeResponse::supported(), 503, 'The notice response table has not been set up yet.');
+
+        $options = implode(',', array_keys(\App\Models\SpaNoticeResponse::OPTIONS));
+        $data = $request->validate([
+            'reference_no'         => 'nullable|string|max:100',
+            'original_notice_date' => 'nullable|date',
+            'response_date'        => 'required|date',
+            'allottee_name'        => 'required|string|max:255',
+            'allottee_address'     => 'nullable|string|max:500',
+            'phone'                => 'nullable|string|max:30',
+            'email'                => 'nullable|email|max:150',
+            'representative_name'  => 'nullable|string|max:255',
+            'plot_number'          => 'nullable|string|max:100',
+            'location'             => 'nullable|string|max:500',
+            'approved_land_use'    => 'nullable|string|max:255',
+            'current_land_use'     => 'nullable|string|max:255',
+            'response_option'      => "required|in:$options",
+            'appeal_grounds'       => 'nullable|required_if:response_option,appeal|string|max:5000',
+            'other_details'        => 'nullable|required_if:response_option,other|string|max:5000',
+            'declaration_signed'   => 'nullable|boolean',
+            'allottee_signed_date' => 'nullable|date',
+            'received_by'          => 'nullable|string|max:255',
+            'receiver_designation' => 'nullable|string|max:255',
+            'date_received'        => 'nullable|date',
+            'time_received'        => 'nullable|string|max:10',
+            'action_remarks'       => 'nullable|string|max:5000',
+            'director_decision'    => 'nullable|in:'.implode(',', array_keys(\App\Models\SpaNoticeResponse::DECISIONS)),
+            'referred_to'          => 'nullable|required_if:director_decision,referred|string|max:255',
+            'director_date'        => 'nullable|date',
+            'attachments'          => 'nullable|array',
+            'attachments.*'        => 'in:'.implode(',', array_keys(\App\Models\SpaNoticeResponse::ATTACHMENTS)),
+        ], [
+            'appeal_grounds.required_if' => 'Give the grounds of the explanation / appeal.',
+            'other_details.required_if'  => 'Specify the response under Option 5: Other.',
+            'referred_to.required_if'    => 'Say who the file was referred to.',
+        ]);
+
+        // Grounds/details only belong to their own option.
+        if ($data['response_option'] !== 'appeal') $data['appeal_grounds'] = null;
+        if ($data['response_option'] !== 'other')  $data['other_details']  = null;
+        if (($data['director_decision'] ?? null) !== 'referred') $data['referred_to'] = null;
+
+        $data['declaration_signed'] = $request->boolean('declaration_signed');
+        $data['attachments']        = array_values($data['attachments'] ?? []);
+
+        $actor    = auth()->user()->name ?? null;
+        $response = \App\Models\SpaNoticeResponse::firstOrNew(['spa_notice_id' => $notice->id]);
+        $isNew    = ! $response->exists;
+
+        $response->fill($data + [
+            'spa_application_id' => $notice->spa_application_id,
+            'file_number'        => $notice->file_number,
+        ]);
+        $response->updated_by = $actor;
+        if ($isNew) $response->created_by = $actor;
+        $response->save();
+
+        // The notice itself now reads "responded"; the automatic Second Serve
+        // skips it (spa:trigger-second-service), since it is owed only when
+        // there is no response.
+        if ($notice->status !== 'responded') {
+            $notice->update(['status' => 'responded']);
+        }
+
+        return redirect()->route('special-assignment.notice.response', $notice->id)
+            ->with('success', $isNew ? 'Response recorded. The automatic Second Serve will not be sent for this notice.' : 'Response updated.');
+    }
+
+    /** The response form printed: filled in, or blank (?blank=1) to hand to the allottee. */
+    public function printNoticeResponse(Request $request, int $id)
+    {
+        $notice = SpaNotice::with('application')->findOrFail($id);
+        $blank  = $request->boolean('blank');
+
+        $response = ! $blank && \App\Models\SpaNoticeResponse::supported()
+            ? \App\Models\SpaNoticeResponse::where('spa_notice_id', $notice->id)->first()
+            : null;
+
+        // A blank form still carries the notice's own particulars.
+        $prefill = (object) ($response ? $response->toArray() : $this->noticeResponseDefaults($notice));
+        if ($response) {
+            foreach (['original_notice_date', 'response_date', 'allottee_signed_date', 'date_received', 'director_date'] as $d) {
+                $prefill->{$d} = $response->{$d};
+            }
+            $prefill->attachments = (array) $response->attachments;
+        } else {
+            $prefill->response_date = null;
+        }
+
+        return view('special_assignment.notice.response_print', [
+            'notice' => $notice, 'r' => $prefill, 'filled' => (bool) $response,
+        ]);
+    }
+
+    /** What the form can be prefilled with from the notice and its land record. */
+    private function noticeResponseDefaults(SpaNotice $notice): array
+    {
+        $app = $notice->application;
+
+        return [
+            'spa_notice_id'        => $notice->id,
+            'reference_no'         => $notice->file_number,
+            'original_notice_date' => $notice->served_date ?? $notice->created_at,
+            'response_date'        => now(),
+            'allottee_name'        => $notice->recipient_name ?: ($app->owner_name ?? null),
+            'allottee_address'     => $app ? collect([$app->location, collect([$app->district, $app->lga])->filter()->implode(', ')])
+                                              ->filter()->unique()->implode(', ') : null,
+            'phone'                => $notice->phone ?: ($app->phone ?? null),
+            'location'             => $app->location ?? null,
+            'approved_land_use'    => $app ? ($app->proposed_use ?: $app->land_use_type) : null,
+            'current_land_use'     => $app->existing_use ?? null,
+            'received_by'          => auth()->user()->name ?? null,
+            'receiver_designation' => auth()->user()->rank ?? null,
+            'date_received'        => now(),
+            'time_received'        => now()->format('H:i'),
+            'attachments'          => [],
+        ];
+    }
+
     private function sendNoticeSms(string $phone, string $name, string $type, ?string $fileNo): array
     {
-        // Resolve per call: lastStatusCode()/lastFailureReason() describe the most
-        // recent send on that instance, so a shared singleton would report stale state.
-        $sms = new BulkSmsNgService();
-
-        try {
-            $sent = $sms->send($phone, SpaNotice::smsBody($type));
-
-            if (!$sent) {
-                Log::warning('SPAS: notice SMS not sent', [
-                    'phone'     => $phone,
-                    'file_no'   => $fileNo,
-                    'recipient' => $name,
-                    'type'      => $type,
-                    'code'      => $sms->lastStatusCode(),
-                    'reason'    => $sms->lastFailureReason(),
-                ]);
-            }
-
-            return [
-                'sent'   => $sent,
-                'code'   => $sms->lastStatusCode(),
-                'reason' => $sent ? null : ($sms->lastFailureReason() ?? 'unknown gateway failure'),
-            ];
-        } catch (\Throwable $e) {
-            Log::warning('SPAS: SMS send failed', [
-                'phone'     => $phone,
-                'file_no'   => $fileNo,
-                'recipient' => $name,
-                'type'      => $type,
-                'error'     => $e->getMessage(),
-            ]);
-
-            return ['sent' => false, 'code' => null, 'reason' => 'exception: '.$e->getMessage()];
-        }
+        // One implementation for the screen, the automatic first serve and the
+        // backfill command — see App\Services\SpaNoticeService.
+        return app(\App\Services\SpaNoticeService::class)->sendSms($phone, $name, $type, $fileNo);
     }
 }

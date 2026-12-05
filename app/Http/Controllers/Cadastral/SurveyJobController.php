@@ -6,11 +6,15 @@ use App\Http\Controllers\Controller;
 use App\Models\Cadastral\CadastralIndexCard;
 use App\Models\Cadastral\CadastralSurveyJob;
 use App\Models\Cadastral\CadastralSurveyor;
+use App\Models\Survey\SurveyBeaconRequest;
 use App\Http\Controllers\Cadastral\Concerns\LocksFileValues;
 use App\Services\AuditService;
 use App\Services\Cadastral\CadastralAddress;
 use App\Services\Cadastral\CadastralRegistryLookup;
 use App\Services\Cadastral\SurveyJobNumberGenerator;
+use App\Services\Survey\BeaconRequests;
+use App\Services\Survey\ItsBeacons;
+use App\Services\Survey\SurveySettings;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -99,48 +103,51 @@ class SurveyJobController extends Controller
             'stats'             => $stats,
             'surveyors'         => $surveyors,
             'formatUnconfirmed' => $this->numbers->formatIsPlaceholder(),
+            'nextJobNumber'     => $this->numbers->previewJobNumber(),
         ]);
     }
 
     /**
      * Register a job and allocate its number in one transaction.
      *
-     * The number is allocated at creation rather than at issue: a job with no
-     * number cannot be referred to on paper, and the registry works on paper.
+     * A job is its scope and the survey's location (user, 2026-10-12); the
+     * surveyor and the file are both attached later, at Assign to Surveyor
+     * (I to S). The number is allocated now rather than at issue: a job with no
+     * number cannot be referred to on paper.
      */
     public function store(Request $r)
     {
-        $file = $this->requireIndexedFile($r->input('file_indexing_id'));
+        $data = $this->jobDetails($r);
 
-        $this->lockFromFile($r, self::FILE_FIELDS, $this->latestRegisteredReceipt($file['file_number']), $file['id'], [
-            'file_number' => $file['file_number'],
-        ]);
-
-        $data = $this->validated($r);
-
-        [$job, $synced] = DB::connection('sqlsrv')->transaction(function () use ($data) {
+        $job = DB::connection('sqlsrv')->transaction(function () use ($data) {
             $data['job_number'] = $this->numbers->nextJobNumber();
+            $data['status'] = 'Draft';
 
-            $this->snapshotSurveyor($data);
-
-            $job = CadastralSurveyJob::create($data);
-
-            return [$job, $this->syncCard($job)];
+            return CadastralSurveyJob::create($data);
         });
 
         $this->log('CADASTRAL_SURVEY_JOB_CREATED', $job);
 
-        $warning = $this->numbers->formatIsPlaceholder()
-            ? ' The job-number format is still the unconfirmed placeholder — confirm it with the Surveyor-General before issuing in bulk.'
-            : '';
+        return back()->with('success', "Survey job {$job->job_number} registered. "
+            . 'Attach it to a file and a surveyor at Assign to Surveyor (I to S).');
+    }
 
-        return back()->with('success', "Survey job {$job->job_number} registered for {$job->file_number}.{$synced}{$warning}");
+    /**
+     * A job in the Job Book: its scope only. No location of its own (transcript, 2026-10-16):
+     * it takes the file's location when AD Cad Info attaches it to the file's field jacket.
+     */
+    private function jobDetails(Request $r): array
+    {
+        $data = $r->validate(['job_scope' => 'nullable|string|max:8000']);
+
+        return ['job_scope' => trim((string) ($data['job_scope'] ?? '')) ?: null];
     }
 
     public function edit(CadastralSurveyJob $surveyJob)
     {
-        // The file is fixed; the picker shows it locked, as update() re-reads it.
-        $indexingId = $this->indexingIdFor($surveyJob->file_number);
+        // The file is fixed; the picker shows it locked, as update() re-reads it. A job not yet
+        // attached to a file has none.
+        $indexingId = $surveyJob->file_number ? $this->indexingIdFor($surveyJob->file_number) : null;
 
         return view('cadastral_module.information.survey_job_register', [
             'picked'            => $indexingId ? $this->lookup->resolveFile(['file_indexing_id' => $indexingId, 'scope' => 'indexed']) : null,
@@ -156,11 +163,24 @@ class SurveyJobController extends Controller
             return back()->with('error', "{$surveyJob->job_number} is {$surveyJob->status} and can no longer be edited.");
         }
 
+        // Not attached yet: its scope only; the file (and its location) and surveyor come at I to S.
+        if (! $surveyJob->file_number) {
+            $surveyJob->update($this->jobDetails($r));
+
+            return back()->with('success', "{$surveyJob->job_number} updated.");
+        }
+
         // The file number is the job's own; what its file supplies is re-read.
         $this->lockFromFile($r, self::FILE_FIELDS, $this->latestRegisteredReceipt($surveyJob->file_number),
             $this->indexingIdFor($surveyJob->file_number), ['file_number' => $surveyJob->file_number]);
 
         $data = $this->validated($r, $surveyJob);
+
+        // A job commissioned with a Cadastral Department field jacket keeps its
+        // surveyor; changing it is a reassignment on the jacket, with a reason.
+        if ($surveyJob->field_jacket_no && (int) ($data['cadastral_surveyor_id'] ?? 0) !== (int) $surveyJob->cadastral_surveyor_id) {
+            return back()->withInput()->with('error', "{$surveyJob->job_number} belongs to field jacket {$surveyJob->field_jacket_no}; reassign the surveyor on the jacket.");
+        }
 
         $this->snapshotSurveyor($data);
 
@@ -190,9 +210,18 @@ class SurveyJobController extends Controller
             'its_instructions.required' => 'The instruction text is required.',
         ]);
 
+        if (! $surveyJob->file_number) {
+            return back()->with('error', "{$surveyJob->job_number} is not attached to a file yet. Attach it at Assign to Surveyor (I to S), where the I to S is issued.");
+        }
+
         if ($surveyJob->hasInstruction()) {
             return back()->with('error',
                 "{$surveyJob->job_number} already carries instruction {$surveyJob->its_number}.");
+        }
+
+        // Issued from the file's workflow page, where it ticks the I to S task.
+        if ($surveyJob->field_jacket_no) {
+            return back()->with('error', "{$surveyJob->job_number} belongs to field jacket {$surveyJob->field_jacket_no}; issue its I to S from the file's Cadastral Department page.");
         }
 
         $surveyor = $surveyJob->surveyor;
@@ -225,6 +254,47 @@ class SurveyJobController extends Controller
         $this->log('CADASTRAL_ITS_ISSUED', $job);
 
         return back()->with('success', "Instruction {$job->its_number} issued to {$surveyor->display_name}.{$synced}");
+    }
+
+    /** Survey type and beacons on the job, as on Survey's own I to S (CR 03112026). */
+    public function surveyDetails(Request $r, CadastralSurveyJob $surveyJob)
+    {
+        if (in_array($surveyJob->status, ['Accepted', 'Cancelled'], true)) {
+            return back()->with('error', "{$surveyJob->job_number} is {$surveyJob->status} and can no longer be edited.");
+        }
+        $data = $r->validate([
+            'survey_type'       => 'nullable|string|max:100',
+            'survey_type_other' => 'required_if:survey_type,Other|nullable|string|max:100',
+            'beacon_numbers'    => 'nullable|string|max:8000',
+        ], ['survey_type_other.required_if' => 'Survey Type is Other: please specify it.']);
+
+        DB::connection('sqlsrv')->transaction(function () use ($surveyJob, $data) {
+            $surveyJob->update(['survey_type' => SurveySettings::surveyTypeValue($data['survey_type'] ?? null, $data['survey_type_other'] ?? null)]);
+            app(ItsBeacons::class)->save($data['beacon_numbers'] ?? null, $surveyJob->surveyor_name, 'cadastral_survey_job_id', $surveyJob->id);
+        });
+
+        return back()->with('success', "{$surveyJob->job_number}: survey type and beacons saved.");
+    }
+
+    /** Request for Beacons to the SG from the Cadastral I to S (user, 2026-11-05). */
+    public function requestBeacons(Request $r, CadastralSurveyJob $surveyJob)
+    {
+        $data = $r->validate([
+            'quantity' => 'required|integer|min:1',   // no upper limit (user, 2026-11-19)
+            'remarks'  => 'nullable|string|max:2000',
+        ], ['quantity.required' => 'Enter the number of beacons.']);
+
+        $request = app(BeaconRequests::class)->fromCadastralJob($surveyJob, (int) $data['quantity'], trim((string) ($data['remarks'] ?? '')) ?: null);
+
+        return back()->with('success', "Request {$request->request_no} sent to the Surveyor General.");
+    }
+
+    public function acceptBeacons(CadastralSurveyJob $surveyJob, int $beaconRequest)
+    {
+        $request = SurveyBeaconRequest::where('cadastral_survey_job_id', $surveyJob->id)->findOrFail($beaconRequest);
+        app(BeaconRequests::class)->accept($request);
+
+        return back()->with('success', "{$request->request_no} accepted.");
     }
 
     public function printIts(CadastralSurveyJob $surveyJob)
@@ -296,6 +366,10 @@ class SurveyJobController extends Controller
      */
     private function syncCard(CadastralSurveyJob $job): string
     {
+        if (! $job->file_number) {
+            return '';   // not attached to a file yet
+        }
+
         $card = $job->cadastral_index_card_id
             ? CadastralIndexCard::find($job->cadastral_index_card_id)
             : CadastralIndexCard::where('file_number', $job->file_number)->first();
@@ -345,7 +419,7 @@ class SurveyJobController extends Controller
                 $job->id,
                 null,
                 ['job_number' => $job->job_number, 'its_number' => $job->its_number, 'status' => $job->status],
-                "{$job->job_number} ({$job->file_number})"
+                "{$job->job_number} (" . ($job->file_number ?: 'no file yet') . ")"
             );
         } catch (\Throwable $e) {
             Log::warning('Cadastral survey job audit failed: ' . $e->getMessage(), ['job_id' => $job->id]);

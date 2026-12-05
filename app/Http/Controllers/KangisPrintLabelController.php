@@ -723,8 +723,11 @@ $query = KangisPrintLabelBatch::with(['creator'])
             ->withCount('batchItems')
             ->where('status', '!=', KangisPrintLabelBatch::STATUS_PENDING);
 
+            // Search by Registry Batch No (sys_batch_no), not the generated batch number (user, 2026-12-01). Exact: 7 is
+            // batch 7, not 17 or 70. Anything that is not a number finds nothing.
             if ($request->filled('search')) {
-                $query->where('batch_number', 'like', '%' . $request->search . '%');
+                $term = trim((string) $request->search);
+                ctype_digit($term) ? $query->where('sys_batch_no', (int) $term) : $query->whereRaw('1 = 0');
             }
 
             if ($request->filled('date_from')) {

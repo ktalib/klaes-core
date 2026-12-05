@@ -5,8 +5,8 @@
         <label>Scheme Type</label>
         <select name="scheme">
             <option value="">All</option>
-            <option value="monetary" @selected(request('scheme')==='monetary')>Monetary</option>
-            <option value="land" @selected(request('scheme')==='land')>Land-for-Land</option>
+            <option value="monetary" @selected(request('scheme')==='monetary')>Monetary Compensation</option>
+            <option value="land" @selected(request('scheme')==='land')>Land to Land</option>
         </select>
     </div>
     <div class="form-group">
@@ -35,9 +35,9 @@
 <div class="section-cards">
     <div class="section-card">
         <div class="section-icon"><i class="fas fa-money-bill-wave"></i></div>
-        <h4>Monetary Disbursed</h4>
+        <h4>Monetary Compensation Disbursed</h4>
         <div class="stat">&#8358;{{ number_format($totals['monetary_cash'], 2) }}</div>
-        <p>Cash for trees &middot; {{ number_format($byScheme['monetary'] ?? 0) }} case(s)</p>
+        <p>Monetary Compensation &middot; {{ number_format($byScheme['monetary'] ?? 0) }} case(s)</p>
     </div>
     <div class="section-card">
         <div class="section-icon"><i class="fas fa-map"></i></div>
@@ -59,26 +59,27 @@
     <div class="table-scroll">
         <table>
             <thead>
-                <tr><th>Case</th><th>Project</th><th>Scheme</th><th>Location</th>
+                <tr><th>S/N</th><th>Case</th><th>Project</th><th>Scheme</th><th>Location</th>
                     <th>Area (Ha)</th><th>Status</th><th>Registered</th></tr>
             </thead>
             <tbody>
                 @forelse ($rows as $c)
                     <tr>
+                        <td>{{ $rows->firstItem() + $loop->index }}</td>
                         <td><strong>{{ $c->case_ref }}</strong></td>
                         <td>{{ $c->project->name ?? '—' }}</td>
                         <td>
                             <span class="status-badge {{ $c->isMonetary() ? 'active' : 'completed' }}">
-                                <span class="dot"></span>{{ $c->isMonetary() ? 'Monetary' : 'Land-for-Land' }}
+                                <span class="dot"></span>{{ $c->isMonetary() ? 'Monetary Compensation' : 'Land to Land' }}
                             </span>
                         </td>
                         <td>{{ $c->property_location ?: '—' }}</td>
-                        <td>{{ $c->area_ha !== null ? number_format((float) $c->area_ha, 2) : '—' }}</td>
+                        <td>{{ $c->area_ha !== null ? number_format((float) $c->area_ha, 4) : '—' }}</td>
                         <td>{{ $c->status }}</td>
                         <td>{{ optional($c->created_at)->format('Y-m-d') ?: '—' }}</td>
                     </tr>
                 @empty
-                    <tr><td colspan="7" style="text-align:center;padding:28px;color:var(--gray-500);">
+                    <tr><td colspan="8" style="text-align:center;padding:28px;color:var(--gray-500);">
                         No cases match these filters.
                     </td></tr>
                 @endforelse

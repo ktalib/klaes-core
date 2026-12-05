@@ -243,9 +243,9 @@
                             <input type="radio" name="batch_kind_ui" value="subdivision" checked
                                 class="batch-kind-radio mt-0.5 w-4 h-4 text-violet-600 focus:ring-violet-500 border-slate-300">
                             <span class="leading-snug">
-                                <span class="block text-sm font-bold text-slate-900">Subdivision batch</span>
+                                <span class="block text-sm font-bold text-slate-900">Mother file batch</span>
                                 <span class="block text-[11px] text-slate-500">
-                                    Pick a subdivided mother file; every commissioned child loads into the table.
+                                    Pick a mother file (Subdivision, Merger, Regrant, Change of Purpose, …); every commissioned child loads into the table.
                                 </span>
                             </span>
                         </label>
@@ -262,7 +262,7 @@
                     </div>
 
                     <p id="batch-mode-hint" class="hidden mt-3 text-xs text-violet-900 bg-white/70 border border-violet-200 rounded-lg px-3 py-2">
-                        Pick <span class="font-bold">Plot Subdivision</span> below, then select the mother file &mdash;
+                        Pick the <span class="font-bold">Application Type</span> below (Plot Subdivision, Plot Merger, Regrant, …), then select the mother file &mdash;
                         its children load into a table where you key only what differs between them.
                     </p>
 
@@ -403,7 +403,7 @@
                     <div class="px-5 py-4 border-b border-amber-200 bg-amber-50 flex items-center justify-between gap-4">
                         <div>
                             <h3 class="font-extrabold text-amber-950 text-sm">Remaining Files</h3>
-                            <p class="text-[11px] text-amber-800 mt-0.5">All children outside this batch. Available records can be added below; previously processed records stay visible for a complete count.</p>
+                            <p class="text-[11px] text-amber-800 mt-0.5">All children outside this batch. Available records can be added below; children recommended separately stay visible for a complete count but cannot be added.</p>
                         </div>
                         <span id="batch-remaining-count" class="px-2.5 py-1 rounded-full bg-white border border-amber-200 text-xs font-bold text-amber-800">0 of 0 remaining</span>
                     </div>
@@ -458,8 +458,7 @@
                         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
                             <i data-lucide="git-fork" class="h-4 w-4 text-violet-600 flex-shrink-0"></i>
                             <h3 id="batch-card-title" class="text-sm font-bold text-violet-900 uppercase tracking-tight">Children of</h3>
-                            <span id="batch-mother-label" class="font-mono font-black text-slate-900 text-sm">&mdash;</span>
-                            <span id="batch-children-count"
+                            <span id="batch-mother-label" class="font-mono font-black text-slate-900 text-sm">&mdash;</span>                            <span id="batch-children-count"
                                 class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-violet-600 text-white">0 children</span>
                             <span id="batch-saved-remaining-count" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">0 remaining</span>
                             <span id="batch-saved-rofo-count" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-600">0 RoFO generated</span>
@@ -467,6 +466,10 @@
                             <div class="ml-auto flex items-center gap-2">
                                 {{-- Apply-to-all lives in the toolbar rather than as a row wedged
                                      into the table body, which broke the row rhythm. --}}
+                                {{-- Shown when the selected files mix land uses (CR 30102026 item 24). --}}
+                                <span id="batch-mixed-landuse-note" class="hidden items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                                    <i data-lucide="alert-triangle" class="h-3.5 w-3.5"></i> Mixed land uses: Apply to all is off
+                                </span>
                                 <button type="button" id="batch-apply-all" disabled
                                     class="px-3 py-1.5 text-[11px] font-bold bg-violet-600 text-white rounded-lg hover:bg-violet-700 disabled:opacity-40 disabled:cursor-not-allowed transition inline-flex items-center gap-1.5">
                                     <i data-lucide="arrow-down-to-line" class="h-3.5 w-3.5"></i>
@@ -526,10 +529,10 @@
                                 <col id="batch-colgroup-src" style="width: 50px">
                                 <col style="width: 250px">
                                 <col style="width: 120px">
-                                <col style="width: 168px">
                                 <col style="width: 116px">
                                 <col style="width: 112px">
                                 <col style="width: 146px">
+                                <col style="width: 168px">
                                 <col style="width: 146px">
                                 <col style="width: 186px">
                             </colgroup>
@@ -541,12 +544,12 @@
                             <thead class="sticky top-0 z-10">
                                 <tr id="batch-band-header" class="bg-slate-100 border-b border-slate-200 text-[9px] font-black uppercase tracking-widest">
                                     <th class="bg-slate-100" colspan="3"></th>
-                                    <th class="px-2 py-2 bg-amber-100/80 text-amber-900 text-center whitespace-nowrap" colspan="5">
+                                    <th class="px-2 py-2 bg-amber-100/80 text-amber-900 text-center whitespace-nowrap" colspan="4">
                                         <span class="inline-flex items-center gap-1.5">
                                             <i data-lucide="lock" class="h-3 w-3"></i> Never copied
                                         </span>
                                     </th>
-                                    <th class="px-2 py-2 bg-sky-100/80 text-sky-900 text-center whitespace-nowrap batch-group-split" colspan="3">
+                                    <th class="px-2 py-2 bg-sky-100/80 text-sky-900 text-center whitespace-nowrap batch-group-split" colspan="4">
                                         <span class="inline-flex items-center gap-1.5">
                                             <i data-lucide="arrow-down-to-line" class="h-3 w-3"></i> Copied from the source row
                                         </span>
@@ -567,10 +570,9 @@
                                     <th id="batch-col-src" class="px-1 py-3 text-center w-10 bg-slate-50 text-violet-700" title="Which row Apply-to-all copies from">Src</th>
 
                                     {{-- Left bank: per-plot. Nothing here is copied by the
-                                         toolbar Apply-to-all — but four of these columns do
-                                         sometimes repeat across a whole batch (one address for
-                                         a family allocation, one plot series, one land use and
-                                         purpose for a whole layout), so each carries its own
+                                         toolbar Apply-to-all — but three of these columns do
+                                         sometimes repeat across a whole batch (one plot series,
+                                         one land use and purpose for a whole layout), so each carries its own
                                          opt-in Apply button, sitting above its label so the
                                          labels themselves stay on one line together. It only
                                          ever fires on a deliberate click, one column at a
@@ -590,10 +592,6 @@
                                         @include('land_recommendations.partials.batch_col_apply', ['f' => 'plot_number', 'label' => 'Plot No'])
                                         <span class="block min-h-[26px]">Plot No</span>
                                     </th>
-                                    <th class="px-2 py-3 align-bottom w-[168px] bg-amber-50/70 text-amber-900">
-                                        @include('land_recommendations.partials.batch_col_apply', ['f' => 'applicant_address', 'label' => 'Applicant Address'])
-                                        <span class="block min-h-[26px]">Applicant Address</span>
-                                    </th>
                                     <th class="px-2 py-3 align-bottom w-[116px] bg-amber-50/70 text-amber-900">
                                         @include('land_recommendations.partials.batch_col_apply', ['f' => 'land_use_id', 'label' => 'Land Use'])
                                         <span class="block min-h-[26px]">Land Use</span>
@@ -603,11 +601,17 @@
                                         <span class="block min-h-[26px]">Purpose</span>
                                     </th>
 
-                                    {{-- Right bank: copied. The two sky columns are copied only
-                                         into rows left blank, which the tint carries. --}}
+                                    {{-- Right bank: copied. Applicant Name, Applicant Address and
+                                         Location are copied only into rows left blank. Applicant
+                                         Address moved here from the left bank (user 2026-11-03):
+                                         the children of one mother share a correspondence address. --}}
                                     <th class="px-2 py-3 align-bottom w-[146px] bg-sky-50/70 text-sky-900 batch-group-split">
                                         Applicant Name
-                                        <span class="block font-medium normal-case tracking-normal text-[9px] text-sky-600">if blank</span>
+                                        <span class="batch-copy-note block font-medium normal-case tracking-normal text-[9px] text-sky-600">if blank</span>
+                                    </th>
+                                    <th class="px-2 py-3 align-bottom w-[168px] bg-sky-50/70 text-sky-900">
+                                        Applicant Address
+                                        <span class="batch-copy-note block font-medium normal-case tracking-normal text-[9px] text-sky-600">if blank</span>
                                     </th>
                                     <th class="px-2 py-3 align-bottom w-[146px] bg-sky-50/70 text-sky-900">
                                         Location
@@ -717,7 +721,7 @@
                     @endphp
 
                     <!-- Recommendation Type Selection -->
-                    <div id="recommendation-type-block" class="bg-blue-50/30 border border-blue-100 rounded-xl p-6 col-span-2 transition-opacity {{ $lockRecType ? 'opacity-40 pointer-events-none' : '' }}">
+                    <div id="recommendation-type-block" class="bg-blue-50/30 border border-blue-100 rounded-xl p-6 col-span-2 transition-opacity {{ $batchEdit ? 'hidden' : '' }} {{ $lockRecType ? 'opacity-40 pointer-events-none' : '' }}">
                         <label class="block text-xs font-bold text-blue-700 uppercase tracking-wider mb-3">
                             Recommendation Type
                             @if($isOssRec)
@@ -751,7 +755,7 @@
                     </div>
 
                     <!-- Application Type -->
-                    <div id="application-type-card" class="bg-slate-50/60 border border-slate-200 rounded-xl p-6 col-span-2">
+                    <div id="application-type-card" class="bg-slate-50/60 border border-slate-200 rounded-xl p-6 col-span-2 {{ ($batchEdit ?? null) ? '' : 'hidden' }}">
                         <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
                             <div>
                                 <label class="block text-sm font-extrabold text-slate-900 uppercase tracking-wider">Application Type</label>
@@ -783,7 +787,7 @@
                                 <span class="text-sm text-slate-700 leading-snug">
                                     <span class="font-semibold text-slate-900">Print the standard Recommendation Type document</span>
                                     <span class="block text-xs text-slate-500">
-                                        Keeps the application type (and its Old File Number / extra fields) on the record,
+                                        Keeps the application type (and its Mother File No / extra fields) on the record,
                                         but prints the Direct / Conversion template instead of the application-type template.
                                     </span>
                                 </span>
@@ -799,6 +803,8 @@
                                     'Ministry of Works',
                                     'Change of Purpose',
                                     'Regrant',
+                                    'Reinstatement',
+                                    'Revocation',
                                 ] as $appType)
                                 <label class="flex items-center gap-3 cursor-pointer p-3 bg-white border border-slate-200 rounded-xl hover:border-blue-400 transition shadow-sm group">
                                     <input type="radio" name="application_type_radio" value="{{ $appType }}"
@@ -936,7 +942,7 @@
                              A second box asking for the same file number is the thing this
                              option must not become. --}}
                         <p id="subdivision-template-note" class="{{ $useSubdivisionTemplate ? '' : 'hidden' }} mt-4 rounded-lg bg-violet-100/70 px-3 py-2 text-[11px] font-semibold text-violet-900">
-                            Set the mother file in <span class="font-black uppercase tracking-wider">Mother File Number</span> below.
+                            Set the mother file in <span class="font-black uppercase tracking-wider">Grand Mother/Mother FileNo</span> below.
                             It does not have to be in the register &mdash; the file number selector's
                             <span class="font-black uppercase tracking-wider">Manual</span> method builds one from its parts.
                             It prints on the <span class="font-black uppercase tracking-wider">as per plan No.</span> line of the R of O.
@@ -950,7 +956,7 @@
                             {{-- Under Use Subdivision Template this same field IS the mother
                                  file number, so the heading says so rather than making the
                                  officer know that "old file number" means "mother" here. --}}
-                            <h3 class="text-sm font-bold text-amber-900 uppercase tracking-tight"><span id="atx-old-fileno-title">Old File Number</span> <span class="text-red-500">*</span></h3>
+                            <h3 class="text-sm font-bold text-amber-900 uppercase tracking-tight"><span id="atx-old-fileno-title">Grand Mother/Mother FileNo</span> <span class="text-red-500">*</span></h3>
                         </div>
                         <div class="flex gap-2 items-center" id="atx-old-fileno-manual">
                             {{-- readonly by default: an old file number is picked from the
@@ -958,7 +964,7 @@
                                  mother that is not indexed cannot be picked from anywhere. --}}
                             <input type="text" name="old_file_number" id="old_file_number" readonly
                                 value="{{ old('old_file_number', $recommendation->old_file_number ?? '') }}"
-                                placeholder="No old file number selected"
+                                placeholder="No mother file no selected"
                                 autocomplete="off"
                                 class="w-64 border border-amber-200 rounded-lg px-3 py-2.5 bg-white font-mono text-sm outline-none shadow-sm read-only:cursor-default focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 transition">
                             <button type="button" id="atx-old-fileno-pick"
@@ -990,7 +996,7 @@
                         <p class="mt-2 text-[11px] text-slate-500">
                             <span id="atx-old-fileno-help">The parent / previous file this <span id="atx-old-fileno-context">application</span> derives from.</span>
                             <span id="batch-mother-help" class="hidden">
-                                Only files that already have commissioned subdivision children are listed.
+                                Only files that already have children commissioned under the Application Type picked above are listed.
                             </span>
                             {{-- Shown in place of the help above while Use Subdivision Template
                                  is on: there, the field is typed into rather than picked. --}}
@@ -1000,6 +1006,29 @@
                                 It prints on the "as per plan No." line of the R of O.
                             </span>
                         </p>
+
+                        {{-- Brief Recommendation for the mother file. Shown once a mother is
+                             picked: download the memo here (it is filled in the browser, so
+                             leaving for Word loses nothing on this form), then upload the signed
+                             copy from the saved record or batch menu — approval waits for it. --}}
+                        <div id="brief-rec-section" class="hidden mt-4 rounded-xl border border-sky-200 bg-white px-4 py-3">
+                            <div class="flex flex-wrap items-center gap-3">
+                                <div class="h-9 w-9 shrink-0 rounded-lg bg-sky-100 flex items-center justify-center">
+                                    <i data-lucide="file-text" class="h-4 w-4 text-sky-700"></i>
+                                </div>
+                                <div class="min-w-0 flex-1">
+                                    <p class="text-sm font-black text-slate-900">Brief Recommendation</p>
+                                    <p class="text-[11px] text-slate-500">
+                                        For mother file <span id="brief-rec-mother" class="font-mono font-bold text-slate-800"></span>.
+                                        The children inherit this brief. Download it, sign it, and upload the signed copy from the record&rsquo;s menu after saving.
+                                    </p>
+                                </div>
+                                <button type="button" id="brief-rec-download"
+                                    class="shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold bg-sky-600 text-white rounded-lg hover:bg-sky-700 transition">
+                                    <i data-lucide="download" class="h-3.5 w-3.5"></i> Download Brief
+                                </button>
+                            </div>
+                        </div>
                     </div>
 
 
@@ -1133,7 +1162,7 @@
                                         class="w-full border border-slate-200 rounded-lg px-4 py-2.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
                                 </div>
                                 <div>
-                                    <label class="block text-xs font-semibold text-slate-500 uppercase mb-1.5">KAMMA Page</label>
+                                    <label class="block text-xs font-semibold text-slate-500 uppercase mb-1.5">KAMMA/Physical Planning Page</label>
                                     <input type="number" name="page_3" min="1"
                                         value="{{ old('page_3', $recommendation->page_3 ?? '') }}"
                                         class="w-full border border-slate-200 rounded-lg px-4 py-2.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
@@ -1380,6 +1409,11 @@
                                     @error('application_date')
                                         <p class="text-red-500 text-[10px] mt-1 font-semibold uppercase">{{ $message }}</p>
                                     @enderror
+                                    {{-- The date this batch edit opened with. updateBatch() compares it, so a
+                                         date the officer changed reaches issued files and one left alone does not. --}}
+                                    @if(!empty($batchEdit))
+                                        <input type="hidden" name="application_date_loaded" value="{{ $recommendation->application_date ? $recommendation->application_date->format('Y-m-d') : '' }}">
+                                    @endif
                                 </div>
                             </div>
                             <div data-batch-child>
@@ -1607,6 +1641,8 @@
                                     <p id="term_hint" class="mt-1 text-[11px] text-slate-400"></p>
                                 </div>
                             </div>
+                            {{-- Value and Time for completion side by side, one row (user, 2026-12-04). --}}
+                            <div class="grid grid-cols-2 gap-4">
                             <div>
                                 <label class="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Value for Proposed Dev. (₦):</label>
                                 <input type="number" step="0.01" name="development_value" value="{{ old('development_value', $recommendation->development_value ?? '') }}"
@@ -1638,6 +1674,7 @@
                                     </p>
                                 @endif
                             </div>
+                            </div>
                             <div class="grid grid-cols-2 gap-4">
                                 <div>
                                     <label class="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Ground Rent (₦):</label>
@@ -1659,13 +1696,17 @@
                                         $grUnitIsOther = filled($grUnit)
                                             && !in_array($grUnit, \App\Models\LandRecommendation::GROUND_RENT_UNITS, true);
                                     @endphp
-                                    <div class="flex gap-2">
+                                    {{-- Amount box at a fixed, readable width with the unit beside it (users,
+                                         2026-12-04): squeezed by the unit the figure could not be seen; full width
+                                         it was too long. --}}
+                                    <div class="flex flex-wrap items-center gap-2">
                                         <input type="number" step="0.01" name="ground_rent" value="{{ old('ground_rent', $recommendation->ground_rent ?? '') }}"
-                                            class="flex-1 min-w-0 border border-slate-200 rounded-lg px-4 py-2.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
+                                            placeholder="e.g. 46.41"
+                                            class="w-36 border border-slate-200 rounded-lg px-3 py-2.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
                                         {{-- Charged by: printed straight after the figure on the
                                              Recommendation and the RofO. --}}
-                                        <select name="ground_rent_unit" id="ground_rent_unit"
-                                            class="w-40 shrink-0 border border-slate-200 rounded-lg px-2 py-2.5 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
+                                        <select name="ground_rent_unit" id="ground_rent_unit" aria-label="Ground rent unit"
+                                            class="w-48 border border-slate-200 rounded-lg px-2 py-2.5 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
                                             <option value="">— Unit —</option>
                                             @foreach(\App\Models\LandRecommendation::GROUND_RENT_UNITS as $unitOption)
                                                 <option value="{{ $unitOption }}" @selected($grUnit === $unitOption)>{{ $unitOption }}</option>
@@ -1685,7 +1726,7 @@
                                     <label class="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Plot Size (m²): <span class="text-red-500">*</span></label>
                                     <input type="number" step="0.01" min="0.01" name="area_sqm" id="area_sqm" required
                                         value="{{ old('area_sqm', $recommendation->area_sqm ?? '') }}" placeholder="e.g. 450"
-                                        class="w-full border border-slate-200 rounded-lg px-4 py-2.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
+                                        class="w-36 border border-slate-200 rounded-lg px-3 py-2.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
                                     <p id="area_sqm_source" class="mt-1 text-[11px] text-slate-500 hidden">From file indexing</p>
                                     <p id="ground_rent_amount" class="mt-1 text-xs font-semibold text-blue-700"></p>
                                 </div>
@@ -1969,8 +2010,59 @@
                         </div>
                         <div>
                             <label class="block text-xs font-semibold text-slate-500 uppercase mb-1.5">The Director of Land recommends/does not recommend for the following reasons:</label>
-                            <textarea name="recommendation" rows="4" placeholder="Enter reasons for recommendation..."
+                            <div class="relative">
+                            <textarea name="recommendation" id="rec-reason" rows="4" placeholder="Enter reasons for recommendation... (saved reasons are suggested as you type)" autocomplete="off"
                                 class="w-full border border-slate-200 rounded-lg px-4 py-2.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm resize-none">{{ old('recommendation', $recommendation->recommendation ?? '') }}</textarea>
+                            {{-- Suggestions from reasons already saved, most used first. --}}
+                            <div id="rec-reason-suggestions" class="hidden absolute left-0 right-0 z-30 mt-1 max-h-64 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg"></div>
+                            </div>
+                            <script>
+                            (function () {
+                                const box = document.getElementById('rec-reason');
+                                const list = document.getElementById('rec-reason-suggestions');
+                                const url = @json(route('land-recommendations.reason-suggestions'));
+                                if (!box || !list) return;
+                                let timer = null, seq = 0, picked = false;
+                                const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+
+                                function load() {
+                                    const mine = ++seq;
+                                    fetch(url + '?q=' + encodeURIComponent(box.value.trim()), { headers: { 'Accept': 'application/json' } })
+                                        .then((r) => r.json())
+                                        .then((p) => {
+                                            if (mine !== seq) return;
+                                            const rows = (p && p.data) || [];
+                                            const typed = box.value.trim().toUpperCase();
+                                            const show = rows.filter((r) => r.reason.trim().toUpperCase() !== typed);
+                                            if (!show.length || document.activeElement !== box) { list.classList.add('hidden'); return; }
+                                            list.innerHTML = '<div class="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100">Saved reasons — most used first</div>'
+                                                + show.map((r) => '<button type="button" class="rec-reason-pick block w-full text-left px-3 py-2 text-xs text-slate-700 hover:bg-blue-50 border-b border-slate-50">'
+                                                    + esc(r.reason) + ' <span class="text-[10px] text-slate-400">· used ' + r.uses + 'x</span></button>').join('');
+                                            list.querySelectorAll('.rec-reason-pick').forEach((b, i) => {
+                                                // mousedown, not click: it fires before the textarea's blur hides the list.
+                                                b.addEventListener('mousedown', (e) => {
+                                                    e.preventDefault();
+                                                    box.value = show[i].reason;
+                                                    picked = true;
+                                                    box.dispatchEvent(new Event('input', { bubbles: true }));
+                                                    list.classList.add('hidden');
+                                                });
+                                            });
+                                            list.classList.remove('hidden');
+                                        })
+                                        .catch(() => list.classList.add('hidden'));
+                                }
+
+                                box.addEventListener('focus', load);
+                                box.addEventListener('input', () => {
+                                    clearTimeout(timer);
+                                    if (picked) { picked = false; return; } // a pick, not typing
+                                    timer = setTimeout(load, 250);
+                                });
+                                box.addEventListener('blur', () => setTimeout(() => list.classList.add('hidden'), 150));
+                                box.addEventListener('keydown', (e) => { if (e.key === 'Escape') list.classList.add('hidden'); });
+                            })();
+                            </script>
                         </div>
                     </div>
 
@@ -2038,14 +2130,14 @@
             <i data-lucide="folder-input" class="w-5 h-5"></i>
             {{-- Wording is swapped by openModal(): under Use Subdivision Template this
                  same prompt asks for the mother file instead. --}}
-            <h3 id="atx-old-fileno-modal-title" class="text-base font-bold">Old File Number Required</h3>
+            <h3 id="atx-old-fileno-modal-title" class="text-base font-bold">Grand Mother/Mother FileNo Required</h3>
         </div>
         <div class="px-6 py-5 space-y-4">
             <p class="text-sm text-slate-600">
                 <span id="atx-old-fileno-modal-type" class="font-semibold text-slate-900">This application</span><span id="atx-old-fileno-modal-lead"> derives from an existing file. Select the old (parent) file number from the file number selector.</span>
             </p>
             <div>
-                <label id="atx-old-fileno-modal-label" class="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Old File Number</label>
+                <label id="atx-old-fileno-modal-label" class="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Grand Mother/Mother FileNo</label>
                 <div class="flex gap-2">
                     <input type="text" id="atx-old-fileno-modal-value" readonly
                         placeholder="Nothing selected yet"
@@ -2127,6 +2219,48 @@
 </style>
 <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
 <script src="{{ asset('js/global-fileno-modal.js') }}"></script>
+<script src="{{ asset('js/brief-recommendation.js') }}?v={{ filemtime(public_path('js/brief-recommendation.js')) }}"></script>
+<script>
+// Brief Recommendation section under the Mother File No. The field is filled from
+// several places (the selector, the batch mother dropdown, a draft restore), not
+// all of which fire an event, so a light poll keeps the section honest as well.
+document.addEventListener('DOMContentLoaded', function () {
+    var field   = document.getElementById('old_file_number');
+    var section = document.getElementById('brief-rec-section');
+    var label   = document.getElementById('brief-rec-mother');
+    var button  = document.getElementById('brief-rec-download');
+    if (!field || !section || !window.BriefRec) return;
+
+    BriefRec.configure({
+        detailsUrl: @js(route('land-recommendations.brief.details')),
+        downloadedUrl: @js(route('land-recommendations.brief.downloaded')),
+        csrf: @js(csrf_token())
+    });
+
+    var shown = null;
+    function sync() {
+        var mother = (field.value || '').trim();
+        if (mother === shown) return;
+        shown = mother;
+        label.textContent = mother;
+        section.classList.toggle('hidden', !mother);
+    }
+
+    field.addEventListener('change', sync);
+    field.addEventListener('input', sync);
+    setInterval(sync, 1000);
+    sync();
+
+    button.addEventListener('click', function () {
+        var mother = (field.value || '').trim();
+        BriefRec.open({
+            motherFileNo: mother,
+            uploadNote: 'Save this record (or batch) first. Then open its menu in the recommendation list and use '
+                + 'Upload mother recommendation to file the signed copy — approval waits for it.'
+        });
+    });
+});
+</script>
 <script src="{{ asset('js/land-recommendation-op-match.js') }}?v={{ filemtime(public_path('js/land-recommendation-op-match.js')) }}"></script>
 {{-- The capture screen's own account of itself — batch mode, mother/children
      loads, draft saves and restores, submits, script errors, unloads. Posted to
@@ -2199,8 +2333,8 @@ document.addEventListener('DOMContentLoaded', function () {
         // and may be doing so with no application type set at all — which would
         // otherwise leave the sentence starting on a blank.
         var subdivision = subdivisionTemplateOn();
-        if (modalTitle) modalTitle.textContent = subdivision ? 'Mother File Number Required' : 'Old File Number Required';
-        if (modalLabel) modalLabel.textContent = subdivision ? 'Mother File Number' : 'Old File Number';
+        if (modalTitle) modalTitle.textContent = 'Grand Mother/Mother FileNo Required';
+        if (modalLabel) modalLabel.textContent = 'Grand Mother/Mother FileNo';
         if (modalLead) {
             modalLead.textContent = subdivision
                 ? ' was subdivided from a mother file. Pick it with the file number selector — or build it there with the Manual method if it is not in the register.'
@@ -2260,8 +2394,8 @@ document.addEventListener('DOMContentLoaded', function () {
         // costs nothing here and there is no second way in to keep in step.
         field.placeholder = subdivision
             ? 'No mother file selected'
-            : 'No old file number selected';
-        if (titleLabel) titleLabel.textContent = subdivision ? 'Mother File Number' : 'Old File Number';
+            : 'No mother file no selected';
+        if (titleLabel) titleLabel.textContent = 'Grand Mother/Mother FileNo';
         if (manualHelpEl) manualHelpEl.classList.toggle('hidden', subdivision);
         if (subdivHelp) subdivHelp.classList.toggle('hidden', !subdivision);
         if (subdivNote) subdivNote.classList.toggle('hidden', !subdivision);
@@ -2475,6 +2609,15 @@ document.addEventListener('DOMContentLoaded', function () {
        right bank so it runs the full height of the table, header included. */
     #batch-children-card .batch-group-split { border-left: 2px solid #7dd3fc; }
 
+    /* A regular batch has no Apply-to-all, so it has no banks either: one plain
+       table, no dividing line, no "copied / never copied" tints. Done in CSS so
+       rows re-rendered later come out plain too. */
+    #batch-children-card.batch-is-regular .batch-group-split { border-left: 0; }
+    #batch-children-card.batch-is-regular thead tr:not(#batch-band-header) > th { background-color: rgb(248 250 252); color: rgb(71 85 105); }
+    #batch-children-card.batch-is-regular #batch-children-rows tr:not(:hover) > td.bg-amber-50\/40,
+    #batch-children-card.batch-is-regular #batch-children-rows tr:not(:hover) > td.bg-sky-50\/40 { background-color: transparent; }
+    #batch-children-card.batch-is-regular .batch-copy-note { display: none; }
+
     /* Three page numbers share one column, and the browser's spinner arrows were
        taking most of the room from each — leaving a box too narrow to see what was
        typed in it. Nobody steps a page reference up one at a time, so the arrows go
@@ -2499,8 +2642,27 @@ document.addEventListener('DOMContentLoaded', function () {
 // posts to the batch endpoint instead.
 document.addEventListener('DOMContentLoaded', function () {
     var BATCH_TYPE     = 'Plot Subdivision';
+    // Every application type a mother-file batch can be captured under. Kept in
+    // step with MOTHER_CATEGORIES in LandRecommendationController: the mother
+    // dropdown lists the files whose children came through the picked type.
+    var MOTHER_TYPES   = ['Private Layout', 'Plot Subdivision', 'Plot Merger', 'Plot Extension', 'Temporary File No',
+                          'Ministry of Works', 'Change of Purpose', 'Regrant', 'Reinstatement', 'Revocation'];
     var MOTHERS_URL    = '{{ route('land-recommendations.subdivision-mothers') }}';
     var CHILDREN_URL   = '{{ route('land-recommendations.subdivision-children') }}';
+    function isMotherType(type) { return MOTHER_TYPES.indexOf(type) !== -1; }
+    // The category the mother list and children are fetched under: the batch's own
+    // type when editing one, else the picked type, else Plot Subdivision.
+    function motherCategory() {
+        if (typeof BATCH_EDIT !== 'undefined' && BATCH_EDIT && isMotherType(BATCH_EDIT.application_type)) {
+            return BATCH_EDIT.application_type;
+        }
+        var type = currentAppType();
+        return isMotherType(type) ? type : BATCH_TYPE;
+    }
+    function childrenUrl(mother) {
+        return CHILDREN_URL + '?mother_file_no=' + encodeURIComponent(mother)
+            + '&category=' + encodeURIComponent(motherCategory());
+    }
     // Where switching batch mode on points the form. On an edit that is the batch
     // it is editing, NOT the capture endpoint — applyBatchMode() writes this over
     // whatever the markup set, so a create URL here sends the edit's spoofed PUT
@@ -2885,6 +3047,9 @@ document.addEventListener('DOMContentLoaded', function () {
         // "copied from the source row" over columns nothing copies into is worse
         // than no band at all.
         if (applyAllBtn) applyAllBtn.classList.toggle('hidden', regular);
+        // ...and so does the split into two banks that only exists to explain it.
+        var batchCard = document.getElementById('batch-children-card');
+        if (batchCard) batchCard.classList.toggle('batch-is-regular', regular);
         // The per-column Apply buttons copy from the same source row, so they
         // stand down with it.
         document.querySelectorAll('.batch-col-apply').forEach(function (b) {
@@ -2950,10 +3115,18 @@ document.addEventListener('DOMContentLoaded', function () {
         var appCard = document.getElementById('application-type-card');
         if (appCard) appCard.classList.toggle('opacity-60', on);
 
+        // Each mode shows only its own card: a batch takes its Recommendation Type
+        // from the files (the radios still post), and a single record keeps the
+        // standard document, so the other card is noise there.
+        var recTypeCard = document.getElementById('recommendation-type-block');
+        if (recTypeCard) recTypeCard.classList.toggle('hidden', on);
+        if (appCard) appCard.classList.toggle('hidden', !on);
+
         // The rows mean different things, so the table says which it is holding.
         if (cardTitle)  cardTitle.textContent = regular ? 'Selected files' : 'Children of';
         if (motherLabel) motherLabel.classList.toggle('hidden', regular);
         if (colFileNo)  colFileNo.textContent = regular ? 'File No' : 'Child File No';
+        setLineage([]);
         if (footerNote) {
             footerNote.textContent = BATCH_EDIT
                 ? 'Rows in this lower table are saved in the batch. Untick one to move it back to Remaining Records; '
@@ -2991,11 +3164,21 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!toggle.checked || suppressChildLoad || isRegular()) return;
         var type = currentAppType();
 
-        if (type !== BATCH_TYPE) {
+        if (!isMotherType(type)) {
             card.classList.add('hidden');
             rowsBody.innerHTML = '';
-            setStatus(type ? 'A subdivision batch covers ' + BATCH_TYPE + ' only — switch to Regular files for any other type.' : '', 'warn');
+            setStatus(type ? 'A mother-file batch covers ' + MOTHER_TYPES.join(', ') + ' — switch to Regular files for any other type.' : '', 'warn');
             return;
+        }
+
+        // A different category lists different mothers, so the one picked under
+        // the previous type (and the children it loaded) no longer applies.
+        if (listedCategory !== null && listedCategory !== type) {
+            reloadMothers();
+            if (oldFileNo && oldFileNo.value.trim()) {
+                oldFileNo.value = '';
+                if (motherField) motherField.value = '';
+            }
         }
 
         setStatus('');
@@ -3082,7 +3265,6 @@ document.addEventListener('DOMContentLoaded', function () {
             + '</td>'
             // Left bank — this plot alone.
             + '<td class="' + ownCell + '"><input type="text" class="' + cell + ' batch-f font-mono" data-f="plot_number" name="children[' + i + '][plot_number]" value="' + esc(child.plot_number) + '" placeholder="Plot"></td>'
-            + '<td class="' + ownCell + '"><input type="text" required class="' + cell + ' batch-f' + (addressCorrection ? ' border-amber-400 bg-amber-50 focus:border-amber-500' : '') + '" data-f="applicant_address" name="children[' + i + '][applicant_address]" value="' + esc(child.applicant_address) + '" placeholder="Applicant address"' + (addressCorrection ? ' title="Enter the missing applicant address"' : '') + '></td>'
             + '<td class="' + ownCell + '"><select class="' + cell + ' batch-f batch-landuse cursor-pointer" data-f="land_use_id" name="children[' + i + '][land_use_id]">' + landUseOptions(child.land_use_id) + '</select></td>'
             + '<td class="' + ownCell + '">'
             +   '<div class="space-y-1">'
@@ -3094,6 +3276,7 @@ document.addEventListener('DOMContentLoaded', function () {
             + '</td>'
             // Right bank — copied from the source row.
             + '<td class="' + copiedCell + ' batch-group-split"><input type="text" required class="' + cell + ' batch-f" data-f="applicant_name" name="children[' + i + '][applicant_name]" value="' + esc(child.applicant_name) + '" placeholder="Applicant name"></td>'
+            + '<td class="' + copiedCell + '"><input type="text" required class="' + cell + ' batch-f' + (addressCorrection ? ' border-amber-400 bg-amber-50 focus:border-amber-500' : '') + '" data-f="applicant_address" name="children[' + i + '][applicant_address]" value="' + esc(child.applicant_address) + '" placeholder="Applicant address"' + (addressCorrection ? ' title="Enter the missing applicant address"' : '') + '></td>'
             + '<td class="' + copiedCell + '"><input type="text" class="' + cell + ' batch-f" data-f="location" name="children[' + i + '][location]" value="' + esc(child.location) + '" placeholder="Location"></td>'
             + '<td class="' + copiedCell + '">'
             +   '<div class="flex items-center gap-1">'
@@ -3142,6 +3325,7 @@ document.addEventListener('DOMContentLoaded', function () {
         document.querySelectorAll('.batch-col-apply').forEach(function (b) {
             b.disabled = n < 2;
         });
+        applyMixedLandUseLock();
 
         // Keep the header box honest when rows arrive part-selected — children that
         // already have a recommendation come back unticked.
@@ -3330,18 +3514,34 @@ document.addEventListener('DOMContentLoaded', function () {
         if (m.children_used) {
             label += ' left of ' + m.children_total + ' (' + m.children_used + ' already done)';
         }
-        if (m.subdivided_as) {
-            label += ' · subdivided as ' + m.subdivided_as;
-        }
+        // A grandmother is listed on its own: the mother its Change of Purpose produced
+        // (m.subdivided_as) is not shown here (user rule, 2026-10-22).
         return label;
     }
 
     // Searchable picker over the subdivided files. Searching server-side (rather
     // than shipping the whole list and filtering in the browser) is what keeps this
     // usable as more files are subdivided — same approach as the TP No. field.
+    // The application type the mother list currently shows (null until first loaded).
+    var listedCategory = null;
+
+    // The type changed: drop the picked mother and list the new type's files. The
+    // Select2 source reads motherCategory() on every request, so emptying it is
+    // enough; the plain fallback has to fetch again.
+    function reloadMothers() {
+        listedCategory = motherCategory();
+        if (!motherSel) return;
+        if (window.jQuery && jQuery.fn && jQuery.fn.select2 && jQuery(motherSel).data('select2')) {
+            jQuery(motherSel).empty().append(new Option('', '', false, false)).trigger('change.select2');
+        } else if (mothersLoaded) {
+            loadMothersPlain();
+        }
+    }
+
     function loadMothers() {
         if (mothersLoaded || !motherSel) return;
         mothersLoaded = true;
+        listedCategory = motherCategory();
 
         // Select2 needs jQuery; without it the plain <select> still works, just
         // without a search box.
@@ -3354,7 +3554,7 @@ document.addEventListener('DOMContentLoaded', function () {
         $sel.empty().append(new Option('', '', false, false));
 
         $sel.select2({
-            placeholder: 'Search or select a subdivided file…',
+            placeholder: 'Search or select a mother file…',
             allowClear: true,
             width: '100%',
             minimumInputLength: 0,
@@ -3362,7 +3562,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 url: MOTHERS_URL,
                 dataType: 'json',
                 delay: 250,
-                data: function (params) { return { q: params.term || '' }; },
+                data: function (params) { return { q: params.term || '', category: motherCategory() }; },
                 processResults: function (data) {
                     var list = (data && data.mothers) || [];
                     return {
@@ -3397,19 +3597,20 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // No-jQuery fallback: one fetch, plain options, no search box.
     function loadMothersPlain() {
-        fetch(MOTHERS_URL + '?limit=200', { headers: { 'Accept': 'application/json' } })
+        var category = motherCategory();
+        fetch(MOTHERS_URL + '?limit=200&category=' + encodeURIComponent(category), { headers: { 'Accept': 'application/json' } })
             .then(function (r) { return r.json(); })
             .then(function (data) {
                 var current = oldFileNo ? oldFileNo.value.trim() : '';
                 var list = (data && data.mothers) || [];
 
                 if (!list.length) {
-                    motherSel.innerHTML = '<option value="">No subdivided files available</option>';
-                    setStatus('No file has commissioned subdivision children yet, so there is nothing to batch.', 'warn');
+                    motherSel.innerHTML = '<option value="">No ' + esc(category) + ' mother files available</option>';
+                    setStatus('No file has commissioned ' + category + ' children yet, so there is nothing to batch.', 'warn');
                     return;
                 }
 
-                var html = '<option value="">Select a subdivided file…</option>';
+                var html = '<option value="">Select a mother file…</option>';
                 list.forEach(function (m) {
                     html += '<option value="' + esc(m.file_number) + '"'
                         + (m.file_number === current ? ' selected' : '') + '>' + esc(formatMotherOption(m)) + '</option>';
@@ -3418,8 +3619,8 @@ document.addEventListener('DOMContentLoaded', function () {
             })
             .catch(function () {
                 mothersLoaded = false;   // let a retry happen on the next toggle
-                motherSel.innerHTML = '<option value="">Could not load subdivided files</option>';
-                setStatus('Network error while loading subdivided files.', 'error');
+                motherSel.innerHTML = '<option value="">Could not load mother files</option>';
+                setStatus('Network error while loading mother files.', 'error');
             });
     }
 
@@ -3806,10 +4007,18 @@ document.addEventListener('DOMContentLoaded', function () {
             : 0;
         var outside = remainingChildren.length;
         var total = inBatch + outside;
+        // "Remaining" means still to be done. A child recommended outside this
+        // batch is done — it is listed for a complete count but cannot be added —
+        // so it is reported separately instead of being counted as remaining.
+        var elsewhere = remainingChildren.filter(function (child) {
+            return !!child.has_recommendation && !child.is_batch_hidden;
+        }).length;
+        var available = outside - elsewhere;
+        var elsewhereNote = elsewhere ? ' · ' + elsewhere + ' recommended separately' : '';
 
-        if (remainingCount) remainingCount.textContent = outside + ' of ' + total + ' remaining';
+        if (remainingCount) remainingCount.textContent = available + ' of ' + total + ' remaining' + elsewhereNote;
         if (countLabel) countLabel.textContent = inBatch + ' children';
-        if (savedRemainingCount) savedRemainingCount.textContent = outside + ' remaining';
+        if (savedRemainingCount) savedRemainingCount.textContent = available + ' remaining';
         if (savedRofoCount) savedRofoCount.textContent = rofoGenerated + ' RoFO generated';
     }
 
@@ -3845,7 +4054,8 @@ document.addEventListener('DOMContentLoaded', function () {
             var returnedToRemaining = !!child.is_batch_hidden;
             var locked = !!child.has_recommendation && !returnedToRemaining;
             var status = locked
-                ? '<span class="inline-flex px-3 py-1.5 rounded-md border border-slate-200 bg-slate-100 text-slate-500 font-bold">Already processed</span>'
+                ? '<span class="inline-flex px-3 py-1.5 rounded-md border border-slate-200 bg-slate-100 text-slate-500 font-bold"'
+                    + ' title="Has its own recommendation outside this batch' + (child.existing_status ? ' (' + esc(child.existing_status) + ')' : '') + ', so it cannot be added here">Recommended separately</span>'
                 : (returnedToRemaining
                     ? '<span class="inline-flex px-3 py-1.5 rounded-md border border-violet-200 bg-violet-50 text-violet-700 font-bold">Add back to batch</span>'
                     : '<span class="inline-flex px-3 py-1.5 rounded-md border border-amber-200 bg-amber-50 text-amber-800 font-bold">Available</span>');
@@ -3944,6 +4154,90 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    // ── Mixed land uses switch Apply-to-all off (CR 30102026 item 24, user 2026-10-31) ──
+    // Land use comes from the file number prefix: RES-2026-1 is RES; CON-RES-… (conversion) and
+    // RC-COM-… (recertification) are RES and COM. Files of different land uses carry different
+    // terms, so copying one file's values onto the rest would give them the wrong terms. A mixed
+    // batch is still allowed; each file is keyed on its own. Prefixes outside COM/RES/IND/AG are ignored.
+    // Regular-files batch only (user 2026-11-03): a mother-file batch (Subdivision, Merger, Regrant,
+    // Change of Purpose, …) keeps its Apply to all whatever its children's prefixes say.
+    function landUseOfFile(fileNumber) {
+        var parts = String(fileNumber || '').trim().toUpperCase().split('-');
+        var code = (parts[0] === 'CON' || parts[0] === 'RC') ? parts[1] : parts[0];
+        return ['COM', 'RES', 'IND', 'AG'].indexOf(code) !== -1 ? code : null;
+    }
+    function batchLandUses() {
+        var seen = {};
+        grantRows().forEach(function (tr) {
+            var hid = tr.querySelector('input[name$="[file_number]"]');
+            var lu = landUseOfFile(hid ? hid.value : '');
+            if (lu) seen[lu] = true;
+        });
+        return Object.keys(seen);
+    }
+    function batchMixesLandUse() {
+        return isRegular() && batchLandUses().length > 1;
+    }
+    // Runs after the code that enables these buttons (updateCount, renderGrantStep), so it has the last word.
+    // The RofO and Reasons card buttons have no enabling code of their own, so their state is put back on unlock.
+    function applyMixedLandUseLock() {
+        var uses = batchLandUses();
+        var mixed = batchMixesLandUse();
+        var why = 'Off: the selected files mix land uses (' + uses.join(', ') + '), which carry different terms. Enter each file on its own.';
+        var unmanaged = ['rofo-card-apply-all', 'reasons-card-apply-all'];
+        var buttons = Array.prototype.slice.call(document.querySelectorAll('.batch-col-apply'));
+        ['batch-apply-all', 'applicant-card-apply-all', 'grant-card-apply-all', 'page-card-apply-all'].concat(unmanaged)
+            .forEach(function (id) { var b = document.getElementById(id); if (b) buttons.push(b); });
+        buttons.forEach(function (b) {
+            if (mixed) {
+                if (b.dataset.mixedLock !== '1') {
+                    b.dataset.mixedLock = '1';
+                    b.dataset.titleBefore = b.getAttribute('title') || '';
+                    b.dataset.disabledBefore = b.disabled ? '1' : '0';
+                }
+                b.disabled = true;
+                b.setAttribute('title', why);
+            } else if (b.dataset.mixedLock === '1') {
+                delete b.dataset.mixedLock;
+                b.setAttribute('title', b.dataset.titleBefore || '');
+                if (unmanaged.indexOf(b.id) !== -1) b.disabled = b.dataset.disabledBefore === '1';
+            }
+        });
+        var note = document.getElementById('batch-mixed-landuse-note');
+        if (note) {
+            note.classList.toggle('hidden', !mixed);
+            note.classList.toggle('inline-flex', mixed);
+            note.setAttribute('title', why);
+        }
+    }
+
+    // Editing a saved batch with files just added to it: the cards' "1 of N"
+    // stepper and every Apply-to-all work on the newly added files only, so
+    // keying the new files never walks or overwrites the files already saved.
+    // grantStore still holds every ticked file — the saved ones must keep posting
+    // their own values rather than fall back to whatever the card shows.
+    function newFilesOnly() {
+        return BATCH_EDIT && newlyAddedBatchFiles.size > 0;
+    }
+    function isNewlyAddedFile(fileNumber) {
+        return newlyAddedBatchFiles.has(String(fileNumber || '').trim().toUpperCase());
+    }
+    // Store indexes the stepper walks and the card Apply-to-all writes to.
+    function grantScope() {
+        var all = grantStore.map(function (g, i) { return i; });
+        if (!newFilesOnly()) return all;
+        return all.filter(function (i) { return grantStore[i] && isNewlyAddedFile(grantStore[i].__file); });
+    }
+    // Table rows the toolbar and per-column Apply-to-all write to.
+    function applyTargetRows() {
+        var rows = grantRows();
+        if (!newFilesOnly()) return rows;
+        return rows.filter(function (tr) {
+            var hid = tr.querySelector('input[name$="[file_number]"]');
+            return isNewlyAddedFile(hid ? hid.value : '');
+        });
+    }
+
     function grantFileNumber(i) {
         var tr = grantRows()[i];
         if (!tr) return '';
@@ -3965,16 +4259,18 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function renderGrantStep() {
         if (!stepNavs.length) return;
-        var total = grantStore.length;
+        var scope = grantScope();
+        var total = scope.length;
+        var pos = scope.indexOf(grantIndex);
 
         eachStep('.per-file-step-label', function (el) {
-            el.textContent = total ? (grantIndex + 1) + ' of ' + total : 'No editable files';
+            el.textContent = total ? (Math.max(pos, 0) + 1) + ' of ' + total : 'No editable files';
         });
         eachStep('.per-file-step-file', function (el) {
             el.textContent = grantFileNumber(grantIndex);
         });
-        eachStep('.per-file-step-prev', function (el) { el.disabled = grantIndex <= 0; });
-        eachStep('.per-file-step-next', function (el) { el.disabled = grantIndex >= total - 1; });
+        eachStep('.per-file-step-prev', function (el) { el.disabled = pos <= 0; });
+        eachStep('.per-file-step-next', function (el) { el.disabled = pos < 0 || pos >= total - 1; });
         eachStep('.per-file-step-untick', function (el) {
             el.classList.add('hidden');
         });
@@ -3984,6 +4280,7 @@ document.addEventListener('DOMContentLoaded', function () {
             var btn = document.getElementById(id);
             if (btn) btn.disabled = total < 2;
         });
+        applyMixedLandUseLock();
 
         writeMirrors();
     }
@@ -4043,6 +4340,25 @@ document.addEventListener('DOMContentLoaded', function () {
         renderGrantStep();
     }
 
+    // Step within the scope (the newly added files, when there are any).
+    function stepGrant(delta) {
+        var scope = grantScope();
+        if (!scope.length) return;
+        var pos = scope.indexOf(grantIndex);
+        var next = pos < 0 ? 0 : Math.max(0, Math.min(scope.length - 1, pos + delta));
+        gotoGrant(scope[next]);
+    }
+
+    // Keep the card on a file inside the scope — after files are added, the
+    // first newly added file rather than whichever saved file was showing.
+    function keepGrantInScope() {
+        var scope = grantScope();
+        if (scope.length && scope.indexOf(grantIndex) === -1) {
+            grantIndex = scope[0];
+            writeGrantCard(grantStore[grantIndex]);
+        }
+    }
+
     // Rebuild the store to match the table. Rows keep their values across a
     // re-render by file number, so reordering or reloading the picked set does not
     // scramble conditions onto the wrong file. `seed` carries values restored from
@@ -4078,6 +4394,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         if (grantIndex >= grantStore.length) grantIndex = Math.max(0, grantStore.length - 1);
         if (grantStore.length) writeGrantCard(grantStore[grantIndex]);
+        keepGrantInScope();
         renderGrantStep();
     }
 
@@ -4127,11 +4444,82 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     eachStep('.per-file-step-prev', function (el) {
-        el.addEventListener('click', function () { gotoGrant(grantIndex - 1); });
+        el.addEventListener('click', function () { stepGrant(-1); });
     });
     eachStep('.per-file-step-next', function (el) {
-        el.addEventListener('click', function () { gotoGrant(grantIndex + 1); });
+        el.addEventListener('click', function () { stepGrant(1); });
     });
+
+    // ── Progress on Apply to all ──────────────────────────────────────────────
+    // A batch runs past 200 files and the copy takes long enough to look stuck, so
+    // it runs in short slices that let the page repaint and counts on the button
+    // pressed. Anything that could collide with a half-done copy waits for it.
+    var applyRunning = false;
+
+    function applyConfirm(message) {
+        return Swal.fire({
+            icon: 'question',
+            title: 'Apply to all?',
+            text: message,
+            showCancelButton: true,
+            confirmButtonText: 'Yes, apply',
+            cancelButtonText: 'Cancel',
+            confirmButtonColor: '#2563eb'
+        }).then(function (result) { return result.isConfirmed; });
+    }
+
+    function applyNotice(message) {
+        Swal.fire({ icon: 'warning', title: 'Apply to all', text: message, confirmButtonColor: '#2563eb' });
+    }
+
+    function applyWithProgress(btn, total, step) {
+        var held = Array.prototype.filter.call(document.querySelectorAll(
+            '.batch-col-apply, #batch-apply-all, #applicant-card-apply-all, #grant-card-apply-all, '
+            + '#page-card-apply-all, #rofo-card-apply-all, #reasons-card-apply-all, '
+            + '.per-file-step-nav button, #land-recommendation-form button[type="submit"]'
+        ), function (b) { return b !== btn && !b.disabled; });
+        var label = btn.innerHTML;
+        var results = [];
+        var i = 0;
+
+        function show(done) { btn.textContent = 'Applying ' + done + ' of ' + total; }
+
+        applyRunning = true;
+        held.forEach(function (b) { b.disabled = true; });
+        show(0);
+
+        return new Promise(function (resolve) {
+            function finish() {
+                applyRunning = false;
+                btn.innerHTML = label;
+                held.forEach(function (b) { b.disabled = false; });
+                resolve(results);
+            }
+
+            function slice() {
+                var until = Date.now() + 50;
+
+                (function next() {
+                    // Held a moment on the last count, or "200 of 200" is never seen.
+                    if (i >= total) { show(total); setTimeout(finish, 250); return; }
+
+                    Promise.resolve().then(function () { return step(i); }).then(
+                        function (result) { results[i] = result; },
+                        function () { results[i] = false; }
+                    ).then(function () {
+                        i++;
+                        // Counted once a slice: a repaint on this page costs more than
+                        // copying a row, so painting every row made a quick copy slow.
+                        if (Date.now() < until) { next(); return; }
+                        show(i);
+                        setTimeout(slice, 0);
+                    });
+                })();
+            }
+
+            setTimeout(slice, 0);
+        });
+    }
 
     // Apply-to-all for a stepped card: the file on screen is copied onto every
     // other file in the batch, for that card's fields only.
@@ -4140,6 +4528,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!btn) return;
 
         btn.addEventListener('click', function () {
+            if (applyRunning) return;
             var fields = (btn.dataset.cardFields || '').split(',')
                 .map(function (f) { return f.trim(); })
                 .filter(function (f) { return PER_FILE_FIELDS.indexOf(f) !== -1; });
@@ -4147,34 +4536,41 @@ document.addEventListener('DOMContentLoaded', function () {
 
             commitGrant();
             var source = grantStore[grantIndex];
-            if (!source || grantStore.length < 2) return;
+            var scope = grantScope();
+            if (!source || scope.length < 2) return;
+            if (batchMixesLandUse()) return;   // mixed land uses: never copy (CR 30102026 item 24)
 
-            if (!confirm('Copy ' + cardLabel + ' on screen onto all '
-                    + grantStore.length + ' files in this batch? Whatever those files '
-                    + 'currently hold in these fields is replaced.')) {
-                return;
-            }
+            var where = newFilesOnly() ? ' newly added files' : ' files in this batch';
+            applyConfirm('Copy ' + cardLabel + ' on screen onto all '
+                    + scope.length + where + '? Whatever those files '
+                    + 'currently hold in these fields is replaced.').then(function (confirmed) {
+                if (!confirmed) return;
 
-            // An issued RoFO file only has its blanks filled: a value it was saved
-            // with is correct data and is not overwritten by a bulk copy. Changing
-            // one of those is done on that file, through the stepper.
-            var kept = 0;
-            grantStore.forEach(function (g, i) {
-                if (i === grantIndex || !g) return;
-                var tr = rowsBody.querySelector('.batch-row[data-index="' + g.__rowIndex + '"]');
-                var saved = (tr && tr.dataset.rofoLocked === '1') ? (savedGrant[g.__file] || {}) : null;
-                fields.forEach(function (f) {
-                    if (saved && String(saved[f] == null ? '' : saved[f]).trim() !== '') { kept++; return; }
-                    g[f] = source[f];
+                // Other cards retain the existing blank-only rule for issued files.
+                // Grant Conditions applies every displayed value after confirmation.
+                var kept = 0;
+                var others = scope.filter(function (i) { return i !== grantIndex && grantStore[i]; });
+                applyWithProgress(btn, others.length, function (n) {
+                    var g = grantStore[others[n]];
+                    var tr = rowsBody.querySelector('.batch-row[data-index="' + g.__rowIndex + '"]');
+                    // Grant Conditions explicitly replaces the selected batch's values,
+                    // including issued files. syncGrantInputs posts those corrections per file.
+                    var saved = (buttonId !== 'grant-card-apply-all' && tr && tr.dataset.rofoLocked === '1')
+                        ? (savedGrant[g.__file] || {}) : null;
+                    fields.forEach(function (f) {
+                        if (saved && String(saved[f] == null ? '' : saved[f]).trim() !== '') { kept++; return; }
+                        g[f] = source[f];
+                    });
+                }).then(function () {
+                    if (BATCH_EDIT) editDirty = true;
+                    renderGrantStep();
+                    setStatus(cardLabel + ' copied onto ' + (scope.length - 1) + ' other' + (newFilesOnly() ? ' newly added' : '') + ' file(s).'
+                        + (kept ? ' ' + kept + ' value(s) already saved on issued files were kept.' : ''), 'warn');
+                    // Real work, and a lot of it at once — drafted rather than left waiting on
+                    // the next keystroke. No-op while a saved batch is being edited.
+                    scheduleSave();
                 });
             });
-
-            renderGrantStep();
-            setStatus(cardLabel + ' copied onto ' + (grantStore.length - 1) + ' other file(s).'
-                + (kept ? ' ' + kept + ' value(s) already saved on issued files were kept.' : ''), 'warn');
-            // Real work, and a lot of it at once — drafted rather than left waiting on
-            // the next keystroke. No-op while a saved batch is being edited.
-            scheduleSave();
         });
     }
 
@@ -4352,9 +4748,23 @@ document.addEventListener('DOMContentLoaded', function () {
     // table with blank registry rows.
     var childLoadSeq = 0;
 
+    // The picker lists the file as it was before any Change of Purpose, but the
+    // subdivision was done on the number the CoP produced — so the rows are the
+    // picked file's grandchildren, and the card says so. The CoP mother itself is
+    // not named: where there is a grandmother, only the grandmother is shown.
+    function setLineage(via) {
+        via = Array.isArray(via) ? via : [];
+        var grand = !isRegular() && via.length > 0;
+        if (!isRegular()) {
+            if (cardTitle) cardTitle.textContent = grand ? 'Grandchildren of' : 'Children of';
+            if (colFileNo) colFileNo.textContent = grand ? 'Grandchild File No' : 'Child File No';
+        }
+    }
+
     function loadChildren(mother) {
         var ticket = ++childLoadSeq;
 
+        setLineage([]);
         motherLabel.textContent = mother;
         if (motherField) motherField.value = mother;
         rowsBody.innerHTML = '<tr><td colspan="11" class="px-3 py-10 text-center text-xs text-slate-500">'
@@ -4362,10 +4772,11 @@ document.addEventListener('DOMContentLoaded', function () {
         if (window.lucide) window.lucide.createIcons();
         setStatus('');
 
-        fetch(CHILDREN_URL + '?mother_file_no=' + encodeURIComponent(mother), { headers: { 'Accept': 'application/json' } })
+        fetch(childrenUrl(mother), { headers: { 'Accept': 'application/json' } })
             .then(function (r) { return r.json(); })
             .then(function (data) {
                 if (ticket !== childLoadSeq) return;
+                setLineage(data.via_change_of_purpose);
                 if (!data.success) {
                     rowsBody.innerHTML = '';
                     setStatus(data.message || 'Could not load children.', 'error');
@@ -4392,6 +4803,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (inherited) {
                     setStatus('Grant conditions inherited from the mother file ' + inherited
                         + '. Step through the files to adjust any of them before saving.', 'warn');
+                } else if (data.held_count) {
+                    setStatus(data.held_count + ' file(s) linked to this mother are on hold until their lineage is confirmed, so they are not listed.', 'warn');
                 }
             })
             .catch(function () {
@@ -4456,7 +4869,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // Used by a draft restore to backfill blanks and to notice children that were
     // commissioned after the draft was started.
     function fetchChildren(mother) {
-        return fetch(CHILDREN_URL + '?mother_file_no=' + encodeURIComponent(mother), { headers: { 'Accept': 'application/json' } })
+        return fetch(childrenUrl(mother), { headers: { 'Accept': 'application/json' } })
             .then(function (r) { return r.json(); })
             .then(function (data) { return (data && data.success && data.children) ? data.children : []; })
             .catch(function () { return []; });
@@ -4528,8 +4941,8 @@ document.addEventListener('DOMContentLoaded', function () {
             // Plot Subdivision is the first. Returning quietly here is what made a
             // chosen mother look like a broken picker — the children never loaded and
             // nothing on the screen said why.
-            if (currentAppType() !== BATCH_TYPE) {
-                setStatus('Pick ' + BATCH_TYPE + ' as the Application Type above before choosing the mother file — a subdivision batch covers ' + BATCH_TYPE + ' only. For any other type, switch to Regular files.', 'warn');
+            if (!isMotherType(currentAppType())) {
+                setStatus('Pick the Application Type above (Plot Subdivision, Plot Merger, Regrant, …) before choosing the mother file. For any other type, switch to Regular files.', 'warn');
                 return;
             }
 
@@ -4574,7 +4987,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (motherField) motherField.value = v;
 
             var forced = false;
-            if (currentAppType() !== BATCH_TYPE) {
+            if (!isMotherType(currentAppType())) {
                 if (appToggle && !appToggle.checked) {
                     appToggle.checked = true;
                     appToggle.dispatchEvent(new Event('change', { bubbles: true }));
@@ -4594,7 +5007,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
             // After the load: loadChildren() clears the status box on its way in.
             if (forced) {
-                setStatus('Application Type set to ' + BATCH_TYPE + ' — a subdivision batch saves every child as ' + BATCH_TYPE + '. Switch to Regular files for any other type.', 'warn');
+                setStatus('Application Type set to ' + BATCH_TYPE + ' — a mother-file batch saves every child under its Application Type. Pick another type above to change it.', 'warn');
             }
         });
     }
@@ -4703,28 +5116,34 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     if (applyAllBtn) applyAllBtn.addEventListener('click', function () {
-        var rows = grantRows();
-        if (rows.length < 2) return;
+        if (applyRunning) return;
+        // Newly added files only, when the saved batch has some; the source row may
+        // still be a saved file.
+        var rows = applyTargetRows();
 
         var src = sourceRow();
         if (!src) return;
+        if (!rows.some(function (tr) { return tr !== src; })) return;
 
         // The page references describe the grant, not the plot, so they are copied
         // over whatever is in the other rows.
         var COPY = ['page', 'page_2', 'page_3'];
 
-        // Applicant name and location are usually shared across a subdivision but
-        // not always, so they only fill rows left blank — copying over a filled cell
-        // would silently put the wrong name on a letter.
-        var FILL_IF_BLANK = ['applicant_name', 'location'];
+        // Applicant name, address and location are usually shared across a subdivision
+        // but not always, so they only fill rows left blank — copying over a filled cell
+        // would silently put the wrong name on a letter. Address joined this list on
+        // 2026-11-03 (user): the children of one mother share a correspondence address.
+        var FILL_IF_BLANK = ['applicant_name', 'applicant_address', 'location'];
 
-        // Deliberately copied by nothing: the child file number, applicant address,
-        // plot number, land use and purpose. Each identifies or describes that one
-        // plot — an address, a land use or a purpose carried across the batch is a
-        // wrong letter that reads as a correct one, which is the worst kind.
+        // Deliberately copied by nothing: the child file number, plot number, land
+        // use and purpose. Each identifies or describes that one plot — a land use
+        // or a purpose carried across the batch is a wrong letter that reads as a
+        // correct one, which is the worst kind.
 
-        rows.forEach(function (tr) {
-            if (tr === src) return;
+        var copyRows = rows.filter(function (tr) { return tr !== src; });
+
+        applyWithProgress(applyAllBtn, copyRows.length, function (n) {
+            var tr = copyRows[n];
 
             FILL_IF_BLANK.forEach(function (f) {
                 var from = src.querySelector('[data-f="' + f + '"]');
@@ -4737,34 +5156,35 @@ document.addEventListener('DOMContentLoaded', function () {
                 var dst  = tr.querySelector('[data-f="' + f + '"]');
                 if (from && dst) dst.value = from.value;
             });
+        }).then(function () {
+            // The page numbers this just copied are mirrored on the Page Number card,
+            // which would otherwise keep showing the value it had before the copy.
+            writeMirrors();
+
+            // The copy is real work, so it is drafted rather than waiting on the next
+            // keystroke — 100 rows changed at once is exactly what should not be lost.
+            scheduleSave();
         });
-
-        // The page numbers this just copied are mirrored on the Page Number card,
-        // which would otherwise keep showing the value it had before the copy.
-        writeMirrors();
-
-        // The copy is real work, so it is drafted rather than waiting on the next
-        // keystroke — 100 rows changed at once is exactly what should not be lost.
-        scheduleSave();
     });
 
     // ── Per-column Apply-to-all (the "never copied" bank) ───────────────────
-    // Plot No, Applicant Address, Land Use and Purpose are per-plot by default
-    // and the toolbar Apply deliberately never touches them. They do repeat
-    // across a whole batch often enough to be worth keying once — one address
-    // for a family allocation, one land use and purpose for a whole layout — so
+    // Plot No, Land Use and Purpose are per-plot by default and the toolbar
+    // Apply deliberately never touches them. They do repeat across a whole
+    // batch often enough to be worth keying once — one land use and purpose
+    // for a whole layout — so
     // each gets its own button. It is opt-in in both senses: nothing happens without the click,
     // and a click that would overwrite values already keyed asks first.
     document.querySelectorAll('.batch-col-apply').forEach(function (btn) {
         btn.addEventListener('click', function () {
+            if (applyRunning) return;
             var f     = btn.dataset.f;
             var label = btn.dataset.label || f;
 
-            var rows = grantRows();
-            if (rows.length < 2) return;
+            var rows = applyTargetRows();
 
             var src = sourceRow();
             if (!src) return;
+            if (!rows.some(function (tr) { return tr !== src; })) return;
 
             var from = src.querySelector('[data-f="' + f + '"]');
             if (!from) return;
@@ -4781,15 +5201,15 @@ document.addEventListener('DOMContentLoaded', function () {
                 var sourceLandUse = (src.querySelector('[data-f="land_use_id"]') || {}).value;
                 var sourceOtherPurpose = (src.querySelector('[data-f="purpose_id_other"]') || {}).value.trim();
                 if (!value) {
-                    alert('Choose a Purpose on the source row before applying it to the batch.');
+                    applyNotice('Choose a Purpose on the source row before applying it to the batch.');
                     return;
                 }
                 if (value === 'other' && !sourceOtherPurpose) {
-                    alert('Specify the Other Purpose on the source row before applying it to the batch.');
+                    applyNotice('Specify the Other Purpose on the source row before applying it to the batch.');
                     return;
                 }
                 if (!sourceLandUse) {
-                    alert('Choose a Land Use on the source row before applying its Purpose to the batch.');
+                    applyNotice('Choose a Land Use on the source row before applying its Purpose to the batch.');
                     return;
                 }
 
@@ -4823,26 +5243,29 @@ document.addEventListener('DOMContentLoaded', function () {
                     purposeMessage += String.fromCharCode(10, 10) + purposeClashes + ' existing purpose value'
                         + (purposeClashes === 1 ? ' will' : 's will') + ' be replaced.';
                 }
-                if ((purposeClashes || landUseChanges) && !confirm(purposeMessage)) return;
+                ((purposeClashes || landUseChanges) ? applyConfirm(purposeMessage) : Promise.resolve(true)).then(function (confirmed) {
+                    if (!confirmed) return;
 
-                Promise.all(purposeTargets.map(function (target) {
-                    target.landUse.value = sourceLandUse;
+                    applyWithProgress(btn, purposeTargets.length, function (n) {
+                        var target = purposeTargets[n];
+                        target.landUse.value = sourceLandUse;
 
-                    return loadPurposes(target.purpose, sourceLandUse, value).then(function () {
-                        var applied = String(target.purpose.value) === String(value);
-                        if (applied) {
-                            target.other.value = value === 'other' ? sourceOtherPurpose : '';
-                            target.purpose.dispatchEvent(new Event('change', { bubbles: true }));
+                        return loadPurposes(target.purpose, sourceLandUse, value).then(function () {
+                            var applied = String(target.purpose.value) === String(value);
+                            if (applied) {
+                                target.other.value = value === 'other' ? sourceOtherPurpose : '';
+                                target.purpose.dispatchEvent(new Event('change', { bubbles: true }));
+                            }
+                            return applied;
+                        });
+                    }).then(function (results) {
+                        var failed = results.filter(function (applied) { return !applied; }).length;
+                        if (failed) {
+                            applyNotice(failed + ' row' + (failed === 1 ? ' could not' : 's could not')
+                                + ' receive the selected Purpose because it is not available in the current purpose list.');
                         }
-                        return applied;
+                        scheduleSave();
                     });
-                })).then(function (results) {
-                    var failed = results.filter(function (applied) { return !applied; }).length;
-                    if (failed) {
-                        alert(failed + ' row' + (failed === 1 ? ' could not' : 's could not')
-                            + ' receive the selected Purpose because it is not available in the current purpose list.');
-                    }
-                    scheduleSave();
                 });
 
                 return;
@@ -4857,7 +5280,7 @@ document.addEventListener('DOMContentLoaded', function () {
             });
 
             if (!targets.length) {
-                alert('Nothing to apply.');
+                applyNotice('Nothing to apply.');
                 return;
             }
 
@@ -4865,52 +5288,48 @@ document.addEventListener('DOMContentLoaded', function () {
                 return String(dst.value).trim() !== '' && String(dst.value) !== String(value);
             }).length;
 
-            if (clashes && !confirm(
+            (clashes ? applyConfirm(
                 'Copy ' + label + ' from the source row into ' + targets.length + ' row' + (targets.length === 1 ? '' : 's') + '?' + String.fromCharCode(10, 10)
                 + clashes + ' row' + (clashes === 1 ? ' already holds a different value and it' : 's already hold a different value and they')
-                + ' will be overwritten.')) {
-                return;
-            }
+                + ' will be overwritten.'
+            ) : Promise.resolve(true)).then(function (confirmed) {
+                if (!confirmed) return;
 
-            targets.forEach(function (dst) {
-                dst.value = value;
-                // A value written straight onto a field does not fire change, and
-                // the land use one has a listener behind it — the Purpose options
-                // are fetched from it. Fire it so nothing is left stale.
-                dst.dispatchEvent(new Event('change', { bubbles: true }));
-            });
+                applyWithProgress(btn, targets.length, function (n) {
+                    var dst = targets[n];
+                    // Read before the change below reloads this row's purpose list.
+                    var sel = f === 'land_use_id' ? dst.closest('tr').querySelector('.batch-purpose') : null;
+                    var was = sel ? sel.value : '';
 
-            // Purpose hangs off land use: its options are fetched for whatever land
-            // use the row is on. Changing the land use therefore has to refetch
-            // them, and a purpose that does not exist under the new land use is
-            // gone — said out loud, because a purpose silently reset to "Select"
-            // on twenty rows is exactly the kind of blank that reaches a letter.
-            if (f === 'land_use_id') {
-                var kept = targets.map(function (dst) {
-                    var tr  = dst.closest('tr');
-                    var sel = tr.querySelector('.batch-purpose');
-                    if (!sel) return Promise.resolve(true);
-                    var was = sel.value;
+                    dst.value = value;
+                    // A value written straight onto a field does not fire change, and
+                    // the land use one has a listener behind it — the Purpose options
+                    // are fetched from it. Fire it so nothing is left stale.
+                    dst.dispatchEvent(new Event('change', { bubbles: true }));
+
+                    // Purpose hangs off land use: its options are fetched for whatever land
+                    // use the row is on. Changing the land use therefore has to refetch
+                    // them, and a purpose that does not exist under the new land use is
+                    // gone — said out loud, because a purpose silently reset to "Select"
+                    // on twenty rows is exactly the kind of blank that reaches a letter.
+                    if (!sel) return true;
                     return loadPurposes(sel, value, was).then(function () {
                         return !was || sel.value === was;
                     });
-                });
-
-                Promise.all(kept).then(function (results) {
-                    var lost = results.filter(function (ok) { return !ok; }).length;
-                    if (lost) {
-                        alert(lost + ' row' + (lost === 1 ? '' : 's') + ' lost '
-                            + (lost === 1 ? 'its' : 'their') + ' purpose: it does not exist under '
-                            + 'the land use just applied. Re-pick the purpose on '
-                            + (lost === 1 ? 'that row' : 'those rows') + ', or use the Purpose '
-                            + 'Apply to all above.');
+                }).then(function (results) {
+                    if (f === 'land_use_id') {
+                        var lost = results.filter(function (ok) { return !ok; }).length;
+                        if (lost) {
+                            applyNotice(lost + ' row' + (lost === 1 ? '' : 's') + ' lost '
+                                + (lost === 1 ? 'its' : 'their') + ' purpose: it does not exist under '
+                                + 'the land use just applied. Re-pick the purpose on '
+                                + (lost === 1 ? 'that row' : 'those rows') + ', or use the Purpose '
+                                + 'Apply to all above.');
+                        }
                     }
                     scheduleSave();
                 });
-                return;
-            }
-
-            scheduleSave();
+            });
         });
     });
 
@@ -5000,7 +5419,8 @@ document.addEventListener('DOMContentLoaded', function () {
     // batch_kind rides with the payload as `kind`, restored before anything else,
     // so it is not replayed through the generic common-field restore either.
     var NOT_CAPTURE = ['_token', '_method', 'draft_key', 'children_expected',
-                       'batch_mother_file_no', 'batch_source_row', 'batch_kind', 'batch_kind_ui'];
+                       'batch_mother_file_no', 'batch_source_row', 'batch_kind', 'batch_kind_ui',
+                       'application_date_loaded'];
 
     function serializeCommon() {
         var out = {};
@@ -5686,9 +6106,9 @@ document.addEventListener('DOMContentLoaded', function () {
         if (kindInput) kindInput.value = currentKind();
 
         if (!isRegular()) {
-            if (currentAppType() !== BATCH_TYPE) {
+            if (!isMotherType(currentAppType())) {
                 e.preventDefault(); e.stopPropagation();
-                setStatus('A subdivision batch covers ' + BATCH_TYPE + ' only — pick that type, or switch to Regular files.', 'error');
+                setStatus('A mother-file batch needs one of these Application Types: ' + MOTHER_TYPES.join(', ') + ' — or switch to Regular files.', 'error');
                 return;
             }
             if (!oldFileNo || !oldFileNo.value.trim()) {
@@ -5882,7 +6302,7 @@ document.addEventListener('DOMContentLoaded', function () {
         // makes the upper and lower counts reconcile to the full lineage without
         // permitting a duplicate recommendation.
         var savedKeys = initialBatchChildren.map(childKey);
-        fetch(CHILDREN_URL + '?mother_file_no=' + encodeURIComponent(mother)
+        fetch(childrenUrl(mother)
             + '&exclude_batch_id=' + encodeURIComponent(BATCH_EDIT.batch_id), {
                 headers: { 'Accept': 'application/json' }, credentials: 'same-origin'
             })

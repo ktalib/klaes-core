@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Carbon\Carbon;
 use Yajra\DataTables\Facades\DataTables;
 use App\Models\AllocationSourceLookup;
 use App\Models\FileNumber;
@@ -21,6 +22,7 @@ use App\Models\SmsSetting;
 use App\Services\BulkSmsNgService;
 use App\Services\Sms\KlaesSmsDispatcher;
 use App\Models\StreetName;
+use App\Services\RecordVersions\FcRecordVersions;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 
 class FileNumberController extends Controller
@@ -196,6 +198,8 @@ class FileNumberController extends Controller
             $length = (int) $request->input('length', 20);
             $search = $request->input('search.value', '');
             $source = $request->input('source', 'New');
+            // Batch Commissioned tab: the same list, narrowed to files commissioned in a batch.
+            $batchOnly = $source === 'New' && $request->boolean('batch_only');
 
             // ── Source WHERE fragment (no bindings needed — string literals only) ──
             if ($source === 'New') {
@@ -209,18 +213,32 @@ class FileNumberController extends Controller
                 // 'OP Direct Allocation'): the generator writes those same values for
                 // its own OP allocations, so that test also hid files commissioned in
                 // MLS File Commissioning. Origin is stamped into sub_source instead.
-                $sourceWhere = "(
-                                    (fn.SOURCE IN ('MLS_Commissioned','MLS_Commissioned_Batch') AND fn.type = 'MlsFileNO')
-                                    OR EXISTS (
-                                        SELECT 1 FROM mls_file_no ms_new
-                                        WHERE ms_new.full_file_number = fn.mlsfNo
-                                          AND (ms_new.is_deleted IS NULL OR ms_new.is_deleted = 0)
-                                          AND (
-                                              ms_new.file_option IS NULL
-                                              OR LTRIM(RTRIM(ms_new.file_option)) = ''
-                                              OR LOWER(LTRIM(RTRIM(ms_new.file_option))) <> 'temporary'
-                                          )
-                                    )
+                //
+                // Written as an id set (UNION of two index seeks) rather than
+                // "SOURCE test OR EXISTS(mls_file_no)": the OR forced a scan of all
+                // ~180k fileNumber rows on every count and page (~3 s each). The CAST
+                // matters too — full_file_number is nvarchar and mlsfNo varchar, so
+                // without it SQL Server converts mlsfNo and cannot seek its index.
+                // Same rows as before (verified 2026-10-22: 8,935 ids, identical set).
+                $sourceWhere = "fn.id IN (
+                                    SELECT f1.id FROM fileNumber f1
+                                    WHERE f1.SOURCE IN ('MLS_Commissioned','MLS_Commissioned_Batch')
+                                      AND f1.type = 'MlsFileNO'
+                                    UNION
+                                    SELECT f2.id FROM mls_file_no ms_new
+                                    JOIN fileNumber f2 ON f2.mlsfNo = CAST(ms_new.full_file_number AS VARCHAR(100))
+                                    WHERE (ms_new.is_deleted IS NULL OR ms_new.is_deleted = 0)
+                                      AND (
+                                          ms_new.file_option IS NULL
+                                          OR LTRIM(RTRIM(ms_new.file_option)) = ''
+                                          OR LOWER(LTRIM(RTRIM(ms_new.file_option))) <> 'temporary'
+                                      )
+                                    UNION
+                                    -- Crossed out: their numbers have moved, so the tests above
+                                    -- cannot find them. The tab was noted at the delete.
+                                    SELECT f3.id FROM fileNumber f3
+                                    WHERE f3.deleted_numbers IS NOT NULL
+                                      AND JSON_VALUE(f3.deleted_numbers, '$.list') = 'New'
                                 )
                                 AND " . OssOpCommissionFilter::notExistsSql('fn.mlsfNo');
             } elseif ($source === 'All') {
@@ -246,15 +264,53 @@ class FileNumberController extends Controller
                                        OR fn.lga             LIKE ?
                                        OR fn.location        LIKE ?
                                        OR fn.plot_no         LIKE ?
-                                       OR fn.tp_no           LIKE ?)";
-                $searchBindings = [$pct, $pct, $pct, $pct, $pct, $pct, $pct, $pct, $pct, $pct];
+                                       OR fn.tp_no           LIKE ?
+                                       OR fn.deleted_numbers LIKE ?)";
+                $searchBindings = [$pct, $pct, $pct, $pct, $pct, $pct, $pct, $pct, $pct, $pct, $pct];
+
+                if ($batchOnly) {
+                    // Batch Commissioned tab: a hit on ANY member (or the batch number)
+                    // keeps every file of that batch, so the batch still groups as one
+                    // full row instead of collapsing to the single matching file.
+                    // Resolved to batch numbers up front: as a correlated EXISTS inside
+                    // the list query SQL Server chose a plan that took over a minute.
+                    $matchedBatches = DB::connection('sqlsrv')->table('mls_file_no as mb')
+                        ->join('fileNumber as fs', 'fs.mlsfNo', '=', DB::raw('CAST(mb.full_file_number AS VARCHAR(100))'))
+                        ->whereRaw("NULLIF(LTRIM(RTRIM(mb.batch_no)), '') IS NOT NULL")
+                        ->where(fn ($q) => $q->whereNull('mb.is_deleted')->orWhere('mb.is_deleted', 0))
+                        ->where(fn ($q) => $q->whereNull('fs.is_deleted')->orWhere('fs.is_deleted', 0))
+                        ->where(function ($q) use ($pct) {
+                            foreach (['fs.kangisFileNo', 'fs.NewKANGISFileNo', 'fs.FileName', 'fs.mlsfNo', 'fs.st_file_no',
+                                      'fs.tracking_id', 'fs.lga', 'fs.location', 'fs.plot_no', 'fs.tp_no', 'mb.batch_no'] as $col) {
+                                $q->orWhere($col, 'like', $pct);
+                            }
+                        })
+                        ->distinct()
+                        ->limit(1000)
+                        ->pluck('mb.batch_no')
+                        ->map(fn ($v) => (string) $v)
+                        ->all();
+
+                    if (empty($matchedBatches)) {
+                        $searchSql = 'AND 1 = 0';
+                        $searchBindings = [];
+                    } else {
+                        $searchSql = 'AND mls.batch_no IN (' . implode(',', array_fill(0, count($matchedBatches), '?')) . ')';
+                        $searchBindings = $matchedBatches;
+                    }
+                }
             }
 
             // ── Fast total count (cached 5 min) ──
             // Uses a single OUTER APPLY for batch_no only — no other lookups needed.
             // v4: bumped when the OSS exclusion above dropped its source-based marker,
             // so the corrected total is not served from a stale v3 entry after deploy.
-            $recordsTotal = Cache::remember("file_numbers_total_v4_{$source}", 300, function () use ($sourceWhere) {
+            if ($batchOnly) {
+                // Every query below joins the newest mls_file_no row as `mls`.
+                $sourceWhere .= " AND NULLIF(LTRIM(RTRIM(mls.batch_no)), '') IS NOT NULL";
+            }
+
+            $recordsTotal = Cache::remember("file_numbers_total_v5_{$source}" . ($batchOnly ? '_batch' : ''), 300, function () use ($sourceWhere) {
                 $row = DB::connection('sqlsrv')->selectOne(
                     "SELECT COUNT(DISTINCT COALESCE(NULLIF(mls.batch_no,''), CAST(fn.id AS VARCHAR(20)))) AS cnt
                      FROM fileNumber fn
@@ -262,7 +318,7 @@ class FileNumberController extends Controller
                          SELECT TOP 1 batch_no FROM mls_file_no
                          WHERE full_file_number = fn.mlsfNo ORDER BY id DESC
                      ) AS mls
-                     WHERE (fn.is_deleted IS NULL OR fn.is_deleted = 0)
+                     WHERE (fn.is_deleted IS NULL OR fn.is_deleted = 0 OR fn.deleted_numbers IS NOT NULL)
                        AND {$sourceWhere}"
                 );
                 return (int) ($row->cnt ?? 0);
@@ -271,7 +327,7 @@ class FileNumberController extends Controller
             // ── Add temporary-file count to totals (source=New only) ──
             // Temporary files only exist in mls_file_no, so we count them separately.
             $tempCount = 0;
-            if ($source === 'New') {
+            if ($source === 'New' && !$batchOnly) {
                 $tempRow = DB::connection('sqlsrv')->selectOne(
                     "SELECT COUNT(*) AS cnt FROM mls_file_no
                      WHERE file_option = 'temporary'
@@ -289,7 +345,7 @@ class FileNumberController extends Controller
             // ── Build Plot Extension rows once (source=New only) ──
             // These now interleave by date through the unified phase-1 query; the full
             // formatted set is kept here so phase-2 can pick the rows on the current page.
-            $plotExtRows = $this->formatPlotExtensionRows($source, $search);
+            $plotExtRows = $batchOnly ? collect() : $this->formatPlotExtensionRows($source, $search);
             $recordsTotal += $plotExtRows->count();
 
             // ── Fast filtered count ──
@@ -304,7 +360,7 @@ class FileNumberController extends Controller
                          SELECT TOP 1 batch_no FROM mls_file_no
                          WHERE full_file_number = fn.mlsfNo ORDER BY id DESC
                      ) AS mls
-                     WHERE (fn.is_deleted IS NULL OR fn.is_deleted = 0)
+                     WHERE (fn.is_deleted IS NULL OR fn.is_deleted = 0 OR fn.deleted_numbers IS NOT NULL)
                        AND {$sourceWhere}
                        {$searchSql}",
                     $searchBindings
@@ -312,7 +368,7 @@ class FileNumberController extends Controller
                 $filteredRecords = (int) ($row->cnt ?? 0);
 
                 // Also count matching temporary files in filtered count
-                if ($source === 'New') {
+                if ($source === 'New' && !$batchOnly) {
                     $pct = "%{$search}%";
                     $tempFiltered = DB::connection('sqlsrv')->selectOne(
                         "SELECT COUNT(*) AS cnt FROM mls_file_no
@@ -351,7 +407,7 @@ class FileNumberController extends Controller
             // extensions / temp files interleave chronologically instead of being pinned
             // to the top. F = fileNumber (batch-grouped), T = temporary files,
             // P = plot extensions. T/P only exist in the "New" view.
-            $includeExtras = ($source === 'New');
+            $includeExtras = ($source === 'New' && !$batchOnly);
 
             $fileBranch = "
                 SELECT CAST('F' AS CHAR(1)) AS source_type, w.id,
@@ -380,7 +436,7 @@ class FileNumberController extends Controller
                         WHERE m.full_file_number = fn.mlsfNo
                         ORDER BY m.id DESC
                     ) AS mls
-                    WHERE (fn.is_deleted IS NULL OR fn.is_deleted = 0)
+                    WHERE (fn.is_deleted IS NULL OR fn.is_deleted = 0 OR fn.deleted_numbers IS NOT NULL)
                       AND {$sourceWhere}
                       {$searchSql}
                 ) AS w
@@ -449,9 +505,11 @@ class FileNumberController extends Controller
             // redraw, and several users can open the default page at once.  Phase 2
             // still reads the current records, so only pagination metadata is cached.
             $pageCacheVersion = (string) Cache::get('file_numbers_datatable_version', '1');
-            $pageCacheKey = 'file_numbers_phase1_v1_' . sha1(json_encode([
+            // v2: batch-tab search now matches whole batches.
+            $pageCacheKey = 'file_numbers_phase1_v3_' . sha1(json_encode([
                 $pageCacheVersion,
                 $source,
+                $batchOnly,
                 $search,
                 $start,
                 $length,
@@ -506,7 +564,7 @@ class FileNumberController extends Controller
                 SELECT
                     fn.id, fn.kangisFileNo, fn.mlsfNo, fn.NewKANGISFileNo, fn.FileName,
                     fn.st_file_no, fn.plot_no, fn.tp_no, fn.location, fn.tracking_id,
-                    fn.type, fn.created_at, fn.SOURCE,
+                    fn.type, fn.created_at, fn.updated_at, fn.updated_by, fn.SOURCE, fn.deleted_numbers,
                     -- The Edit modal's file-number field lands in one of two places
                     -- depending on its \"Old File Number\" checkbox, so the column has to
                     -- read both: related_fileno is a JSON array on fileNumber, old_fileno
@@ -558,7 +616,11 @@ class FileNumberController extends Controller
                         m.source, m.source_instrument_capture_id, m.source_pra_id, m.lga, m.district, m.created_by, m.purpose_id,
                         m.old_fileno, m.phone_no, m.rep_phone_no, m.file_option
                     FROM mls_file_no m
-                    WHERE m.full_file_number = fn.mlsfNo
+                    WHERE m.full_file_number = COALESCE(
+                        fn.mlsfNo,
+                        JSON_VALUE(fn.deleted_numbers, '$.mls_tombstone'),
+                        JSON_VALUE(fn.deleted_numbers, '$.mlsfNo')
+                    )
                     ORDER BY m.id DESC
                 ) AS mls
                 OUTER APPLY (
@@ -647,6 +709,7 @@ class FileNumberController extends Controller
                     if (!isset($enrichedMap[$id]))
                         continue;
                     $row = $enrichedMap[$id];
+                    \App\Services\FileNumber\CrossedOutFiles::restoreNumbers($row);
                     // Overlay correct batch aggregates from phase 1
                     $row->derived_batch_no = $batchMeta[$id]['batch_no'] ?? '';
                     $row->batch_count = $batchMeta[$id]['batch_count'] ?? 1;
@@ -762,6 +825,9 @@ class FileNumberController extends Controller
                     'tracking_id' => trim($row->tracking_id ?? '') ?: 'N/A',
                     'type' => trim($row->type ?? '') ?: 'N/A',
                     'created_by' => trim($row->derived_created_by ?? '') ?: 'System',
+                    'updated_by' => $this->hasLaterUpdate($row->created_at, $row->updated_at)
+                        ? (trim((string) ($row->updated_by ?? '')) ?: 'N/A')
+                        : 'N/A',
                     // An RC number is a recertification whatever the allocation route
                     // recorded, and most RC files are legacy rows with no source at all —
                     // so the label is derived here rather than read from the column.
@@ -776,6 +842,7 @@ class FileNumberController extends Controller
                     'source_temp_fileno' => trim($row->derived_source_temp_fileno ?? '') ?: 'N/A',
                     'batch_no' => trim($row->derived_batch_no ?? ''),
                     'batch_count' => (int) $row->batch_count,
+                    'is_crossed_out' => \App\Services\FileNumber\CrossedOutFiles::isCrossedOut($row),
                     'batch_first_file' => trim($row->batch_first_file ?? ''),
                     'commissioning_date' => $row->derived_commissioning_date ? date('Y-m-d', strtotime($row->derived_commissioning_date)) : 'N/A',
                     'has_commissioning_sheet' => (bool) $row->has_commissioning_sheet,
@@ -784,6 +851,10 @@ class FileNumberController extends Controller
                     'created_at' => ($row->derived_created_at ?? null)
                         ? date('Y-m-d H:i:s', strtotime($row->derived_created_at))
                         : ($row->created_at ? date('Y-m-d H:i:s', strtotime($row->created_at)) : 'N/A'),
+                    'updated_at' => $this->hasLaterUpdate($row->created_at, $row->updated_at)
+                        && trim((string) ($row->updated_by ?? '')) !== ''
+                        ? Carbon::parse($row->updated_at)->format('Y-m-d H:i:s')
+                        : 'N/A',
                     'action' => $this->buildCaptureActionColumn($row, $row->SOURCE),
                 ];
             })->all();
@@ -795,9 +866,12 @@ class FileNumberController extends Controller
                 $tempRows = DB::connection('sqlsrv')->select(
                     "SELECT m.id, m.full_file_number, m.file_name, m.land_use, m.customer_type,
                             m.plot_no, m.tp_no, m.location, m.lga, m.district, m.tracking_id,
-                            m.created_by, m.commissioning_date, m.created_at, m.source,
+                            m.created_by, m.commissioning_date, m.created_at, m.updated_at, m.source,
                             m.batch_no, m.old_fileno, m.phone_no, m.rep_phone_no, p.name AS purpose_name,
                             rot.root_of_title,
+                            audit.updated_by AS indexed_updated_by,
+                            audit.created_at AS indexed_created_at,
+                            audit.updated_at AS indexed_updated_at,
                             geo.latitude, geo.longitude
                      FROM mls_file_no m
                      LEFT JOIN purposes p ON p.id = m.purpose_id
@@ -809,6 +883,12 @@ class FileNumberController extends Controller
                            AND LTRIM(RTRIM(fi.root_of_title)) != ''
                          ORDER BY fi.id DESC
                      ) AS rot
+                     OUTER APPLY (
+                         SELECT TOP 1 fi.updated_by, fi.created_at, fi.updated_at
+                         FROM file_indexings fi
+                         WHERE fi.file_number = m.full_file_number
+                         ORDER BY fi.id DESC
+                     ) AS audit
                      OUTER APPLY (
                          SELECT TOP 1 fi.latitude, fi.longitude
                          FROM file_indexings fi
@@ -824,6 +904,16 @@ class FileNumberController extends Controller
 
                 foreach ($tempRows as $row) {
                     $fileNo = trim($row->full_file_number ?? '');
+                    $indexedWasUpdated = $this->hasLaterUpdate($row->indexed_created_at, $row->indexed_updated_at);
+                    $tempWasUpdated = $this->hasLaterUpdate($row->created_at, $row->updated_at);
+                    $indexedUpdateIsLatest = $indexedWasUpdated
+                        && (!$tempWasUpdated || Carbon::parse($row->indexed_updated_at)->greaterThanOrEqualTo(Carbon::parse($row->updated_at)));
+                    $updatedBy = $indexedUpdateIsLatest
+                        ? trim((string) ($row->indexed_updated_by ?? ''))
+                        : '';
+                    $updatedAt = $updatedBy !== ''
+                        ? $row->indexed_updated_at
+                        : null;
                     // Build a fake action column for temp files (view only, no batch)
                     $id = (int) $row->id;
                     $actionHtml = '
@@ -877,6 +967,7 @@ class FileNumberController extends Controller
                                 : null,
                         ])),
                         'created_by'                  => trim($row->created_by ?? '') ?: 'System',
+                        'updated_by'                  => $updatedBy !== '' ? $updatedBy : 'N/A',
                         'source'                      => trim($row->source ?? '') ?: 'Temporary File',
                         'source_instrument_capture_id'=> null,
                         'source_pra_id'               => null,
@@ -890,6 +981,7 @@ class FileNumberController extends Controller
                         'latitude'                    => $this->formatCoordinate($row->latitude ?? null),
                         'longitude'                   => $this->formatCoordinate($row->longitude ?? null),
                         'created_at'                  => $row->created_at ? date('Y-m-d H:i:s', strtotime($row->created_at)) : 'N/A',
+                        'updated_at'                  => $updatedAt ? Carbon::parse($updatedAt)->format('Y-m-d H:i:s') : 'N/A',
                         'action'                      => $actionHtml,
                     ];
                 }
@@ -898,18 +990,37 @@ class FileNumberController extends Controller
             // Plot-extension rows for this page (already formatted in $plotExtRows), keyed by id.
             $plotMap = $plotExtRows->keyBy('id');
 
+            // Record State Versions: the latest version of each row on this page. A row
+            // never edited since versions began has none and shows as V1.
+            $versionEntities = ['F' => FcRecordVersions::FILE_NUMBER, 'T' => FcRecordVersions::TEMPORARY, 'P' => FcRecordVersions::PLOT_EXTENSION];
+            $versionIds = [];
+            foreach ($pageOrder as [$stype, $sid]) {
+                if (isset($versionEntities[$stype])) {
+                    $versionIds[$versionEntities[$stype]][] = (int) $sid;
+                }
+            }
+            $versionCounts = app(FcRecordVersions::class)->counts($versionIds);
+
             // Assemble the page in phase-1 (date) order, interleaving all three sources.
             $mergedData = [];
             foreach ($pageOrder as [$stype, $sid]) {
+                $entry = null;
                 if ($stype === 'F' && isset($fileMap[$sid])) {
-                    $mergedData[] = $fileMap[$sid];
+                    $entry = $fileMap[$sid];
                 } elseif ($stype === 'T' && isset($tempMap[$sid])) {
-                    $mergedData[] = $tempMap[$sid];
+                    $entry = $tempMap[$sid];
                 } elseif ($stype === 'P' && isset($plotMap[$sid])) {
-                    $mergedData[] = $plotMap[$sid];
+                    $entry = $plotMap[$sid];
+                }
+                if ($entry !== null) {
+                    $entity = $versionEntities[$stype];
+                    $entry['version_entity'] = $entity;
+                    $entry['version'] = $versionCounts[$entity][(int) $sid] ?? 1;
+                    $mergedData[] = $entry;
                 }
             }
             $mergedData = array_values($mergedData);
+            $mergedData = $this->nameUpdatedBy($mergedData);
 
             return response()->json([
                 'draw' => intval($draw),
@@ -934,6 +1045,49 @@ class FileNumberController extends Controller
     }
 
     /**
+     * Updated By as a name (Kunle, 2026-11-15): edits store updated_by as a user id on
+     * most paths and as a name on a few, and the table printed the id ("50550"). One
+     * lookup per page; the id is kept as updated_by_id for the profile card. An id with
+     * no user row is left as it is rather than blanked.
+     */
+    private function nameUpdatedBy(array $rows): array
+    {
+        $ids = [];
+        foreach ($rows as $row) {
+            $value = trim((string) ($row['updated_by'] ?? ''));
+            if ($value !== '' && ctype_digit($value)) {
+                $ids[(int) $value] = true;
+            }
+        }
+        if (!$ids) {
+            return $rows;
+        }
+
+        try {
+            $names = DB::connection('sqlsrv')->table('users')
+                ->whereIn('id', array_keys($ids))
+                ->get(['id', 'first_name', 'last_name'])
+                ->mapWithKeys(fn ($u) => [(int) $u->id => trim(trim((string) $u->first_name) . ' ' . trim((string) $u->last_name))])
+                ->filter()
+                ->all();
+        } catch (\Throwable $e) {
+            Log::warning('FC Updated By names unavailable', ['error' => $e->getMessage()]);
+            return $rows;
+        }
+
+        foreach ($rows as &$row) {
+            $value = trim((string) ($row['updated_by'] ?? ''));
+            if ($value !== '' && ctype_digit($value) && isset($names[(int) $value])) {
+                $row['updated_by_id'] = (int) $value;
+                $row['updated_by'] = $names[(int) $value];
+            }
+        }
+        unset($row);
+
+        return $rows;
+    }
+
+    /**
      * Format one pinned coordinate for the table's Latitude / Longitude columns.
      *
      * Only file_indexings stores the pin, and most files were never pinned, so a null
@@ -947,6 +1101,15 @@ class FileNumberController extends Controller
         }
 
         return number_format((float) $value, 6, '.', '');
+    }
+
+    private function hasLaterUpdate($createdAt, $updatedAt): bool
+    {
+        return $createdAt !== null
+            && $updatedAt !== null
+            && Carbon::parse($updatedAt)->startOfSecond()->greaterThan(
+                Carbon::parse($createdAt)->startOfSecond()
+            );
     }
 
     /**
@@ -1040,11 +1203,20 @@ class FileNumberController extends Controller
         $rows = DB::connection('sqlsrv')->select(
             "SELECT pe.id, pe.original_file_no, pe.file_name, pe.land_use, pe.customer_type,
                     pe.plot_no, pe.tp_no, pe.location, pe.lga, pe.district, pe.tracking_id,
-                    pe.created_by, pe.created_at, p.name AS purpose_name,
+                    pe.created_by, pe.created_at, pe.updated_at, p.name AS purpose_name,
+                    audit.updated_by AS indexed_updated_by,
+                    audit.created_at AS indexed_created_at,
+                    audit.updated_at AS indexed_updated_at,
                     rot.root_of_title,
                     geo.latitude, geo.longitude
              FROM plot_extensions pe
              LEFT JOIN purposes p ON p.id = pe.purpose_id
+             OUTER APPLY (
+                 SELECT TOP 1 fi.updated_by, fi.created_at, fi.updated_at
+                 FROM file_indexings fi
+                 WHERE fi.file_number = pe.original_file_no
+                 ORDER BY fi.id DESC
+             ) AS audit
              OUTER APPLY (
                  SELECT TOP 1 fi.root_of_title
                  FROM file_indexings fi
@@ -1072,6 +1244,16 @@ class FileNumberController extends Controller
         return collect($rows)->map(function ($row) use ($passportService) {
             $fileNo = trim($row->original_file_no ?? '');
             $actionHtml = '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-rose-100 text-rose-800" title="Plot Extension transaction">Plot Extension</span>';
+            $plotWasUpdated = $this->hasLaterUpdate($row->created_at, $row->updated_at);
+            $indexedWasUpdated = $this->hasLaterUpdate($row->indexed_created_at, $row->indexed_updated_at);
+            $indexedUpdateIsLatest = $indexedWasUpdated
+                && (!$plotWasUpdated || Carbon::parse($row->indexed_updated_at)->greaterThanOrEqualTo(Carbon::parse($row->updated_at)));
+            $updatedBy = $indexedUpdateIsLatest
+                ? trim((string) ($row->indexed_updated_by ?? ''))
+                : '';
+            $updatedAt = $updatedBy !== ''
+                ? $row->indexed_updated_at
+                : null;
 
             return [
                 'id'                          => (int) $row->id,
@@ -1108,6 +1290,7 @@ class FileNumberController extends Controller
                 'latitude'                    => $this->formatCoordinate($row->latitude ?? null),
                 'longitude'                   => $this->formatCoordinate($row->longitude ?? null),
                 'created_by'                  => trim($row->created_by ?? '') ?: 'System',
+                'updated_by'                  => $updatedBy !== '' ? $updatedBy : 'N/A',
                 'source'                      => 'Plot Extension',
                 'source_instrument_capture_id'=> null,
                 'source_pra_id'               => null,
@@ -1119,6 +1302,7 @@ class FileNumberController extends Controller
                 'commissioning_date'          => $row->created_at ? date('Y-m-d', strtotime($row->created_at)) : 'N/A',
                 'has_commissioning_sheet'     => false,
                 'created_at'                  => $row->created_at ? date('Y-m-d H:i:s', strtotime($row->created_at)) : 'N/A',
+                'updated_at'                  => $updatedAt ? Carbon::parse($updatedAt)->format('Y-m-d H:i:s') : 'N/A',
                 'action'                      => $actionHtml,
             ];
         });
@@ -1314,6 +1498,13 @@ class FileNumberController extends Controller
                 // officer opted out — see suppress_extension_suffix in the commission modal.
                 // Handle both dropdown (existing_file_no) and manual input (existing_file_no_manual)
                 $existingFileNo = $request->existing_file_no ?: $request->existing_file_no_manual;
+                // Only with an approved Plot Extension application, as in MLPP commissioning (2026-10-26).
+                if (!\App\Http\Controllers\LandsOneStopShop\PlotExtensionController::approvedForFile($existingFileNo)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => trim((string) $existingFileNo) . ' has no approved Plot Extension application. Capture and approve the extension under Parcel Update > Plot Extension first.',
+                    ], 422);
+                }
                 $mlsfNo = filter_var($request->input('suppress_extension_suffix', false), FILTER_VALIDATE_BOOLEAN)
                     ? $existingFileNo
                     : $existingFileNo . ' AND EXTENSION';
@@ -1336,7 +1527,11 @@ class FileNumberController extends Controller
                 $mlsfNo = $request->land_use . '-' . $request->year . '-' . $request->serial_no;
             }
 
-            $trackingId = $this->getUniqueTrackingId($request->input('tracking_id'));
+            // A File Extension is its own file: own tracking ID, not the mother's grouping
+            // one the form looked up (Change Request 22102026, item 23).
+            $trackingId = \App\Support\FileExtensionTracking::isExtensionNumber($mlsfNo)
+                ? \App\Support\FileExtensionTracking::resolveFor($mlsfNo)
+                : $this->getUniqueTrackingId($request->input('tracking_id'));
 
             // Only validate for duplicates (skip validation for extension and temporary files).
             // An extension whose suffix was suppressed reuses the original number verbatim, so it
@@ -1482,7 +1677,11 @@ class FileNumberController extends Controller
                 $mlsfNo = $request->prefix . '-' . $request->year . '-' . $request->serial_no;
             }
 
-            $trackingId = $this->getUniqueTrackingId($request->input('tracking_id'));
+            // A File Extension is its own file: own tracking ID, not the mother's grouping
+            // one the form looked up (Change Request 22102026, item 23).
+            $trackingId = \App\Support\FileExtensionTracking::isExtensionNumber($mlsfNo)
+                ? \App\Support\FileExtensionTracking::resolveFor($mlsfNo)
+                : $this->getUniqueTrackingId($request->input('tracking_id'));
 
             // Only validate for duplicates (skip validation for extension and temporary files).
             // An extension whose suffix was suppressed reuses the original number verbatim, so it
@@ -1899,18 +2098,23 @@ class FileNumberController extends Controller
                     // Coalesce crucial fields across every source so the edit form
                     // backfills whatever data exists (fileNumber -> mls_file_no ->
                     // file indexing -> mother application).
-                    DB::raw('COALESCE(fileNumber.lga, mls_file_no.lga, fi.lga, ma.property_lga) as lga'),
-                    DB::raw('COALESCE(fileNumber.FileName, mls_file_no.file_name, fi.file_title) as FileName'),
-                    DB::raw('COALESCE(fileNumber.plot_no, mls_file_no.plot_no, fi.plot_number, ma.property_plot_no) as plot_no'),
-                    DB::raw('COALESCE(fileNumber.tp_no, mls_file_no.tp_no, fi.tp_no) as tp_no'),
-                    DB::raw('COALESCE(fileNumber.location, mls_file_no.location) as location'),
-                    DB::raw('COALESCE(fileNumber.district, mls_file_no.district, fi.district, ma.property_district) as district'),
+                    // Blank is treated as missing: COALESCE alone stops at '' and hid
+                    // the plot / TP held further down (391 fileNumber rows store '' as
+                    // plot_no, 784 as tp_no).
+                    DB::raw($this->firstFilled(['fileNumber.lga', 'mls_file_no.lga', 'fi.lga', 'ma.property_lga'], 'lga')),
+                    DB::raw($this->firstFilled(['fileNumber.FileName', 'mls_file_no.file_name', 'fi.file_title'], 'FileName')),
+                    DB::raw($this->firstFilled(['fileNumber.plot_no', 'mls_file_no.plot_no', 'fi.plot_number', 'ma.property_plot_no'], 'plot_no')),
+                    DB::raw($this->firstFilled(['fileNumber.tp_no', 'mls_file_no.tp_no', 'fi.tp_no'], 'tp_no')),
+                    DB::raw($this->firstFilled(['fileNumber.location', 'mls_file_no.location'], 'location')),
+                    DB::raw($this->firstFilled(['fileNumber.district', 'mls_file_no.district', 'fi.district', 'ma.property_district'], 'district')),
                     'ma.property_house_no as ma_house_no',
                     'ma.property_street_name as ma_street_name',
                     'mls_file_no.customer_type',
                     'mls_file_no.purpose_id',
                     // The edit modal shows one field for both, picked by a checkbox.
-                    'mls_file_no.old_fileno'
+                    'mls_file_no.old_fileno',
+                    // Re-Issuance of FileNo relabels that field Old File (Duplicate FileNo).
+                    'mls_file_no.file_option'
                 ])
                 ->where('fileNumber.id', $id)
                 ->where(function ($q) {
@@ -1924,6 +2128,8 @@ class FileNumberController extends Controller
                     'message' => 'Record not found'
                 ], 404);
             }
+
+            $record = app(\App\Services\ChangeOfPurposeDetails::class)->editFallback($record);
 
             // The applicant's passport, if one was ever filed (at commissioning or from a
             // previous edit). Null simply means this file has no photograph on record —
@@ -1952,6 +2158,20 @@ class FileNumberController extends Controller
             $batchNo = $batchService->batchNoFor($record);
             $batchMembers = $batchNo !== '' ? $batchService->members($batchNo) : collect();
 
+            // The Edit modal lists every related number, not just the first. Left unset on
+            // a failure: the modal then falls back to its one field and offers no plus.
+            try {
+                [$record->related_primary, $record->related_extras] = $this->splitRelatedForEdit(
+                    $record,
+                    $this->relatedFilesForEdit($record)
+                );
+            } catch (\Throwable $e) {
+                Log::warning('Could not list related files for the edit modal', [
+                    'id' => $id,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+
             $record->entity = \App\Support\MlsRowTarget::FILE_NUMBER;
             $record->batch_no = $batchNo ?: null;
             $record->batch_count = max(1, $batchMembers->count());
@@ -1967,6 +2187,17 @@ class FileNumberController extends Controller
                 'message' => 'Error retrieving record: ' . $e->getMessage()
             ], 500);
         }
+    }
+
+    /**
+     * COALESCE over trimmed, non-empty values: the first column that actually holds
+     * something. Column names are fixed identifiers from show(), never user input.
+     */
+    private function firstFilled(array $columns, string $alias): string
+    {
+        $parts = array_map(fn ($c) => "NULLIF(LTRIM(RTRIM(CAST($c AS nvarchar(max)))), '')", $columns);
+
+        return 'COALESCE(' . implode(', ', $parts) . ') as ' . $alias;
     }
 
     /**
@@ -1997,6 +2228,16 @@ class FileNumberController extends Controller
      */
     public function update(Request $request, $id)
     {
+        // A crossed-out file is read-only. The ids of the list's other row types collide
+        // with fileNumber's, so only a row from this table is checked.
+        if (\App\Support\MlsRowTarget::entity($request->input('entity')) === \App\Support\MlsRowTarget::FILE_NUMBER
+            && DB::connection('sqlsrv')->table('fileNumber')->where('id', $id)->whereNotNull('deleted_numbers')->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This file has been deleted and is read-only.',
+            ], 422);
+        }
+
         $validator = Validator::make($request->all(), [
             'file_name' => 'required|string|max:255',
             'kangis_file_no' => 'nullable|string|max:255',
@@ -2014,6 +2255,9 @@ class FileNumberController extends Controller
             'rep_address' => 'nullable|string|max:255',
             'gender' => 'nullable|string|in:Male,Female,Corporate,Joint',
             'related_fileno' => 'nullable|string|max:255',
+            // JSON list of the additional related numbers (the plus button). Absent on a
+            // screen that does not offer them, which leaves the list as it is.
+            'related_files_extra' => 'nullable|string|max:20000',
             'is_old_fileno' => 'nullable|boolean',
             // Batch scope. A batch row stands for N files; `apply_to_batch` opts into
             // writing all of them, and `batch_no` is verified against the record itself
@@ -2057,7 +2301,13 @@ class FileNumberController extends Controller
             // fileNumber's, so they get their own save path for the same reason plot
             // extensions do — see updateTemporaryFile().
             if ($entity === \App\Support\MlsRowTarget::TEMPORARY) {
-                return $this->updateTemporaryFile($request, $id);
+                // Record State Versions: the row as the FC list shows it, before and after.
+                $versions = app(\App\Services\RecordVersions\FcRecordVersions::class);
+                $before = $versions->capture($versions::TEMPORARY, (int) $id);
+                $response = $this->updateTemporaryFile($request, $id);
+                $versions->record($versions::TEMPORARY, (int) $id, $before);
+
+                return $response;
             }
 
             // Plot Extension rows are stored in their own table with colliding ids.
@@ -2093,10 +2343,20 @@ class FileNumberController extends Controller
                 if ($request->has('phone_no'))      $peUpdate['phone_no'] = $request->phone_no;
                 if ($request->has('address'))       $peUpdate['address'] = $request->address;
 
+                $versions = app(\App\Services\RecordVersions\FcRecordVersions::class);
+                $before = $versions->capture($versions::PLOT_EXTENSION, (int) $id);
+
                 DB::connection('sqlsrv')
                     ->table('plot_extensions')
                     ->where('id', $id)
                     ->update($peUpdate);
+
+                $versions->record($versions::PLOT_EXTENSION, (int) $id, $before);
+
+                // A plot extension's sheet is keyed by its original file number.
+                if (isset($peUpdate['lga'])) {
+                    $this->syncConversionSheetLga($peUpdate['lga'], $pe->original_file_no ?? null, null);
+                }
 
                 // Keep the matching file_indexings row in sync — the original file
                 // number is retained as-is on the plot extension, so the indexing
@@ -2221,6 +2481,13 @@ class FileNumberController extends Controller
                 }
             }
 
+            // Record State Versions: each file as the FC list shows it, before the save.
+            $versions = app(\App\Services\RecordVersions\FcRecordVersions::class);
+            $versionsBefore = [];
+            foreach ($targets as $target) {
+                $versionsBefore[(int) $target->id] = $versions->capture($versions::FILE_NUMBER, (int) $target->id);
+            }
+
             // Every file in the batch moves together or not at all.
             $connection = DB::connection('sqlsrv');
             $connection->beginTransaction();
@@ -2228,9 +2495,25 @@ class FileNumberController extends Controller
             try {
                 foreach ($targets as $target) {
                     $this->applyFileNumberEdit($request, $target, (int) $target->id === (int) $record->id);
+                    // The file's cadastral cases keep their own copy of title / plot / district / LGA (2026-11-19).
+                    app(\App\Services\CadastralDept\CadastralCaseSync::class)->sync(
+                        [$target->mlsfNo ?? null, $target->kangisFileNo ?? null, $target->NewKANGISFileNo ?? null],
+                        $request->only(['plot_no', 'district', 'lga']) + ['file_title' => $request->input('file_name')]
+                    );
+                    // A corrected TP No. reaches the OP / ToT, indexing, MLS and OSS records too (2026-11-19).
+                    if (trim((string) $request->input('tp_no')) !== '') {
+                        app(\App\Services\FileTpSync::class)->apply(
+                            [$target->mlsfNo ?? null, $target->kangisFileNo ?? null, $target->NewKANGISFileNo ?? null],
+                            $request->input('tp_no')
+                        );
+                    }
                 }
 
                 $connection->commit();
+
+                foreach ($versionsBefore as $targetId => $before) {
+                    $versions->record($versions::FILE_NUMBER, $targetId, $before);
+                }
             } catch (\Exception $e) {
                 $connection->rollBack();
                 throw $e;
@@ -2602,6 +2885,235 @@ class FileNumberController extends Controller
         return $result;
     }
 
+    /** Every number a fileNumber row goes by. */
+    private function ownFileNumbers($record): array
+    {
+        return array_values(array_filter(array_map(
+            fn ($n) => trim((string) $n),
+            [$record->mlsfNo ?? null, $record->kangisFileNo ?? null, $record->NewKANGISFileNo ?? null, $record->st_file_no ?? null]
+        ), fn ($n) => $n !== '' && $n !== 'N/A'));
+    }
+
+    /** Case- and spacing-insensitive, the way the register is matched. */
+    private function relatedKey(?string $fileNo): string
+    {
+        return strtoupper(preg_replace('/\s+/', ' ', trim((string) $fileNo)));
+    }
+
+    /** A related_fileno column value: a JSON array, or comma-separated text on older rows. */
+    private function parseRelatedColumn(?string $raw): array
+    {
+        $raw = trim((string) $raw);
+        if ($raw === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+        $parts = is_array($decoded) ? $decoded : explode(',', $raw);
+
+        return array_values(array_filter(
+            array_map(fn ($n) => is_scalar($n) ? trim((string) $n) : '', $parts),
+            fn ($n) => $n !== '' && $n !== 'N/A'
+        ));
+    }
+
+    /**
+     * The file's own indexing record, which the register anchors its rows on. None for a
+     * KANGIS Registry file: its links live on the land file's row (attachKangis).
+     */
+    private function relatedAnchorIndexing($record): ?object
+    {
+        $numbers = $this->ownFileNumbers($record);
+        if (empty($numbers)) {
+            return null;
+        }
+
+        return DB::connection('sqlsrv')->table('file_indexings')
+            ->whereIn('file_number', $numbers)
+            ->whereNull('deleted_at')
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->where(fn ($q) => $q->whereNull('general_registry')->orWhere('general_registry', '!=', 'KANGIS Registry'))
+            ->orderBy('id')
+            ->first(['id', 'file_number', 'prop_id', 'location', 'related_fileno']);
+    }
+
+    /**
+     * Every related number on a file for the Edit modal: the listing's merge, plus the
+     * indexing record's own list. `locked` marks what the officer cannot remove here,
+     * see RelatedFileNumberRegistrar::workflowOwned().
+     *
+     * @return array<int,array{file_no:string,type:string,title:string,locked:bool}>
+     */
+    private function relatedFilesForEdit($record): array
+    {
+        $id = (int) $record->id;
+        $own = array_flip(array_map(fn ($n) => $this->relatedKey($n), $this->ownFileNumbers($record)));
+
+        $old = $record->old_fileno ?? null;
+        if ($old === null) {
+            $old = DB::connection('sqlsrv')->table('mls_file_no')
+                ->where('full_file_number', $record->mlsfNo ?? '')
+                ->orderByDesc('id')
+                ->value('old_fileno');
+        }
+
+        $merged = $this->relatedFileNumbersForRows([$id => (object) [
+            'mlsfNo' => $record->mlsfNo ?? null,
+            'kangisFileNo' => $record->kangisFileNo ?? null,
+            'NewKANGISFileNo' => $record->NewKANGISFileNo ?? null,
+            'st_file_no' => $record->st_file_no ?? null,
+            'derived_old_fileno' => null,
+            'derived_related_fileno' => $record->related_fileno ?? null,
+        ]])[$id] ?? [];
+
+        $anchor = $this->relatedAnchorIndexing($record);
+
+        $entries = [];
+        $add = function (string $fileNo, string $type) use (&$entries, $own, $old) {
+            $key = $this->relatedKey($fileNo);
+            if ($key === '' || isset($own[$key]) || isset($entries[$key]) || $key === $this->relatedKey($old)) {
+                return;
+            }
+            $entries[$key] = ['file_no' => trim($fileNo), 'type' => $type];
+        };
+
+        // A KANGIS list row carries several numbers in one value.
+        foreach ($merged as $entry) {
+            foreach (explode(',', (string) $entry['file_no']) as $number) {
+                $add($number, (string) ($entry['type'] ?? 'Related File'));
+            }
+        }
+        foreach ($this->parseRelatedColumn($anchor->related_fileno ?? null) as $number) {
+            $add($number, 'Related File');
+        }
+
+        $owned = app(\App\Services\RelatedFileNumberRegistrar::class)
+            ->workflowOwned($this->ownFileNumbers($record), $anchor->id ?? null);
+
+        $list = [];
+        foreach ($entries as $key => $entry) {
+            $list[] = $entry + ['locked' => isset($owned[$key])];
+        }
+
+        return $this->attachRelatedFileTitles([$id => $list])[$id] ?? [];
+    }
+
+    /**
+     * Which number sits in the modal's main field and which go in the rows beneath it.
+     * The main field holds the old number when there is one (the page fills that itself),
+     * else the first number of the file's own column, else its first removable one.
+     *
+     * @return array{0:string,1:array}
+     */
+    private function splitRelatedForEdit($record, array $list): array
+    {
+        if (trim((string) ($record->old_fileno ?? '')) !== '') {
+            return ['', $list];
+        }
+
+        $column = $this->parseRelatedColumn($record->related_fileno ?? null);
+        $wanted = isset($column[0]) ? $this->relatedKey($column[0]) : null;
+
+        $index = null;
+        foreach ($list as $i => $entry) {
+            if ($wanted !== null ? $this->relatedKey($entry['file_no']) === $wanted : empty($entry['locked'])) {
+                $index = $i;
+                break;
+            }
+        }
+        if ($index === null) {
+            return ['', $list];
+        }
+
+        $primary = $list[$index]['file_no'];
+        array_splice($list, $index, 1);
+
+        return [$primary, $list];
+    }
+
+    /**
+     * The main field's number(s) plus the plus button's, each once: never the file's own
+     * number, nor the old number the main field is holding.
+     */
+    private function mergeEditedRelated($record, array $primary, ?string $extraJson, string $oldFileNo): array
+    {
+        $extras = json_decode((string) $extraJson, true);
+        $extras = is_array($extras) ? array_filter($extras, 'is_string') : [];
+
+        $skip = array_flip(array_map(fn ($n) => $this->relatedKey($n), $this->ownFileNumbers($record)));
+        if ($oldFileNo !== '') {
+            $skip[$this->relatedKey($oldFileNo)] = true;
+        }
+
+        $out = [];
+        foreach (array_merge($primary, $extras) as $number) {
+            $number = trim($number);
+            $key = $this->relatedKey($number);
+            if ($key === '' || strlen($number) > 255 || isset($skip[$key]) || isset($out[$key])) {
+                continue;
+            }
+            $out[$key] = $number;
+        }
+
+        return array_values($out);
+    }
+
+    /**
+     * Carry the Edit modal's list to the two stores beside fileNumber.related_fileno: the
+     * register (Legal Search, Related File Numbers) and the indexing record's own list.
+     * A link must never fail the edit itself, so this logs and carries on.
+     */
+    private function syncEditedRelatedFiles($record, array $numbers, array $removed, ?string $fileTitle): void
+    {
+        try {
+            $anchor = $this->relatedAnchorIndexing($record);
+            if (!$anchor) {
+                return;
+            }
+
+            $registrar = app(\App\Services\RelatedFileNumberRegistrar::class);
+            $owned = $registrar->workflowOwned($this->ownFileNumbers($record), (int) $anchor->id);
+
+            $registrar->forget((int) $anchor->id, $removed);
+            $registrar->sync(
+                (int) $anchor->id,
+                $anchor->file_number,
+                $fileTitle,
+                $anchor->prop_id,
+                array_values(array_filter($numbers, fn ($n) => !isset($owned[$this->relatedKey($n)]))),
+                ['location' => $anchor->location]
+            );
+
+            $gone = array_flip(array_map(fn ($n) => $this->relatedKey($n), $removed));
+            $current = $this->parseRelatedColumn($anchor->related_fileno);
+            $merged = [];
+            foreach (array_merge($current, $numbers) as $number) {
+                $key = $this->relatedKey($number);
+                if (!isset($gone[$key]) && !isset($merged[$key])) {
+                    $merged[$key] = $number;
+                }
+            }
+
+            if (array_values($merged) !== $current) {
+                DB::connection('sqlsrv')->table('file_indexings')->where('id', $anchor->id)->update([
+                    'related_fileno' => empty($merged) ? null : json_encode(array_values($merged)),
+                    'updated_at' => now(),
+                ]);
+            }
+
+            Log::info('Land FC: related file numbers edited', [
+                'file_number' => $anchor->file_number,
+                'related' => $numbers,
+                'removed' => $removed,
+                'user_id' => Auth::id(),
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('Could not carry edited related files to the register', [
+                'file_number' => $record->mlsfNo ?? null,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
     /**
      * Render the file's related OR old file number for the list.
      *
@@ -2714,6 +3226,38 @@ class FileNumberController extends Controller
      *                           old/related file number and the passport belong to that
      *                           one file, never to its batch siblings.
      */
+    /**
+     * Keep a file's LGA Confirmation Sheet addressed to the file's LGA when the
+     * LGA is corrected. A Local Government sheet saves the council it was first
+     * printed for, so without this a corrected file kept reprinting the old LGA
+     * (CON-IND-2026-823). State Government sheets name an entity, not the
+     * plot's council, and are left alone. Matched by fileNumber id (the sheet's
+     * mls_file_no_id) or by file number (plot extensions, ST files).
+     */
+    private function syncConversionSheetLga($lga, ?string $fileNo, ?int $fileNumberId): void
+    {
+        $lga = trim((string) $lga);
+        $fileNo = trim((string) $fileNo);
+        if ($lga === '' || ($fileNo === '' && !$fileNumberId)) {
+            return;
+        }
+
+        DB::connection('sqlsrv')->table('conversion_applications')
+            ->where('allocation_source', 'Local Government')
+            ->where(function ($q) use ($fileNo, $fileNumberId) {
+                if ($fileNumberId) {
+                    $q->orWhere('mls_file_no_id', $fileNumberId);
+                }
+                if ($fileNo !== '') {
+                    $q->orWhere('full_file_number', $fileNo);
+                }
+            })
+            ->where(function ($q) use ($lga) {
+                $q->whereNull('allocation_entity')->orWhere('allocation_entity', '!=', $lga);
+            })
+            ->update(['allocation_entity' => $lga, 'updated_at' => now()]);
+    }
+
     private function applyFileNumberEdit(Request $request, $record, bool $isPrimary): void
     {
         $id = $record->id;
@@ -2779,16 +3323,43 @@ class FileNumberController extends Controller
             // history. It is therefore written only for the file that was opened.
             $isOldFileNo = false;
             $relatedFileNoInput = '';
+            $relatedFileNumbers = [];
+            $relatedRemoved = null;
             if ($isPrimary && $request->has('related_fileno')) {
                 $isOldFileNo = filter_var($request->input('is_old_fileno'), FILTER_VALIDATE_BOOLEAN);
                 $relatedFileNoInput = trim((string) $request->input('related_fileno'));
-                $relatedFileNumbers = array_values(array_filter(
+                $relatedFileNumbers = $isOldFileNo ? [] : array_values(array_filter(
                     array_map('trim', preg_split('/\s*,\s*/', $relatedFileNoInput)),
                     fn ($v) => $v !== ''
                 ));
 
+                // The plus button's numbers. What was listed and is gone now was removed
+                // by the officer, which is the only thing that may delete a link.
+                if ($request->has('related_files_extra')) {
+                    try {
+                        $listed = $this->relatedFilesForEdit($record);
+                    } catch (\Throwable $e) {
+                        $listed = [];
+                        Log::warning('Could not read related files before an edit', [
+                            'id' => $id,
+                            'error' => $e->getMessage(),
+                        ]);
+                    }
+                    $relatedFileNumbers = $this->mergeEditedRelated(
+                        $record,
+                        $relatedFileNumbers,
+                        $request->input('related_files_extra'),
+                        $isOldFileNo ? $relatedFileNoInput : ''
+                    );
+                    $kept = array_flip(array_map(fn ($n) => $this->relatedKey($n), $relatedFileNumbers));
+                    $relatedRemoved = array_values(array_map(
+                        fn ($entry) => $entry['file_no'],
+                        array_filter($listed, fn ($entry) => empty($entry['locked']) && !isset($kept[$this->relatedKey($entry['file_no'])]))
+                    ));
+                }
+
                 if (\Illuminate\Support\Facades\Schema::connection('sqlsrv')->hasColumn('fileNumber', 'related_fileno')) {
-                    $updateData['related_fileno'] = (!$isOldFileNo && !empty($relatedFileNumbers))
+                    $updateData['related_fileno'] = !empty($relatedFileNumbers)
                         ? json_encode($relatedFileNumbers)
                         : null;
                 }
@@ -2799,6 +3370,14 @@ class FileNumberController extends Controller
                 ->table('fileNumber')
                 ->where('id', $id)
                 ->update($updateData);
+
+            if (isset($updateData['lga'])) {
+                $this->syncConversionSheetLga($updateData['lga'], $record->mlsfNo ?: ($record->st_file_no ?? null), (int) $id);
+            }
+
+            if ($relatedRemoved !== null) {
+                $this->syncEditedRelatedFiles($record, $relatedFileNumbers, $relatedRemoved, $updateData['FileName'] ?? null);
+            }
 
             // Also sync to mls_file_no if mlsfNo is present
             if ($record->mlsfNo) {
@@ -2848,19 +3427,9 @@ class FileNumberController extends Controller
                 }
 
                 if (!empty($mlsUpdateData)) {
-                    // Matched the way the delete cascade matches: on the file number OR
-                    // the tracking id. A row reachable only by tracking_id was previously
-                    // updated by neither path.
-                    $trackingId = trim((string) ($record->tracking_id ?? ''));
-
                     DB::connection('sqlsrv')
                         ->table('mls_file_no')
-                        ->where(function ($q) use ($record, $trackingId) {
-                            $q->where('full_file_number', $record->mlsfNo);
-                            if ($trackingId !== '') {
-                                $q->orWhere('tracking_id', $trackingId);
-                            }
-                        })
+                        ->where('full_file_number', $record->mlsfNo)
                         ->update($mlsUpdateData);
                 }
 
@@ -2950,6 +3519,119 @@ class FileNumberController extends Controller
             // an edit stopped at the file-number screens and that page kept showing the
             // values captured at commissioning time.
             $this->propagateToOssApplications($request, $fileNoCandidates, $nameChanged);
+
+            // The recommendation / RofO letter keeps its OWN copy of the applicant and
+            // property details and prints from it, so a corrected file must correct its
+            // letter too -- RES-2026-3878 kept the misspelt "REALITY MARK LIMITED" on its
+            // RofO after the file was corrected. Runs once per file, so a batch edit
+            // reaches every member's own recommendation.
+            $this->propagateToRecommendations($request, $fileNoCandidates, $nameChanged, $isPrimary);
+        }
+    }
+
+    /**
+     * Land recommendation column => edit-form field it is kept in step with.
+     * applicant_name / file_title follow the file name only when the name itself changed.
+     */
+    private const RECOMMENDATION_SYNC_MAP = [
+        'plot_number'       => 'plot_no',
+        'location'          => 'location',
+        'lga'               => 'lga',
+        'district'          => 'district',
+        'applicant_address' => 'address',
+        'applicant_phone'   => 'phone_no',
+    ];
+
+    /**
+     * Carry a file-number edit onto the recommendation letters captured against this file.
+     *
+     * Matched on land_recommendations.file_number only, never old_file_number: for a
+     * subdivision child that column holds the MOTHER's number, so matching it would
+     * overwrite every sibling plot's letter with this plot's details.
+     *
+     * A blank form field never clears a value the recommendation already holds -- the
+     * edit form posts every field, and an empty one there usually means "not captured
+     * on the file yet", not "erase it from the letter".
+     *
+     * Plot number goes to the opened file's recommendation only. In a batch save the
+     * siblings are usually subdivision children with their own plots (e.g. the children
+     * of CON-COM-2022-216), so the opened file's plot never lands on their letters.
+     *
+     * @param  array<int, string>  $fileNoCandidates
+     * @param  bool  $isPrimary  false for the batch siblings of the file that was opened
+     */
+    private function propagateToRecommendations(Request $request, array $fileNoCandidates, bool $nameChanged, bool $isPrimary = true): void
+    {
+        $incoming = [];
+
+        if ($nameChanged && trim((string) $request->file_name) !== '') {
+            $incoming['applicant_name'] = trim((string) $request->file_name);
+            $incoming['file_title'] = trim((string) $request->file_name);
+        }
+
+        foreach (self::RECOMMENDATION_SYNC_MAP as $column => $field) {
+            if ($column === 'plot_number' && !$isPrimary) {
+                continue;
+            }
+            if ($request->has($field) && trim((string) $request->input($field)) !== '') {
+                $incoming[$column] = trim((string) $request->input($field));
+            }
+        }
+
+        if (empty($incoming)) {
+            return;
+        }
+
+        try {
+            $rows = DB::connection('sqlsrv')->table('land_recommendations')
+                ->whereIn('file_number', $fileNoCandidates)
+                ->where(function ($q) {
+                    $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
+                })
+                ->get(array_merge(['id', 'file_number', 'rofo_status', 'rofo_print_count'], array_keys($incoming)));
+
+            $changedRecords = [];
+
+            foreach ($rows as $row) {
+                $changes = [];
+                foreach ($incoming as $column => $value) {
+                    if (trim((string) ($row->{$column} ?? '')) !== $value) {
+                        $changes[$column] = $value;
+                    }
+                }
+
+                if (empty($changes)) {
+                    continue;
+                }
+
+                DB::connection('sqlsrv')->table('land_recommendations')
+                    ->where('id', $row->id)
+                    ->update($changes + ['updated_at' => now()]);
+
+                $changedRecords[] = [
+                    'id' => (int) $row->id,
+                    'file_number' => $row->file_number,
+                    'before' => array_intersect_key((array) $row, $changes),
+                    'after' => $changes,
+                    'rofo_status' => $row->rofo_status,
+                    'rofo_print_count' => (int) $row->rofo_print_count,
+                ];
+            }
+
+            if (empty($changedRecords)) {
+                return;
+            }
+
+            // A letter already on paper now disagrees with the record; say which.
+            Log::info('File-number edit updated recommendation details', [
+                'file_numbers' => $fileNoCandidates,
+                'records' => $changedRecords,
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('Failed to propagate file-number edit to land_recommendations', [
+                'file_numbers' => $fileNoCandidates,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 
@@ -3123,6 +3805,10 @@ class FileNumberController extends Controller
 
         $db->table('mls_file_no')->where('id', $id)->update($update);
 
+        if (isset($update['lga'])) {
+            $this->syncConversionSheetLga($update['lga'], $temp->full_file_number ?? null, null);
+        }
+
         $nameChanged = trim((string) ($temp->file_name ?? '')) !== trim((string) $request->file_name);
         $fileNoCandidates = array_values(array_filter([$temp->full_file_number ?? null]));
 
@@ -3225,6 +3911,13 @@ class FileNumberController extends Controller
                 'success' => false,
                 'message' => 'File number record not found.'
             ], 404);
+        }
+
+        if (!empty($fileRecord->is_deleted)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This file has already been deleted.',
+            ], 422);
         }
 
         // A batch row stands for N files but carries one id. Deleting only that id left
@@ -3378,7 +4071,9 @@ class FileNumberController extends Controller
 
         $records = empty($ids)
             ? collect()
-            : DB::connection('sqlsrv')->table('fileNumber')->whereIn('id', $ids)->get()->keyBy('id');
+            : DB::connection('sqlsrv')->table('fileNumber')->whereIn('id', $ids)
+                ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                ->get()->keyBy('id');
         $missingIds = array_values(array_diff($ids, $records->keys()->all()));
 
         // Expand batch rows. Each selected row may stand for many files, so the real
@@ -3475,16 +4170,25 @@ class FileNumberController extends Controller
         $newKangisFileNo = trim($fileRecord->NewKANGISFileNo ?? '');
         $stFileNo        = trim($fileRecord->st_file_no ?? '');
 
-        // 1. Delete from mls_file_no
-        $deletedMlsFileNo = 0;
+        // 0. What commissioning wrote outside the registers below: the parent's
+        // retirement, its moved staging rows, PRA, PropID_Master, lineage. First, so a
+        // parent's staging rows are handed back before step 2/3 delete them.
+        $lineage = app(\App\Services\FileNumber\MasterDeleteLineageCleanup::class)
+            ->purge([$mlsfNo, $kangisFileNo, $newKangisFileNo, $stFileNo]);
+
+        // 1. Cross out in mls_file_no
+        $crossedOutFiles = app(\App\Services\FileNumber\CrossedOutFiles::class);
+        $mlsIds = [];
         if ($mlsfNo !== '') {
-            $deletedMlsFileNo += DB::connection('sqlsrv')->table('mls_file_no')
-                ->where('full_file_number', $mlsfNo)->delete();
+            $mlsIds = DB::connection('sqlsrv')->table('mls_file_no')
+                ->where('full_file_number', $mlsfNo)->pluck('id')->all();
         }
         if ($trackingId !== '') {
-            $deletedMlsFileNo += DB::connection('sqlsrv')->table('mls_file_no')
-                ->where('tracking_id', $trackingId)->delete();
+            $mlsIds = array_merge($mlsIds, DB::connection('sqlsrv')->table('mls_file_no')
+                ->where('tracking_id', $trackingId)->pluck('id')->all());
         }
+        $crossedMls = $crossedOutFiles->crossOutMlsRows(array_values(array_unique($mlsIds)));
+        $deletedMlsFileNo = $crossedMls['count'];
 
         $fileNumbersForStaging = array_unique(array_filter([$mlsfNo, $kangisFileNo, $newKangisFileNo, $stFileNo]));
 
@@ -3515,14 +4219,15 @@ class FileNumberController extends Controller
             $fileIndexingIds = array_unique(array_merge($fileIndexingIds, $moreIds));
         }
         if (!empty($fileIndexingIds)) {
-            DB::connection('sqlsrv')->table('scannings')
-                ->whereIn('file_indexing_id', $fileIndexingIds)->delete();
-            DB::connection('sqlsrv')->table('pagetypings')
-                ->whereIn('file_indexing_id', $fileIndexingIds)->delete();
+            // Scans and page typings stay, crossed out (user, 2026-11-15); their link to the
+            // file is parked in deleted_numbers so no screen reaches them by the file's id.
+            foreach (['scannings', 'pagetypings'] as $keptTable) {
+                $crossedOutFiles->crossOutRelated($keptTable, DB::connection('sqlsrv')->table($keptTable)
+                    ->whereIn('file_indexing_id', $fileIndexingIds)->pluck('id')->all(), [], ['file_indexing_id']);
+            }
             DB::connection('sqlsrv')->table('print_label_batch_items')
                 ->whereIn('file_indexing_id', $fileIndexingIds)->delete();
-            $deletedIndexings = DB::connection('sqlsrv')->table('file_indexings')
-                ->whereIn('id', $fileIndexingIds)->delete();
+            $deletedIndexings = $crossedOutFiles->crossOutIndexings($fileIndexingIds);
         }
 
         // 5. old_file_numbers — the ledger this screen's own Edit modal writes through
@@ -3549,8 +4254,9 @@ class FileNumberController extends Controller
         $deletedOssApplications = 0;
         if (!empty($fileNumbersForStaging)) {
             try {
-                $deletedOssApplications = DB::connection('sqlsrv')->table('oss_applications')
-                    ->whereIn('file_no', $fileNumbersForStaging)->delete();
+                // Kept, crossed out, with the number moved off it (user, 2026-11-15).
+                $deletedOssApplications = $crossedOutFiles->crossOutRelated('oss_applications', DB::connection('sqlsrv')->table('oss_applications')
+                    ->whereIn('file_no', $fileNumbersForStaging)->pluck('id')->all(), ['file_no']);
             } catch (\Exception $e) {
                 Log::warning('Could not purge oss_applications during master delete', [
                     'fileNumber_id' => $id,
@@ -3570,35 +4276,10 @@ class FileNumberController extends Controller
                 $trackerIds = DB::connection('sqlsrv')->table('file_tracker')
                     ->whereIn('file_number', $fileNumbersForStaging)->pluck('id')->all();
 
-                if (!empty($trackerIds)) {
-                    foreach (['kangis_checkout_approvals', 'file_tracker_department_backfill'] as $childTable) {
-                        try {
-                            DB::connection('sqlsrv')->table($childTable)
-                                ->whereIn('file_tracker_id', $trackerIds)->delete();
-                        } catch (\Exception $e) {
-                            Log::warning("Could not purge {$childTable} during master delete", [
-                                'fileNumber_id' => $id,
-                                'error' => $e->getMessage(),
-                            ]);
-                        }
-                    }
-
-                    // An indexing_duplicates row is a record about INDEXING, not about the
-                    // tracking request, so the pointer is cleared rather than the row deleted.
-                    try {
-                        DB::connection('sqlsrv')->table('indexing_duplicates')
-                            ->whereIn('file_tracker_id', $trackerIds)
-                            ->update(['file_tracker_id' => null]);
-                    } catch (\Exception $e) {
-                        Log::warning('Could not clear indexing_duplicates.file_tracker_id during master delete', [
-                            'fileNumber_id' => $id,
-                            'error' => $e->getMessage(),
-                        ]);
-                    }
-
-                    $deletedTracking += DB::connection('sqlsrv')->table('file_tracker')
-                        ->whereIn('id', $trackerIds)->delete();
-                }
+                // The requests stay, crossed out, with the file number moved off them (user,
+                // 2026-11-15). Their approval / backfill rows and the indexing_duplicates
+                // pointer stay with them: they belong to a request that is kept.
+                $deletedTracking += $crossedOutFiles->crossOutRelated('file_tracker', $trackerIds, ['file_number'], [], ['status' => \App\Models\FileTracker::STATUS_COMPLETED]);
 
                 // Both are keyed on the file number directly and carry no children.
                 $deletedTracking += DB::connection('sqlsrv')->table('rds_tracking')
@@ -3613,13 +4294,13 @@ class FileNumberController extends Controller
             }
         }
 
-        // 8. fileNumber
-        $deletedFileNumbers = DB::connection('sqlsrv')->table('fileNumber')
-            ->where('id', $id)->delete();
+        // 8. fileNumber: crossed out, read-only on the list
+        $fileNumberIds = [(int) $id];
         if ($mlsfNo !== '') {
-            $deletedFileNumbers += DB::connection('sqlsrv')->table('fileNumber')
-                ->where('mlsfNo', $mlsfNo)->delete();
+            $fileNumberIds = array_merge($fileNumberIds, DB::connection('sqlsrv')->table('fileNumber')
+                ->where('mlsfNo', $mlsfNo)->pluck('id')->all());
         }
+        $deletedFileNumbers = $crossedOutFiles->crossOutFileNumberRows(array_values(array_unique($fileNumberIds)), $crossedMls);
 
         return [
             'snapshot' => [
@@ -3641,15 +4322,148 @@ class FileNumberController extends Controller
                 'oss_applications' => $deletedOssApplications,
                 'file_tracking' => $deletedTracking,
             ],
+            'lineage' => $lineage,
         ];
+    }
+
+    /**
+     * File types the Land FC "Update File Source" card offers: the Commission New File
+     * Number card's File Type list. Key = mls_file_no.file_option, value = the source label.
+     */
+    public const FILE_SOURCE_TYPES = [
+        'temporary'         => 'Temporary File',
+        'extension'         => 'Extension',
+        'miscellaneous'     => 'Miscellaneous',
+        'change_of_purpose' => 'Change of Purpose',
+        'resettlement'      => 'Resettlement',
+        'regrant'           => 'Re-grant',
+        'reissuance'        => 'Re-Issuance of FileNo',
+        'recertification'   => 'Recertification',
+        'subdivision'       => 'Subdivision',
+        'merger'            => 'Merger',
+        'separation'        => 'Separation',
+        'duplex'            => 'Duplex',
+    ];
+
+    /**
+     * GET /file-numbers/{id}/versions?entity= — Record State Versions for one FC row,
+     * oldest first. Each state carries the list row's own keys, so the table draws a
+     * version with the same column renderers as the live row.
+     */
+    public function versions(Request $request, $id)
+    {
+        $entity = \App\Support\MlsRowTarget::entity($request->input('entity'));
+        if (!in_array($entity, [FcRecordVersions::FILE_NUMBER, FcRecordVersions::TEMPORARY, FcRecordVersions::PLOT_EXTENSION], true)) {
+            $entity = FcRecordVersions::FILE_NUMBER;
+        }
+
+        try {
+            $versions = app(FcRecordVersions::class)->versions($entity, (int) $id);
+            // Each version's Updated By as a name, as on the live row.
+            $states = $this->nameUpdatedBy(array_map(fn ($v) => $v['state'] ?? [], $versions));
+            foreach ($versions as $i => &$version) {
+                $version['state'] = $states[$i];
+            }
+            unset($version);
+
+            return response()->json([
+                'success' => true,
+                'versions' => $versions,
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('FC versions failed', ['id' => $id, 'entity' => $entity, 'error' => $e->getMessage()]);
+
+            return response()->json(['success' => false, 'message' => 'Could not load the versions of this record.'], 500);
+        }
+    }
+
+    /**
+     * Land FC > Update File Source. Relabels a commissioned file's File Type: sets
+     * file_option (what the listing's Source badge shows) and source (what the
+     * commissioning sheet prints) on its latest mls_file_no row. Labels only: nothing
+     * the type would normally do (retiring a parent, lineage, ...) is triggered.
+     */
+    public function updateFileSource(Request $request, $id)
+    {
+        // Super Admin only for now (user, 2026-10-14).
+        if (!Auth::user() || Auth::user()->assign_role !== 'Supper Admin') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Unauthorized action. Only Supper Admin can update a file source.'
+            ], 403);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'file_option' => 'required|string|in:' . implode(',', array_keys(self::FILE_SOURCE_TYPES)),
+        ], ['file_option.in' => 'Select a file type from the list.']);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'message' => $validator->errors()->first()], 422);
+        }
+
+        $db = DB::connection('sqlsrv');
+        $fn = $db->table('fileNumber')->where('id', $id)
+            ->where(function ($q) { $q->whereNull('is_deleted')->orWhere('is_deleted', 0); })
+            ->first(['id', 'mlsfNo', 'SOURCE', 'type']);
+        $fileNo = trim((string) ($fn->mlsfNo ?? ''));
+        if ($fileNo === '') {
+            return response()->json(['success' => false, 'message' => 'File number record not found.'], 404);
+        }
+
+        $mls = $db->table('mls_file_no')->where('full_file_number', $fileNo)
+            ->where(function ($q) { $q->whereNull('is_deleted')->orWhere('is_deleted', 0); })
+            ->orderByDesc('id')
+            ->first(['id', 'file_option', 'source']);
+        if (!$mls) {
+            return response()->json([
+                'success' => false,
+                'message' => "{$fileNo} has no commissioning record, so its file source cannot be changed here.",
+            ], 422);
+        }
+
+        $option = $request->input('file_option');
+
+        // The listing keeps a file marked temporary only when fileNumber stamps it as
+        // MLS-commissioned; any other file would drop out of the table altogether.
+        if ($option === 'temporary'
+            && !(in_array($fn->SOURCE, ['MLS_Commissioned', 'MLS_Commissioned_Batch'], true) && $fn->type === 'MlsFileNO')) {
+            return response()->json([
+                'success' => false,
+                'message' => "{$fileNo} is registered in the file number register, so it cannot be marked Temporary: it would disappear from this table.",
+            ], 422);
+        }
+
+        $label = self::FILE_SOURCE_TYPES[$option];
+        $db->table('mls_file_no')->where('id', $mls->id)->update([
+            'file_option' => $option,
+            'source'      => $label,
+            'updated_at'  => now(),
+        ]);
+
+        Log::info('Land FC: file source updated', [
+            'file_number' => $fileNo,
+            'mls_file_no_id' => $mls->id,
+            'from' => ['file_option' => $mls->file_option, 'source' => $mls->source],
+            'to' => ['file_option' => $option, 'source' => $label],
+            'user_id' => Auth::id(),
+        ]);
+
+        $this->forgetFileNumberCaches();
+
+        return response()->json([
+            'success' => true,
+            'message' => "File source for {$fileNo} updated to {$label}.",
+            'file_option' => $option,
+            'source' => $label,
+        ]);
     }
 
     private function forgetFileNumberCaches(): void
     {
         Cache::forget('mls_fileno_page_stats_v2');
-        Cache::forget('file_numbers_total_v4_New');
-        Cache::forget('file_numbers_total_v4_All');
-        Cache::forget('file_numbers_total_v4_Captured');
+        Cache::forget('file_numbers_total_v5_New');
+        Cache::forget('file_numbers_total_v5_New_batch');
+        Cache::forget('file_numbers_total_v5_All');
+        Cache::forget('file_numbers_total_v5_Captured');
         // Page keys include this version, which lets us invalidate every cached
         // DataTable page without relying on cache-store-specific wildcard deletes.
         Cache::forever('file_numbers_datatable_version', (string) microtime(true));
@@ -4492,6 +5306,16 @@ class FileNumberController extends Controller
         }
 
         if ($source !== null) {
+            // A Local Government sheet is addressed to the council the plot lies in,
+            // so it follows the file's current LGA rather than the one saved at the
+            // first print: correcting the file's LGA must correct the reprint too
+            // (CON-IND-2026-823 kept printing its old LGA after the edit). The
+            // write-back in generateConversionApplication then updates the row.
+            $fileLga = trim((string) ($record->lga_derived ?? $record->lga ?? ''));
+            if ($source === 'Local Government' && $fileLga !== '' && strcasecmp($fileLga, (string) $entity) !== 0) {
+                $entity = $fileLga;
+            }
+
             return [
                 'source' => $source,
                 'entity' => $entity,

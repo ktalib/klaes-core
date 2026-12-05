@@ -1,3 +1,6 @@
+{{-- Scanned-page viewer for Blind Scan / records-server pages (user, 2026-11-01). --}}
+<script>window.KLAES_SCAN_PAGES_URL = @json(route('scan-check.pages'));</script>
+<script src="{{ asset('js/scanning/scan-viewer.js') }}?v={{ @filemtime(public_path('js/scanning/scan-viewer.js')) }}"></script>
 <script>
   // Lookup data from DB
   const dbLandUseOptions = @json($landUseOptions ?? []);
@@ -743,7 +746,7 @@ function prefillClientDetails(fileNumber) {
     .catch(() => { });
 }
 
-// Land-use prefix mapping (see .agent/skills/klaes/SKILL.md §5). Used to derive a
+// Land-use prefix mapping (see .agent/skills/klaes/SKILL.md Â§5). Used to derive a
 // file's land use from its file-number prefix when the indexed land_use is missing.
 const LAND_USE_PREFIX_MAP = {
   'RES': 'Residential', 'COM': 'Commercial', 'IND': 'Industrial', 'AG': 'Agriculture',
@@ -879,6 +882,20 @@ const renderFileInfoFallback = (data) => {
   return true;
 };
 
+// One KANGIS file recertified to several land files: the timeline keeps only the searched
+// file's own recertification, so name the other land files here, e.g.
+// "MLKN 3010 → IND-2018-1, IND-2018-3".
+window.lsShowKangisSiblings = (siblings) => {
+  const row = document.getElementById('kangis-siblings-row');
+  const val = document.getElementById('kangis-siblings-value');
+  if (!row || !val) return;
+  const lines = Object.entries(siblings || {})
+    .filter(([, files]) => Array.isArray(files) && files.length)
+    .map(([kangis, files]) => `${kangis} → ${files.join(', ')}`);
+  val.textContent = lines.join('; ');
+  row.classList.toggle('hidden', !lines.length);
+};
+
 const executeSearchAjax = (filters, searchData) => {
     // Show loading
     searchLoading.classList.remove('hidden');
@@ -933,6 +950,7 @@ const executeSearchAjax = (filters, searchData) => {
         // mls_file_no.source — how the file was commissioned ('Direct Allocation',
         // 'OP Direct Allocation', …). Feeds the Root of Title annotation.
         const _apiCommissioningSource = data.file_commissioning_source || null;
+        const _apiCommissioningSourceLabel = data.file_commissioning_source_label || null;
         const _apiTempFileNumber = data.file_temp_number || null;
         // "SEARCHED (LINKED)" combined file number — e.g. "CON-AG-2014-35 (MLKN 2455)" —
         // resolved server-side so it matches the printable report / Pay-Per-Search template.
@@ -943,11 +961,13 @@ const executeSearchAjax = (filters, searchData) => {
         // Lineage (previous/successor files + their commissioning info) — used by the
         // timeline to render the full commissioning chain (mother → split/CoP → child).
         window._lsLineage = data.lineage || null;
+        window.lsShowKangisSiblings && window.lsShowKangisSiblings(data.kangis_siblings);
         // Per-file lifecycle metadata (commissioning/decommissioning/temp flags) for
         // every lifecycle owner surfaced in the result set.
         window._lsLifecycleMeta = data.lifecycle_meta || {};
         // Authoritative block order (Rule 11: transitive ancestors first) from the backend.
         window._lsLifecycleOrder = Array.isArray(data.lifecycle_order) ? data.lifecycle_order : [];
+        window._lsLinkOnlyFiles = Array.isArray(data.link_only_files) ? data.link_only_files : [];
         // Whether the searched file is actually indexed (has its own file_indexings row).
         // When false, the synthetic "File Commissioning" timeline row is suppressed.
         const _apiIsIndexed = (data.is_indexed === true);
@@ -965,6 +985,7 @@ const executeSearchAjax = (filters, searchData) => {
           if (_apiCommissionedNumber) r._file_commissioned_number = _apiCommissionedNumber;
           if (_apiCommissioningHolder) r._file_commissioning_holder = _apiCommissioningHolder;
           if (_apiCommissioningSource) r._file_commissioning_source = _apiCommissioningSource;
+          if (_apiCommissioningSourceLabel) r._file_commissioning_source_label = _apiCommissioningSourceLabel;
           if (_apiFileDistrict) r._file_district = _apiFileDistrict;
           if (_apiFileLga) r._file_lga = _apiFileLga;
           if (_apiFileLandUse) r._file_land_use = _apiFileLandUse;
@@ -1026,6 +1047,7 @@ const executeSearchAjax = (filters, searchData) => {
               _file_commissioned_number: data.file_commissioned_number || null,
               _file_commissioning_holder: data.file_commissioning_holder || null,
               _file_commissioning_source: data.file_commissioning_source || null,
+              _file_commissioning_source_label: data.file_commissioning_source_label || null,
               _file_temp_number: data.file_temp_number || null,
               _file_number_display: data.file_number_display || null,
               _file_is_indexed: (data.is_indexed === true),
@@ -1844,7 +1866,7 @@ const executeSearchAjax = (filters, searchData) => {
   };
 
   // Rule A (Record-to-Record Weighting) for MSDAM table Weight columns.
-  // Five categories × 2 points each = max 10:
+  // Five categories Ã 2 points each = max 10:
   //   Parties (any of P1/P2/P3 present), Reg Particulars (serial/page/volume),
   //   Transaction Date, Reg Time, Reg Date.
   const recordRichnessScore = (item) => {
@@ -2215,6 +2237,35 @@ const executeSearchAjax = (filters, searchData) => {
     return null;
   };
 
+  // A Re-grant is a NEW grant: the term runs from it, not from the replaced file's
+  // grants (COM-2026-103 re-grants COM-1985-118, whose 1985 CofO sits on the same
+  // timeline and made the residual term negative). For a Re-grant file only its OWN
+  // CofO / RofO count; with none, the term commences on the re-grant (commissioning)
+  // date. Every other file keeps the CofO → RofO rule above.
+  const lsCommencementSourceFor = (file, transactions) => {
+    const label = String((file && (file._file_commissioning_source_label || file._file_commissioning_source)) || '').trim().toLowerCase();
+    if (label !== 're-grant') return lsFindCommencementSource(transactions);
+
+    const base = (v) => String(v || '').replace(/\s*\(\s*T\s*\)\s*$/i, '').trim().toUpperCase();
+    const ownNo = base((file && file._file_commissioned_number) || window._currentFileNumber || '');
+    if (!ownNo) return lsFindCommencementSource(transactions);
+    const ownRows = (transactions || []).filter((t) => {
+      if (!t || t._is_commissioning) return false;
+      return [t.lifecycle_file_no, t.file_no, t.fileno, t.file_number, t.mlsFNo]
+        .some((v) => base(v) === ownNo);
+    });
+    const ownGrant = lsFindCommencementSource(ownRows);
+    if (ownGrant) return ownGrant;
+
+    const ts = parseTimelineDateValue((file && file._file_commissioning_date) || '');
+    if (ts === null || ts > Date.now()) return null;
+    const d = new Date(ts);
+    return {
+      date: d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'),
+      source: 'Re-grant',
+    };
+  };
+
   // "YYYY-MM-DD" → "2nd January, 2002" (matches the printed report).
   const lsFormatCommencementDate = (iso) => {
     if (!iso) return '';
@@ -2318,10 +2369,18 @@ const executeSearchAjax = (filters, searchData) => {
     const sourceBadge = document.getElementById('commencement-date-source-badge');
     if (sourceBadge) {
       const isAutoValue = !!isoDate && isoDate === (dateInput?.dataset.autoValue || '');
-      const sourceLabel = isAutoValue ? (dateInput?.dataset.autoSource || '') : '';
+      let sourceLabel = isAutoValue ? (dateInput?.dataset.autoSource || '') : '';
+      let badgeText = sourceLabel;
+      // A Re-grant file stays labelled Re-grant when an officer sets the date from
+      // the application; "Edited" says the date itself was entered by hand.
+      const isRegrantFile = String((selectedFile && selectedFile._file_commissioning_source_label) || '').trim().toLowerCase() === 're-grant';
+      if (!isAutoValue && isoDate && isRegrantFile) {
+        sourceLabel = 'Re-grant';
+        badgeText = 'Re-grant Â· Edited';
+      }
       if (sourceLabel) {
-        sourceBadge.textContent = sourceLabel;
-        sourceBadge.className = 'source-badge ' + (sourceLabel === 'CofO' ? 'source-badge-cofo' : 'source-badge-pra');
+        sourceBadge.textContent = badgeText;
+        sourceBadge.className = 'source-badge ' + (sourceLabel === 'CofO' ? 'source-badge-cofo' : (sourceLabel === 'Re-grant' ? 'source-badge-regrant' : 'source-badge-pra'));
         sourceBadge.style.display = 'inline-block';
       } else {
         sourceBadge.textContent = '';
@@ -2560,7 +2619,7 @@ const executeSearchAjax = (filters, searchData) => {
     // Term field. The source badge next to the File Information value is
     // driven by dataset.autoSource in lsRecomputeResidualTerm.
     const commencementInput = document.getElementById('comment-commencement_date-text');
-    const commencementSource = lsFindCommencementSource(getRelatedTransactions(selectedFile) || []);
+    const commencementSource = lsCommencementSourceFor(selectedFile, getRelatedTransactions(selectedFile) || []);
     const grantDate = commencementSource?.date || '';
     if (commencementInput) {
       if (!commencementInput.value || commencementInput.value === commencementInput.dataset.autoValue) {
@@ -2691,6 +2750,19 @@ const executeSearchAjax = (filters, searchData) => {
     lsRecomputeResidualTerm(false);
   });
 
+  // The pencil beside the File Information panel's Commencement Date opens the
+  // Residual Term card (normally shown only when no date could be found) so the
+  // date can be set from the application, e.g. a Re-grant's approval date.
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('#edit-commencement-date-btn')) return;
+    const section = document.getElementById('residual-term-section');
+    if (!section) return;
+    section.classList.remove('hidden');
+    section.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const dateInput = document.getElementById('comment-commencement_date-text');
+    if (dateInput) setTimeout(() => dateInput.focus(), 300);
+  });
+
   // ── Silent Refresh ──────────────────────────────────────────────────────────
   // Re-fetches server data using the last search payload without hiding the
   // current file detail view. Only the button shows a loading state.
@@ -2739,11 +2811,14 @@ const executeSearchAjax = (filters, searchData) => {
         const _cn = data.file_commissioned_number || null;
         const _ch = data.file_commissioning_holder || null;
         const _cs = data.file_commissioning_source || null;
+        const _csl = data.file_commissioning_source_label || null;
         const _fnd = data.file_number_display || null;
         window._lsFileTempNumber = _tf;
         window._lsLineage = data.lineage || null;
+        window.lsShowKangisSiblings && window.lsShowKangisSiblings(data.kangis_siblings);
         window._lsLifecycleMeta = data.lifecycle_meta || {};
         window._lsLifecycleOrder = Array.isArray(data.lifecycle_order) ? data.lifecycle_order : [];
+        window._lsLinkOnlyFiles = Array.isArray(data.link_only_files) ? data.link_only_files : [];
         const _isIndexed = (data.is_indexed === true);
         searchResults.forEach(function (r) {
           r._file_is_indexed = _isIndexed;
@@ -2765,6 +2840,7 @@ const executeSearchAjax = (filters, searchData) => {
           if (_cn) r._file_commissioned_number = _cn;
           if (_ch) r._file_commissioning_holder = _ch;
           if (_cs) r._file_commissioning_source = _cs;
+          if (_csl) r._file_commissioning_source_label = _csl;
           if (_fnd) r._file_number_display = _fnd;
         });
 
@@ -3584,7 +3660,7 @@ const executeSearchAjax = (filters, searchData) => {
   };
 
 
-  // The Timeline Weighting Method (spec §3). Two phases, because weighted and floating
+  // The Timeline Weighting Method (spec Â§3). Two phases, because weighted and floating
   // events are ranked on different keys and must not be compared to each other:
   //
   //   1. Weighted events (weight !== null) sort by weight DESC, then timestamp ASC, then id.
@@ -3902,12 +3978,12 @@ const executeSearchAjax = (filters, searchData) => {
   };
 
   const sourceBadgeClass = (label) => {
-    const map = { 'PRA': 'source-badge-pra', 'File History': 'source-badge-fh', 'Deed Registration': 'source-badge-deed', 'CofO': 'source-badge-cofo', 'Related Fileno': 'source-badge-related' };
+    const map = { 'PRA': 'source-badge-pra', 'File History': 'source-badge-fh', 'Deed Registration': 'source-badge-deed', 'CofO': 'source-badge-cofo', 'Related Fileno': 'source-badge-related', 'ST Application': 'source-badge-stapp' };
     return map[label] || '';
   };
 
   const sourceRowTintClass = (label) => {
-    const map = { 'PRA': 'row-tint-pra', 'File History': 'row-tint-fh', 'Deed Registration': 'row-tint-deed', 'CofO': 'row-tint-cofo', 'Related Fileno': 'row-tint-related' };
+    const map = { 'PRA': 'row-tint-pra', 'File History': 'row-tint-fh', 'Deed Registration': 'row-tint-deed', 'CofO': 'row-tint-cofo', 'Related Fileno': 'row-tint-related', 'ST Application': 'row-tint-stapp' };
     return map[label] || '';
   };
 
@@ -4056,8 +4132,17 @@ const executeSearchAjax = (filters, searchData) => {
     // read off the grant that opened the file (RofO/OP grantee, ToT/Deed assignor),
     // which showed LAMASH on RES-2024-2184 while the file is titled SAYYIDI UBA WARU.
     const ownerName = (selectedFile && (selectedFile._file_title || selectedFile.file_title)) || '-';
+    // How the file was commissioned in KLAES, worded as the MLS list's Source column
+    // (Re-grant, Direct Allocation, Conversion, ...). Only files commissioned through
+    // KLAES have one, and only when it was THIS file number that was commissioned.
+    const _sameFile = (a, b) => String(a || '').replace(/\s*\(\s*T\s*\)\s*$/i, '').trim().toUpperCase()
+      === String(b || '').replace(/\s*\(\s*T\s*\)\s*$/i, '').trim().toUpperCase();
+    const commissioningSourceLabel = (commissionedNo && _sameFile(commissionedNo, fileNo))
+      ? (String((selectedFile && selectedFile._file_commissioning_source_label) || '').trim() || null)
+      : null;
     return {
       _is_commissioning: true,
+      _commissioning_source_label: commissioningSourceLabel,
       id: 'commissioning',
       source_table: 'File Commissioning',
       fileno: fileNo,
@@ -4188,8 +4273,18 @@ const executeSearchAjax = (filters, searchData) => {
     // Each successor contributes its commissioning row and, when it was itself later
     // retired, its own decommissioning row directly below — so a Change-of-Purpose child
     // reads: commissioned → decommissioned, with the grandchild's commissioning next.
+    // A successor ST file already has its own "ST File Commissioning" row from the server;
+    // a second, generic "File Commissioning" for it repeated the event (RES-RC-1982-47 ->
+    // ST-RES-2026-18, user 2026-11-17), so only its decommissioning (if any) is added.
+    const _normSucc = (v) => String(v || '').toUpperCase().replace(/[\s\-_=\/]+/g, '');
+    const _serverRows = [...(window._allRelatedTransactions || []), ...(window._preferredRelatedTransactions || [])];
+    const _stCommissioned = new Set(_serverRows
+      .filter(r => String((r && r.source_table) || '') === 'ST File Commissioning'
+        && String((r && r.transaction_type) || '').indexOf('Fragmentation') === -1)
+      .map(r => _normSucc(r.file_number || r.fileno || r.mlsFNo)));
     return succFiles.flatMap(s => [
-      buildLineageCommissioningRow(s.file_no, s.commissioning_date, s.file_title, 'next'),
+      _stCommissioned.has(_normSucc(s.file_no)) ? null
+        : buildLineageCommissioningRow(s.file_no, s.commissioning_date, s.file_title, 'next'),
       s.is_superseded ? buildLineageDecommissioningRow(s) : null,
     ]).filter(Boolean);
   };
@@ -4707,9 +4802,9 @@ const executeSearchAjax = (filters, searchData) => {
         || String(r?.source_table || '') === 'DCIV File Commissioning'
         // A unit ST "ST File Commissioning – Fragmentation" row IS that unit's own
         // commissioning event — don't synthesize a generic "File Commissioning" that
-        // would replace its ST label + real date. (The mother's ST primary row is tagged
-        // to the LAND group, which already carries its Land File Commissioning row.)
-        || String(r?.source_table || '') === 'ST File Commissioning'
+        // would replace its ST label + real date. The mother's ST primary row is tagged
+        // to the LAND group but is not the land file's own commissioning, so it doesn't count.
+        || (String(r?.source_table || '') === 'ST File Commissioning' && !r?._st_primary_commissioning)
         || String(r?.instrument_type || '') === 'File Commissioning'
         || String(r?.instrument_type || '') === 'DCIV File Commissioning'
         || String(r?.transaction_type || '') === 'File Commissioning'
@@ -4923,7 +5018,8 @@ const executeSearchAjax = (filters, searchData) => {
     const floatingCommissioning = [];
     const otherTransactions = [];
     for (const r of arrangedTransactions) {
-      if (isCommissioningEvent(r) && recordPriorityWeight(r) === null) {
+      // Pinned rows (the mother's ST File Commissioning) keep their date position.
+      if (isCommissioningEvent(r) && recordPriorityWeight(r) === null && !r?._pinned) {
         floatingCommissioning.push(r);
       } else {
         otherTransactions.push(r);
@@ -5025,9 +5121,31 @@ const executeSearchAjax = (filters, searchData) => {
       break;
     }
 
+    // ...and a DATED block never lands below a dealing that came after it (MLKN 2161: the 2019
+    // C of O sat under the 2020 Deed of Assignment; user, 2026-11-20). It stops above the first
+    // dealing or floating event dated after every dated row of the block; an undated block
+    // still reads last. Mirrors LegalSearchService::arrangeLifecycleFileRows().
+    let recertLastTs = null;
+    for (const r of recertBlock) {
+      const t = getTransactionTimestamp(r);
+      if (t !== null && (recertLastTs === null || t > recertLastTs)) recertLastTs = t;
+    }
+    let laterIndex = null;
+    if (recertLastTs !== null) {
+      for (let i = 0; i < beforeRecert.length; i++) {
+        const w = recordPriorityWeight(beforeRecert[i]);
+        if (w !== null && w > TIMELINE_WEIGHTS.OTHER_INSTRUMENTS) continue;
+        const t = getTransactionTimestamp(beforeRecert[i]);
+        if (t !== null && t > recertLastTs) { laterIndex = i; break; }
+      }
+    }
+
     if (recertBlock.length && recertTs !== null && commTs !== null && recertTs < commTs) {
       arrangedTransactions = [...beforeRecert];
       arrangedTransactions.splice(commIndex, 0, ...recertBlock);
+    } else if (recertBlock.length && laterIndex !== null) {
+      arrangedTransactions = [...beforeRecert];
+      arrangedTransactions.splice(laterIndex, 0, ...recertBlock);
     } else {
       arrangedTransactions = [...beforeRecert, ...recertBlock];
     }
@@ -5073,6 +5191,15 @@ const executeSearchAjax = (filters, searchData) => {
       const isRecert = type.includes('recertification');
 
       if (isRecert) {
+        // A KANGIS file recertified against several land files: each recertification LINK
+        // row belongs to its own land file, as the server tagged it (MLKN 3010 ->
+        // IND-2018-1, IND-RC-1982-33, IND-2018-3, IND-2018-2; user, 2026-11-17). Folding them
+        // all into the C of O owner below left one row and hid the other land files.
+        // Mirrors LegalSearchService::tagRowsWithLifecycleFileNo().
+        if (String(r?.source_table || '') === 'Related Fileno' && r?.lifecycle_file_no) {
+          const own = normalizeLifecycleFileNo(r.lifecycle_file_no);
+          if (own && !isKangisFileNo(own)) return own;
+        }
         const kangisKey = extractKangisLifecycleKey(r);
         if (kangisKey && cofoOwnerByKangis[kangisKey]) {
           return cofoOwnerByKangis[kangisKey];
@@ -5125,6 +5252,12 @@ const executeSearchAjax = (filters, searchData) => {
 
     // Ensure the primary/main file exists as a group even if it has no transaction rows.
     if (primaryFileNo && !grouped[primaryFileNo]) grouped[primaryFileNo] = [];
+    // Related files whose bare "Related File" row the server dropped still get their
+    // block, i.e. their File Commissioning row (user, 2026-11-19).
+    for (const lf of (window._lsLinkOnlyFiles || [])) {
+      const k = normalizeLifecycleFileNo(lf || '');
+      if (k && !grouped[k]) grouped[k] = [];
+    }
 
     // Add missing commissioning/temp/decommissioning rows, then dedupe so each
     // lifecycle event type appears at most once per file.
@@ -5402,6 +5535,12 @@ const executeSearchAjax = (filters, searchData) => {
     const src = String((selectedFile && selectedFile._file_commissioning_source) || '').trim();
     if (src !== '') {
       label = commissioningSourceRoot(src);
+      // A Re-grant is a new grant: the title starts at the re-grant (its File
+      // Commissioning row), not at the replaced file's grants. Mirrors the PHP.
+      const srcLabel = String((selectedFile && selectedFile._file_commissioning_source_label) || '').trim().toLowerCase();
+      if (!label && srcLabel === 're-grant' && commIndex !== -1) {
+        return { index: commIndex, label: 'Re-grant' };
+      }
       if (!label) {
         // Rule 3 — "Other File Commissioning". The route is neither allocation nor OP
         // (a Conversion, Re-grant, Subdivision…), so the title did not start at
@@ -5436,6 +5575,19 @@ const executeSearchAjax = (filters, searchData) => {
       // every legacy file with no dealings captured yet.
       if (fallbackIndex === -1 && commIndex === -1) return null;
       label = ROOT_OF_TITLE_ALLOCATION;
+    }
+
+    // Allocation-list root (user, 2026-10-20): the title starts at the State grant, so
+    // the marker sits on the file's first Right of Occupancy row, never on File
+    // Commissioning — even when both carry the same year. Mirrors the PHP.
+    if (label === ROOT_OF_TITLE_ALLOCATION) {
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (!r || r._is_commissioning || !belongsToOwnFile(r)) continue;
+        if (canonicalWeightingInstrumentType(getMappedValue(r, 'transactionType')) === 'right of occupancy') {
+          return { index: i, label: 'Right of Occupancy' };
+        }
+      }
     }
 
     const index = commIndex !== -1 ? commIndex : fallbackIndex;
@@ -5595,6 +5747,10 @@ const executeSearchAjax = (filters, searchData) => {
         ? ` <span class="ls-root-of-title ls-root-of-title-inline" title="${rootOfTitleText(rootOfTitle.label)}">-RoT</span>` : '';
       const commentsTitle = isRootOfTitleRow
         ? [comments, rootOfTitleText(rootOfTitle.label)].filter(Boolean).join(' — ') : comments;
+      // KLAES-commissioned files: the commissioning route (Re-grant, Direct Allocation, ...)
+      // sits under "File Commissioning", as the MLS list's Source column shows it.
+      const commissioningSourceHtml = (item._is_commissioning && item._commissioning_source_label)
+        ? `<div class="ls-commissioning-source">${String(item._commissioning_source_label).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"})[c])}</div>` : '';
       const alreadyCaveated = hasCaveatOnRow(item);
 
       const row = document.createElement('tr');
@@ -5625,7 +5781,7 @@ const executeSearchAjax = (filters, searchData) => {
         <td class="file-no-col text-xs text-gray-600 whitespace-nowrap${hideFileNoCol ? ' hidden' : ''}">${renderFileNumberSpan(item, 'fileNumber')}</td>
         <td><span class="source-badge ${sourceBadgeClass(item.source_table)}">${item.source_table}</span></td>
         <td class="text-center text-xs ${weightColorClass}" title="${weightTitle}">${weightDisplay}</td>
-        <td>${transType}${rootOfTitleShortHtml}</td>
+        <td>${transType}${rootOfTitleShortHtml}${commissioningSourceHtml}</td>
         <td style="white-space:nowrap;">${party1}</td>
         <td>${party2}</td>
         <td>${party3}</td>
@@ -6553,9 +6709,18 @@ const executeSearchAjax = (filters, searchData) => {
     // single release existed — even when a second, unrelated mortgage (e.g. from a
     // different lender) was never surrendered. Excluded/duplicate rows are already
     // filtered out upstream. Mirrors LegalSearchService::buildPrintReport().
-    const mortgageCount = types.filter(isMortgageType).length;
-    const releaseCount  = types.filter(isReleaseType).length;
-    const mortgageCaveat = mortgageCount > releaseCount;
+    // Rule (user, 2026-10-19): a Surrender & Release placed AFTER the last mortgage
+    // in the timeline discharges the title; a later mortgage makes it active again.
+    // Uses timeline order (not raw dates). Mirrors LegalSearchService::buildPrintReport().
+    let ordered = transactions;
+    try { ordered = sortTimelineChronologically(transactions.slice()); } catch (_e) { }
+    let lastMortgageIdx = -1, lastReleaseIdx = -1;
+    ordered.forEach((t, idx) => {
+      const ty = (t.transaction_type || '').toLowerCase();
+      if (isReleaseType(ty)) lastReleaseIdx = idx;
+      else if (isMortgageType(ty)) lastMortgageIdx = idx;
+    });
+    const mortgageCaveat = lastMortgageIdx >= 0 && lastReleaseIdx < lastMortgageIdx;
     const isClear = hasCofo && !hasCaveat && !mortgageCaveat;
 
     // A record flagged via Title Status Update (title_status = 1, e.g. an
@@ -7371,7 +7536,14 @@ const executeSearchAjax = (filters, searchData) => {
       }
 
       const folders = Array.isArray(data.folders) ? data.folders : [];
-      console.log('[Archive Loader] Found', folders.length, 'folders');
+      // Scanned pages not yet in the Digital Archive: Blind Scan, records server (2026-11-01).
+      const scanSources = Array.isArray(data.scan_check?.sources) ? data.scan_check.sources : [];
+      console.log('[Archive Loader] Found', folders.length, 'folders and', scanSources.length, 'scanned folders');
+      if (!folders.length && scanSources.length) {
+        setDigitalArchiveStatus(true);
+        if (foldersEl) foldersEl.innerHTML = renderScanSourceButtons(scanSources, data.scan_check.file_number);
+        return;
+      }
       if (!folders.length) {
         console.warn('[Archive Loader] No folders found');
         if (emptyEl) {
@@ -7404,7 +7576,7 @@ const executeSearchAjax = (filters, searchData) => {
               ${docLabel ? `<span class="flex-shrink-0 text-xs opacity-80">${docLabel}</span>` : ''}
             </button>
           `;
-        }).join('');
+        }).join('') + renderScanSourceButtons(scanSources, data.scan_check?.file_number);
         console.log('[Archive Loader] Archive buttons rendered in DOM');
       }
     } catch (error) {
@@ -7422,6 +7594,37 @@ const executeSearchAjax = (filters, searchData) => {
       if (loadingEl) loadingEl.classList.add('hidden');
     }
   }
+
+  // Buttons for scanned folders outside the Digital Archive; opened in the scanned-page viewer.
+  function renderScanSourceButtons(sources, fileNumber) {
+    if (!Array.isArray(sources) || !sources.length) return '';
+    return sources.map((s) => {
+      const label = escapeArchiveHtml(s.label || 'Scanned');
+      const folder = escapeArchiveHtml(s.folder || '');
+      const pages = Number(s.pages) || 0;
+      return `
+        <button type="button" class="scan-source-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 transition-colors text-left"
+          data-token="${escapeArchiveHtml(s.token || '')}" data-title="${escapeArchiveHtml((fileNumber || '') + ' — ' + (s.label || ''))}" data-subtitle="${folder} · ${pages} page(s)" title="Open the scanned pages (${label})">
+          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+          <span class="flex-1 min-w-0 truncate">Scanned (${label}) — ${folder}</span>
+          <span class="flex-shrink-0 text-xs opacity-80">${pages} ${pages === 1 ? 'page' : 'pages'}</span>
+        </button>`;
+    }).join('');
+  }
+
+  document.addEventListener('click', function (event) {
+    const card = event.target.closest('.scan-source-card');
+    if (!card) return;
+    if (!window.KlaesScanViewer) {
+      Swal.fire('Viewer unavailable', 'The scanned-page viewer is not available on this page.', 'info');
+      return;
+    }
+    window.KlaesScanViewer.open({
+      token: card.getAttribute('data-token'),
+      title: card.getAttribute('data-title') || 'Scanned pages',
+      subtitle: card.getAttribute('data-subtitle') || '',
+    });
+  });
 
   function bindLegalSearchArchiveViewer() {
     if (archiveViewerBound) return;

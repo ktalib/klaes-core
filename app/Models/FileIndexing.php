@@ -19,12 +19,18 @@ class FileIndexing extends Model
     protected $table = 'file_indexings';
 
     protected $fillable = [
+        // Indexing piece-rate pay: who indexed the file through the File Indexing form, and when.
+        // Set only by FileIndexingController::store(); created_by keeps holding the name.
+        'indexed_by_user_id',
+        'indexed_at',
         'main_application_id',
         'subapplication_id',
         'recertification_application_id',
         'tracking_id',
         'st_fillno',
         'serial_no',
+        // DCIV commissioning's free-text Serial No (not serial_no above).
+        'dciv_serial_no',
         'batch_no',
         'st_batch_no',
         'shelf_location',
@@ -287,8 +293,37 @@ class FileIndexing extends Model
 
     protected static function booted()
     {
+        // A crossed-out file is gone to everything but the Indexed Files table, which
+        // lifts this scope to show it read-only (user, 2026-11-06).
+        static::addGlobalScope('not_deleted', function ($query) {
+            $query->where(fn ($q) => $q->whereNull('file_indexings.is_deleted')->orWhere('file_indexings.is_deleted', 0));
+        });
+
         static::saving(function (FileIndexing $model) {
             $model->digit_rank = SltrDigitRank::fromFileNumber($model->file_number);
+        });
+
+        // Registry from the file number on every save (config/file_ranges.php, user 2026-11-25), so the nightly
+        // `registry:fix-file-indexings` stops finding the same rows again: the indexing form wrote registries.name
+        // "Land  Registry" and some paths left registry blank. Same rules as the command (FileIndexingRegistryRules).
+        // Only on a new row or when a number/registry field changes, and only fields the model actually loaded, so a
+        // partial select() can never blank-fill over a stored physical_registry.
+        static::saving(function (FileIndexing $model) {
+            $fields = ['file_number', 'temp_file_no', 'mls_file_no', 'registry', 'general_registry', 'physical_registry'];
+            if ($model->exists && ! $model->isDirty($fields)) {
+                return;
+            }
+
+            $attributes = $model->getAttributes();
+            $result = app(\App\Services\FileIndexingRegistryRules::class)->corrections(
+                $model->file_number, $model->temp_file_no, $model->mls_file_no,
+                $model->registry, $model->general_registry, $model->physical_registry
+            );
+            foreach ($result['updates'] as $field => $value) {
+                if (! $model->exists || array_key_exists($field, $attributes)) {
+                    $model->{$field} = $value;
+                }
+            }
         });
 
         // Gender is required on the indexing form, but the form is not the only way
@@ -309,6 +344,18 @@ class FileIndexing extends Model
             if ($inferred !== null) {
                 [$model->gender, $model->gender_source] = $inferred;
             }
+        });
+
+        // Every indexed file carries its own prop_id. Paths that never set one (DCIV, GKN,
+        // unit indexing, commissioning) left ~1,800 rows NULL in October 2026 alone.
+        // Resolved from the row's OWN number only. See resolveOwnPropId. Creation only.
+        static::creating(function (FileIndexing $model) {
+            if ($model->prop_id !== null && $model->prop_id !== '') {
+                return;
+            }
+
+            $model->prop_id = app(\App\Services\PropertyIdAllocationService::class)
+                ->resolveOwnPropId($model->file_number, $model->temp_file_no, $model->parent_prop_id);
         });
     }
 
@@ -573,9 +620,10 @@ class FileIndexing extends Model
             return 'SIT Registry';
         }
 
-        // Survey Registry (GKN / LPKN)
+        // Survey Registry (GKN / LPKN; LPPL, RDKN and MISC KN added 2026-10-30)
         if (str_starts_with($f, 'GKN-') || str_starts_with($f, 'GKN/') || str_starts_with($f, 'GKN ')
-            || str_starts_with($f, 'LPKN-') || str_starts_with($f, 'LPKN/') || str_starts_with($f, 'LPKN ')) {
+            || str_starts_with($f, 'LPKN-') || str_starts_with($f, 'LPKN/') || str_starts_with($f, 'LPKN ')
+            || str_starts_with($f, 'LPPL-') || str_starts_with($f, 'RDKN-') || str_starts_with($f, 'MISC KN')) {
             return 'Survey Registry';
         }
 

@@ -14,6 +14,8 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Log;
 use App\Http\Controllers\Concerns\ExecutesMasterDelete;
+use App\Services\Edms\ParcelDocumentIngestService;
+use App\Services\PhysicalPlanningBillSources;
 use App\Services\RofoRecommendationPurgeService;
 
 class ProgrammesController extends Controller
@@ -179,10 +181,10 @@ class ProgrammesController extends Controller
         $PageTitle = 'Bills Management';
         $PageDescription = 'Manage Initial Bills, Betterment Bills, and Bill Balance';
 
-        // ── Conversion Applications (source=pp_conversion) ──────────────
+        // ── Physical Planning betterment bills (SLTR / Conversion / Master JSI) ──
         $sourceParam = $request->get('source');
-        if ($sourceParam === 'pp_conversion') {
-            return $this->conversionBills($request);
+        if (PhysicalPlanningBillSources::has($sourceParam)) {
+            return $this->conversionBills($request, $sourceParam);
         }
 
         // ── Special Assignment Bills (?url=spa) ──────────────────────────
@@ -405,34 +407,19 @@ class ProgrammesController extends Controller
     }
 
     /**
-     * Bills view for Conversion Applications (source=pp_conversion).
-     * Loads file numbers from JSI reports and betterment bills from billing table.
+     * Betterment bills for a central Physical Planning source (SLTR, Conversion, Master JSI).
+     * Loads file numbers from its inspection reports and its bills from the billing table.
      */
-    private function conversionBills(Request $request)
+    private function conversionBills(Request $request, string $sourceKey = 'pp_conversion')
     {
-        $PageTitle = 'Conversion Applications - Betterment Bills';
-        $PageDescription = 'Manage betterment bills for conversion applications';
+        $source = PhysicalPlanningBillSources::get($sourceKey);
+        $PageTitle = $source['label'] . ' - Betterment Bills';
+        $PageDescription = 'Manage betterment bills for ' . $source['label'] . ' applications';
 
-        // Load JSI conversion files for the dropdown
-        $jsiFiles = DB::connection('sqlsrv')
-            ->table('joint_site_inspection_reports')
-            ->whereNull('sub_application_id')
-            ->where(function ($q) {
-                $q->where('source', 'Conversion Applications')
-                  ->orWhere('file_number', 'LIKE', 'CON-%');
-            })
-            ->select(
-                'id',
-                'file_number',
-                'applicant_name',
-                'applied_land_use',
-                'application_id',
-                'existing_site_area',
-                'existing_site_length',
-                'existing_site_width',
-                'existing_site_measurement_entries'
-            )
-            ->orderBy('file_number')
+        // Load the source's inspection reports for the dropdown
+        $jsiFiles = app(PhysicalPlanningBillSources::class)
+            ->reports($sourceKey)
+            ->orderBy('jsi.file_number')
             ->get();
 
         $parseAreaFromText = function ($value): ?float {
@@ -465,8 +452,13 @@ class ProgrammesController extends Controller
             return null;
         };
 
-        $allFiles = $jsiFiles->map(function ($item) use ($parseAreaFromText) {
-            $existingStructureTotal = 0.0;
+        $betterment = app(\App\Services\ConversionBettermentService::class);
+
+        $allFiles = $jsiFiles->map(function ($item) use ($parseAreaFromText, $source, $betterment) {
+            // The same existing-structure charge the bill itself will add (L x B x H x 7.5).
+            $existingStructureTotal = $source['has_measurement_entries']
+                ? (float) $betterment->existingStructureFromEntries($item->existing_site_measurement_entries)['charge']
+                : 0.0;
             $resolvedExistingSiteArea = is_numeric($item->existing_site_area ?? null)
                 ? (float) $item->existing_site_area
                 : null;
@@ -507,35 +499,6 @@ class ProgrammesController extends Controller
                     }
                 }
 
-                $metaEntry = collect($entries)->first(function ($entry) {
-                    return is_array($entry)
-                        && strtolower(trim((string) ($entry['description'] ?? ''))) === '__existing_structure__';
-                });
-
-                if (is_array($metaEntry) && ((int) ($metaEntry['count'] ?? 0)) === 1) {
-                    $dimensions = trim((string) ($metaEntry['measurement_dimension'] ?? ''));
-                    if ($dimensions !== '') {
-                        $parts = collect(preg_split('/[xX×]/', $dimensions))
-                            ->map(function ($part) {
-                                $value = trim((string) $part);
-                                return is_numeric($value) ? (float) $value : null;
-                            })
-                            ->filter(function ($value) {
-                                return $value !== null && $value >= 0;
-                            })
-                            ->values();
-
-                        if ($parts->count() >= 3) {
-                            $volume = $parts->take(3)->reduce(function ($carry, $value) {
-                                return $carry * $value;
-                            }, 1.0);
-
-                            if (is_finite($volume) && $volume > 0) {
-                                $existingStructureTotal = $volume * 7.5;
-                            }
-                        }
-                    }
-                }
             }
 
             return [
@@ -543,25 +506,37 @@ class ProgrammesController extends Controller
                 'fileno'     => $item->file_number ?? ('JSI-' . $item->id),
                 'owner_name' => $item->applicant_name ?? 'N/A',
                 'type'       => 'conversion',
+                'type_label' => $source['label'],
                 'unit_type'  => null,
                 'existing_site_area' => ($resolvedExistingSiteArea && $resolvedExistingSiteArea > 0) ? round($resolvedExistingSiteArea, 2) : null,
                 'existing_structure_total' => $existingStructureTotal,
+                // The area the bill is charged on: Recommended for SLTR / Conversion (PP, 2026-11-19),
+                // Existing for Master JSI. Null blocks the bill until the JSI is completed.
+                'bill_area_basis' => $source['bill_area'],
+                'bill_area' => $source['bill_area'] === 'recommended'
+                    ? PhysicalPlanningBillSources::recommendedArea($item)
+                    : (($resolvedExistingSiteArea && $resolvedExistingSiteArea > 0) ? round($resolvedExistingSiteArea, 2) : null),
+                // Preselects the bill's land-use category; the officer can change it.
+                'applied_land_use' => $item->applied_land_use ?? null,
+                // Extension (user, 2026-11-19): shown on the bill screen, not charged.
+                'has_extension' => $item->has_extension === null ? null : (bool) $item->has_extension,
+                'extension_site_area' => is_numeric($item->extension_site_area ?? null) ? round((float) $item->extension_site_area, 2) : null,
             ];
         })->sortBy('fileno');
 
-        // Load betterment bills for conversion (source = PP_BETTERMENT_BILL)
+        // Load this source's betterment bills
         $bettermentBills = DB::connection('sqlsrv')
             ->table('billing')
-            ->leftJoin('joint_site_inspection_reports', function ($join) {
-                $join->on('billing.source_id', '=', DB::raw('CAST(joint_site_inspection_reports.id AS NVARCHAR(50))'));
-            })
-            ->where('billing.source', 'PP_BETTERMENT_BILL')
+            ->leftJoin($source['report_table'] . ' as jsi', 'billing.source_id', '=', 'jsi.id')
+            ->where('billing.source', $source['billing_source'])
             ->select(
                 'billing.*',
-                'joint_site_inspection_reports.file_number as jsi_file_number',
-                'joint_site_inspection_reports.applicant_name as jsi_applicant_name',
-                'joint_site_inspection_reports.applied_land_use as jsi_land_use',
-                'joint_site_inspection_reports.id as jsi_id'
+                'jsi.file_number as jsi_file_number',
+                'jsi.applicant_name as jsi_applicant_name',
+                $sourceKey === 'pp_master_jsi'
+                    ? DB::raw('COALESCE(jsi.recommended_land_use, jsi.existing_land_use) as jsi_land_use')
+                    : 'jsi.applied_land_use as jsi_land_use',
+                'jsi.id as jsi_id'
             )
             ->get();
 
@@ -582,7 +557,7 @@ class ProgrammesController extends Controller
             ->orderBy('category')
             ->get();
 
-        // No initial or final bills for conversion
+        // No initial or final bills on these sources
         $initialBills = [];
         $finalBills = [];
 
@@ -838,20 +813,18 @@ class ProgrammesController extends Controller
             return $this->spaPayments($request);
         }
 
-        // ── Conversion Applications (source=pp_conversion) ──────────────
+        // ── Physical Planning betterment payments (SLTR / Conversion / Master JSI) ──
         $sourceParam = $request->get('source');
-        $isConversion = ($sourceParam === 'pp_conversion');
         $isReport = ($request->get('url') === 'report');
 
-        if ($isConversion) {
-            $PageTitle = $isReport
-                ? 'Conversion Applications - Payment Reports'
-                : 'Conversion Applications - Payments';
+        if (PhysicalPlanningBillSources::has($sourceParam)) {
+            $sourceLabel = PhysicalPlanningBillSources::get($sourceParam)['label'];
+            $PageTitle = $sourceLabel . ($isReport ? ' - Payment Reports' : ' - Payments');
             $PageDescription = $isReport
-                ? 'Summary of conversion betterment payment records'
-                : 'View payment records for conversion betterment bills';
+                ? 'Summary of ' . $sourceLabel . ' betterment payment records'
+                : 'View payment records for ' . $sourceLabel . ' betterment bills';
 
-            $paymentData = $this->getConversionPaymentData($request);
+            $paymentData = $this->getConversionPaymentData($request, $sourceParam);
 
             return view('programmes.payments', array_merge(
                 $paymentData,
@@ -865,8 +838,9 @@ class ProgrammesController extends Controller
         $PageTitle = 'Payments';
         $PageDescription = '';
 
-        // Get payment data
-        $paymentData = $this->getPaymentData();
+        // Get payment data. Units pay no betterment, so the central Physical Planning
+        // area works on primary applications only.
+        $paymentData = $this->getPaymentData(null, PhysicalPlanningBillSources::isCentral($request));
 
         return view('programmes.payments', array_merge(
             $paymentData,
@@ -890,13 +864,13 @@ class ProgrammesController extends Controller
             'payment_status' => 'nullable|string'
         ]);
 
-        // Handle conversion source
-        if ($request->get('source') === 'pp_conversion') {
-            return response()->json($this->getConversionPaymentData($request));
+        // Handle the Physical Planning sources
+        if (PhysicalPlanningBillSources::has($request->get('source'))) {
+            return response()->json($this->getConversionPaymentData($request, $request->get('source')));
         }
 
         // Get filtered payment data
-        $paymentData = $this->getPaymentData($request);
+        $paymentData = $this->getPaymentData($request, PhysicalPlanningBillSources::isCentral($request));
 
         return response()->json($paymentData);
     }
@@ -904,7 +878,7 @@ class ProgrammesController extends Controller
     /**
      * Get payment data with optional filters - NEW STRUCTURE
      */
-    private function getPaymentData(Request $request = null)
+    private function getPaymentData(Request $request = null, bool $primaryOnly = false)
     {
         // Query 1: Primary Application Payments (from mother_applications + billing for betterment charges)
         $primaryQuery = DB::connection('sqlsrv')->table('mother_applications')
@@ -944,8 +918,11 @@ class ProgrammesController extends Controller
                 'mother_applications.Payment_Status',
                 'mother_applications.created_at',
                 'mother_applications.sys_date',
+                'billing.ID as billing_id',
                 'billing.Betterment_Charges',
                 'billing.Betterment_receipt',
+                'billing.Betterment_amount_paid',
+                'billing.Betterment_evidence_path',
                 'billing.Penalty_Fees'
             )
             ->where(function ($query) {
@@ -954,6 +931,9 @@ class ProgrammesController extends Controller
                     ->orWhereNotNull('mother_applications.site_plan_fee')
                     ->orWhereNotNull('billing.Betterment_Charges');
             })
+            // Newest first, by the date the table shows.
+            ->orderByDesc('mother_applications.created_at')
+            ->orderByDesc('mother_applications.id')
             ->get();
 
         // Query 2: Unit Application Payments (from subapplications + final_bills for additional fees)
@@ -1016,6 +996,9 @@ class ProgrammesController extends Controller
                     ->orWhereNotNull('final_bills.bill_balance')
                     ->orWhereNotNull('billing.Penalty_Fees');
             })
+            // Newest first, by the date the table shows.
+            ->orderByDesc('subapplications.created_at')
+            ->orderByDesc('subapplications.id')
             ->get();
 
         // Format owner names for primary payments
@@ -1033,6 +1016,10 @@ class ProgrammesController extends Controller
         }
 
         // Combined payments for the main summary section
+        if ($primaryOnly) {
+            $unitPayments = collect();
+        }
+
         $payments = collect($primaryPayments)->merge($unitPayments);
 
         // Calculate general payment statistics
@@ -1146,17 +1133,17 @@ class ProgrammesController extends Controller
     }
 
     /**
-     * Get payment data specifically for Conversion Applications (source=PP_BETTERMENT_BILL).
+     * Get payment data for a Physical Planning betterment source (SLTR, Conversion, Master JSI).
      * Returns the same shape as getPaymentData() so the existing payments blade works.
      */
-    private function getConversionPaymentData(Request $request = null)
+    private function getConversionPaymentData(Request $request = null, string $sourceKey = 'pp_conversion')
     {
+        $source = PhysicalPlanningBillSources::get($sourceKey);
+
         $query = DB::connection('sqlsrv')
             ->table('billing')
-            ->leftJoin('joint_site_inspection_reports as jsi', function ($join) {
-                $join->on('billing.source_id', '=', DB::raw('CAST(jsi.id AS NVARCHAR(50))'));
-            })
-            ->where('billing.source', 'PP_BETTERMENT_BILL');
+            ->leftJoin($source['report_table'] . ' as jsi', 'billing.source_id', '=', 'jsi.id')
+            ->where('billing.source', $source['billing_source']);
 
         // Date filters
         if ($request && $request->filled('start_date')) {
@@ -1178,14 +1165,22 @@ class ProgrammesController extends Controller
             'billing.Betterment_Charges',
             'billing.Betterment_receipt',
             'billing.receipt_date',
+            'billing.Betterment_amount_paid',
+            'billing.Betterment_evidence_path',
             'billing.Payment_Status',
             'billing.property_value',
             'billing.created_at',
             'billing.source_id',
             'jsi.applicant_name',
-            'jsi.applied_land_use',
+            $sourceKey === 'pp_master_jsi'
+                ? DB::raw('COALESCE(jsi.recommended_land_use, jsi.existing_land_use) as applied_land_use')
+                : 'jsi.applied_land_use',
             'jsi.file_number as jsi_file_number'
-        )->get();
+        )
+            // Newest first, by the date the table shows (receipt date, else bill date).
+            ->orderByRaw('COALESCE(TRY_CONVERT(datetime, billing.receipt_date), billing.created_at) DESC')
+            ->orderByDesc('billing.id')
+            ->get();
 
         // Format for the payments view
         foreach ($bills as $bill) {
@@ -1399,15 +1394,32 @@ class ProgrammesController extends Controller
         $PageTitle = 'eRegistry';
         $PageDescription = 'Manages the workflow and status of sectional title applications';
 
-        // Fetch Primary Applications data with eRegistry information and EDMS status
-        $primaryApplications = DB::connection('sqlsrv')->table('mother_applications')
-            ->leftJoin('eRegistry', function ($join) {
-                $join->on('mother_applications.id', '=', 'eRegistry.application_id')
-                    ->orOn('mother_applications.fileno', '=', 'eRegistry.Sectional_Title_File_No')
-                    ->orOn('mother_applications.fileno', '=', 'eRegistry.MLSFileNo');
-            })
-            ->leftJoin('file_indexings', 'mother_applications.id', '=', 'file_indexings.main_application_id')
-            ->select(
+        // One row per application, paginated (2026-11-16). The old plain joins repeated each primary
+        // application once per eRegistry row of its units and per file indexing (23 applications showed
+        // as 3,669 rows) and ran two count queries per row. Each application now takes its own latest
+        // eRegistry row, and its scans / typed pages over all its own file indexings, in one query.
+        // file_indexings has no index on main_application_id / subapplication_id, so the linked
+        // indexings are read once and grouped (edms), not looked up per application.
+        $status = "CASE WHEN edms.file_indexing_id IS NULL THEN 'Not Started'"
+            . " WHEN edms.scanning_count > 0 AND edms.page_typing_count > 0 THEN 'Completed' ELSE 'In Progress' END";
+        $edms = fn (string $key, string $where) => "LEFT JOIN (SELECT fi.{$key} AS owner_id, MIN(fi.id) AS file_indexing_id,
+                    SUM(sc.n) AS scanning_count, SUM(pt.n) AS page_typing_count
+                FROM file_indexings fi
+                OUTER APPLY (SELECT COUNT(*) AS n FROM scannings s WHERE s.file_indexing_id = fi.id) sc
+                OUTER APPLY (SELECT COUNT(*) AS n FROM pagetypings p WHERE p.file_indexing_id = fi.id) pt
+                WHERE {$where}
+                GROUP BY fi.{$key}) edms";
+
+        $primaryBase = DB::connection('sqlsrv')->query()
+            ->from(DB::raw("mother_applications
+                OUTER APPLY (SELECT TOP 1 er.Commissioning_Date, er.Decommissioning_Date, er.Expected_Return_Date, er.Current_Office
+                    FROM eRegistry er
+                    WHERE er.sub_application_id IS NULL
+                      AND (er.application_id = mother_applications.id OR er.Sectional_Title_File_No = mother_applications.fileno OR er.MLSFileNo = mother_applications.fileno)
+                    ORDER BY er.ID DESC) reg
+                " . $edms('main_application_id', 'fi.main_application_id IS NOT NULL AND fi.subapplication_id IS NULL') . "
+                    ON edms.owner_id = mother_applications.id"))
+            ->select([
                 'mother_applications.id as application_id',
                 'mother_applications.applicant_type',
                 'mother_applications.applicant_title',
@@ -1425,63 +1437,27 @@ class ProgrammesController extends Controller
                 'mother_applications.property_district',
                 'mother_applications.property_lga',
                 'mother_applications.property_state',
-                'eRegistry.Commissioning_Date',
-                'eRegistry.Decommissioning_Date',
-                'eRegistry.Expected_Return_Date',
-                'eRegistry.Current_Office',
-                'file_indexings.id as file_indexing_id'
-            )
-            ->get();
+                'reg.Commissioning_Date',
+                'reg.Decommissioning_Date',
+                'reg.Expected_Return_Date',
+                'reg.Current_Office',
+                'edms.file_indexing_id',
+                DB::raw('ISNULL(edms.scanning_count, 0) AS scanning_count'),
+                DB::raw('ISNULL(edms.page_typing_count, 0) AS page_typing_count'),
+                DB::raw('ISNULL(edms.scanning_count, 0) AS file_count'),
+                DB::raw("{$status} AS processing_status"),
+            ]);
 
-        // Determine status and file count for each primary application based on EDMS tables
-        foreach ($primaryApplications as $application) {
-            $fileCount = 0;
-            $scanningCount = 0;
-            $pageTypingCount = 0;
-
-            if ($application->file_indexing_id) {
-                // Count files in scannings table
-                $scanningCount = DB::connection('sqlsrv')->table('scannings')
-                    ->where('file_indexing_id', $application->file_indexing_id)
-                    ->count();
-
-                // Count typed pages in pagetypings table
-                $pageTypingCount = DB::connection('sqlsrv')->table('pagetypings')
-                    ->where('file_indexing_id', $application->file_indexing_id)
-                    ->count();
-
-                $fileCount = $scanningCount;
-            }
-
-            // Determine processing status based on EDMS data
-            if ($application->file_indexing_id && $scanningCount > 0 && $pageTypingCount > 0) {
-                // Has file indexing, scanned files, and typed pages = Completed
-                $application->processing_status = 'Completed';
-            } elseif ($application->file_indexing_id && $scanningCount > 0) {
-                // Has file indexing and scanned files but no typing = In Progress
-                $application->processing_status = 'In Progress';
-            } elseif ($application->file_indexing_id) {
-                // Has file indexing but no files = In Progress
-                $application->processing_status = 'In Progress';
-            } else {
-                // No file indexing = Not Started
-                $application->processing_status = 'Not Started';
-            }
-
-            $application->file_count = $fileCount;
-            $application->scanning_count = $scanningCount;
-            $application->page_typing_count = $pageTypingCount;
-        }
-
-        // Fetch Unit Applications data with eRegistry information and EDMS status
-        $unitApplications = DB::connection('sqlsrv')->table('subapplications')
-            ->leftJoin('mother_applications', 'subapplications.main_application_id', '=', 'mother_applications.id')
-            ->leftJoin('eRegistry', function ($join) {
-                $join->on('subapplications.id', '=', 'eRegistry.sub_application_id')
-                    ->orOn('subapplications.fileno', '=', 'eRegistry.Sectional_Title_File_No');
-            })
-            ->leftJoin('file_indexings', 'subapplications.id', '=', 'file_indexings.subapplication_id')
-            ->select(
+        $unitBase = DB::connection('sqlsrv')->query()
+            ->from(DB::raw("subapplications
+                LEFT JOIN mother_applications ON mother_applications.id = subapplications.main_application_id
+                OUTER APPLY (SELECT TOP 1 er.Commissioning_Date, er.Decommissioning_Date, er.Expected_Return_Date, er.Current_Office
+                    FROM eRegistry er
+                    WHERE er.sub_application_id = subapplications.id OR er.Sectional_Title_File_No = subapplications.fileno
+                    ORDER BY CASE WHEN er.sub_application_id = subapplications.id THEN 0 ELSE 1 END, er.ID DESC) reg
+                " . $edms('subapplication_id', 'fi.subapplication_id IS NOT NULL') . "
+                    ON edms.owner_id = subapplications.id"))
+            ->select([
                 'subapplications.id as sub_application_id',
                 'subapplications.fileno',
                 'subapplications.applicant_type',
@@ -1496,55 +1472,36 @@ class ProgrammesController extends Controller
                 'subapplications.block_number',
                 'subapplications.floor_number',
                 'mother_applications.fileno as parent_fileno',
-                'eRegistry.Commissioning_Date',
-                'eRegistry.Decommissioning_Date',
-                'eRegistry.Expected_Return_Date',
-                'eRegistry.Current_Office',
-                'file_indexings.id as file_indexing_id'
-            )
-            ->get();
+                'reg.Commissioning_Date',
+                'reg.Decommissioning_Date',
+                'reg.Expected_Return_Date',
+                'reg.Current_Office',
+                'edms.file_indexing_id',
+                DB::raw('ISNULL(edms.scanning_count, 0) AS scanning_count'),
+                DB::raw('ISNULL(edms.page_typing_count, 0) AS page_typing_count'),
+                DB::raw('ISNULL(edms.scanning_count, 0) AS file_count'),
+                DB::raw("{$status} AS processing_status"),
+            ]);
 
-        // Determine status and file count for each unit application based on EDMS tables
-        foreach ($unitApplications as $application) {
-            $fileCount = 0;
-            $scanningCount = 0;
-            $pageTypingCount = 0;
+        // Summary cards count every record, not just the page shown.
+        $summary = function ($base) {
+            $row = DB::connection('sqlsrv')->query()->fromSub($base, 'x')
+                ->selectRaw("COUNT(*) AS total,"
+                    . " SUM(CASE WHEN processing_status = 'Completed' THEN 1 ELSE 0 END) AS completed,"
+                    . " SUM(CASE WHEN processing_status = 'In Progress' THEN 1 ELSE 0 END) AS in_progress")
+                ->first();
 
-            if ($application->file_indexing_id) {
-                // Count files in scannings table
-                $scanningCount = DB::connection('sqlsrv')->table('scannings')
-                    ->where('file_indexing_id', $application->file_indexing_id)
-                    ->count();
+            return ['total' => (int) ($row->total ?? 0), 'completed' => (int) ($row->completed ?? 0), 'in_progress' => (int) ($row->in_progress ?? 0)];
+        };
+        $primarySummary = $summary(clone $primaryBase);
+        $unitSummary = $summary(clone $unitBase);
 
-                // Count typed pages in pagetypings table
-                $pageTypingCount = DB::connection('sqlsrv')->table('pagetypings')
-                    ->where('file_indexing_id', $application->file_indexing_id)
-                    ->count();
+        $primaryApplications = $primaryBase->orderByDesc('mother_applications.id')
+            ->paginate(15, ['*'], 'primary_page')->withQueryString();
+        $unitApplications = $unitBase->orderByDesc('subapplications.id')
+            ->paginate(15, ['*'], 'unit_page')->withQueryString();
 
-                $fileCount = $scanningCount;
-            }
-
-            // Determine processing status based on EDMS data
-            if ($application->file_indexing_id && $scanningCount > 0 && $pageTypingCount > 0) {
-                // Has file indexing, scanned files, and typed pages = Completed
-                $application->processing_status = 'Completed';
-            } elseif ($application->file_indexing_id && $scanningCount > 0) {
-                // Has file indexing and scanned files but no typing = In Progress
-                $application->processing_status = 'In Progress';
-            } elseif ($application->file_indexing_id) {
-                // Has file indexing but no files = In Progress
-                $application->processing_status = 'In Progress';
-            } else {
-                // No file indexing = Not Started
-                $application->processing_status = 'Not Started';
-            }
-
-            $application->file_count = $fileCount;
-            $application->scanning_count = $scanningCount;
-            $application->page_typing_count = $pageTypingCount;
-        }
-
-        return view('programmes.eRegistry', compact('primaryApplications', 'unitApplications', 'PageTitle', 'PageDescription'));
+        return view('programmes.eRegistry', compact('primaryApplications', 'unitApplications', 'primarySummary', 'unitSummary', 'PageTitle', 'PageDescription'));
     }
 
     // Add other methods from the original controller here as needed
@@ -1556,8 +1513,9 @@ class ProgrammesController extends Controller
 
             if ($fileType === 'primary') {
                 // Get primary application details
+                // mother_applications has no property_value column; selecting it failed every call.
                 $application = DB::connection('sqlsrv')->table('mother_applications')
-                    ->select('id', 'plot_size', 'NoOfUnits', 'property_value')
+                    ->select('id', 'plot_size', 'NoOfUnits')
                     ->where('id', $fileId)
                     ->first();
 
@@ -1568,8 +1526,9 @@ class ProgrammesController extends Controller
                     ->first();
             } else {
                 // Get unit application details
+                // A unit application is one unit; subapplications has no NoOfUnits / property_value.
                 $application = DB::connection('sqlsrv')->table('subapplications')
-                    ->select('id', 'plot_size', 'NoOfUnits', 'property_value')
+                    ->select('id', 'plot_size', DB::raw('1 as NoOfUnits'))
                     ->where('id', $fileId)
                     ->first();
 
@@ -1590,7 +1549,9 @@ class ProgrammesController extends Controller
             return response()->json([
                 'success' => true,
                 'application' => $application,
-                'betterment_bill' => $bettermentBill
+                'betterment_bill' => $bettermentBill,
+                // ST betterment is charged on the ST JSI's Recommended Site Measurement (user, 2026-11-20).
+                'recommended_site_area' => PhysicalPlanningBillSources::stRecommendedArea((int) $fileId, $fileType === 'primary' ? 'primary' : 'unit'),
             ]);
 
         } catch (\Exception $e) {
@@ -1788,6 +1749,7 @@ class ProgrammesController extends Controller
             ->table('jsi_lut_reservations')
             ->select('id', 'name')
             ->where('is_active', 1)
+            ->orderByRaw("CASE WHEN UPPER(LTRIM(RTRIM(name))) IN ('OTHER', 'OTHERS') THEN 1 ELSE 0 END") // OTHER last
             ->orderBy('name')
             ->get();
 
@@ -3053,6 +3015,20 @@ class ProgrammesController extends Controller
                 }
             }
 
+            // KLAES REV-M: a final bill in Bill Master is paid and receipted there,
+            // not here (decision 2026-10-19). Older final bills still take a receipt.
+            $revm = \App\Models\BillMaster::query()
+                ->where('source_table', \App\Services\Billing\Modules\StFinalBillMirror::SOURCE_TABLE)
+                ->where('source_id', $billRecord->id)
+                ->where('status', '<>', 'cancelled')
+                ->value('bill_ref_id');
+            if ($revm) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "This bill balance is paid and receipted under KLAES REV-M → Bill Balance ({$revm}).",
+                ]);
+            }
+
             // Update the final_bills record with receipt information
             $updateData = [
                 'Bill_Balance_receipt' => $request->input('receipt_number'),
@@ -3142,48 +3118,87 @@ class ProgrammesController extends Controller
         try {
             // Validate the request
             $request->validate([
-                'file_no' => 'required|string',
-                'receipt_number' => 'required|string',
+                'bill_id' => 'nullable|integer',
+                'file_no' => 'required_without:bill_id|nullable|string',
+                'receipt_number' => 'required|string|max:255',
                 'receipt_date' => 'required|date',
+                'amount_paid' => 'required|numeric|min:0',
+                'evidence' => 'required|file|mimes:pdf,jpg,jpeg,png|max:10240',
                 'notes' => 'nullable|string'
             ]);
 
             $fileNo = $request->input('file_no');
-
-            // Find the billing record for this file number - check both mother_applications and subapplications
-            $billingRecord = DB::connection('sqlsrv')->table('billing')
-                ->leftJoin('mother_applications', 'billing.application_id', '=', 'mother_applications.id')
-                ->leftJoin('subapplications', 'billing.sub_application_id', '=', 'subapplications.id')
-                ->where(function ($q) use ($fileNo) {
-                    $q->where('mother_applications.fileno', $fileNo)
-                        ->orWhere('subapplications.fileno', $fileNo);
-                })
+            $billQuery = DB::connection('sqlsrv')->table('billing')
                 ->whereNotNull('billing.Betterment_Charges')
-                ->select('billing.id')
-                ->first();
+                ->select('billing.*');
 
-            if (!$billingRecord) {
+            if ($request->filled('bill_id')) {
+                $bill = $billQuery->where('billing.ID', $request->input('bill_id'))->first();
+            } else {
+                // Find the billing record for this file number - check both mother_applications and subapplications
+                $bill = $billQuery
+                    ->leftJoin('mother_applications', 'billing.application_id', '=', 'mother_applications.id')
+                    ->leftJoin('subapplications', 'billing.sub_application_id', '=', 'subapplications.id')
+                    ->where(function ($q) use ($fileNo) {
+                        $q->where('mother_applications.fileno', $fileNo)
+                            ->orWhere('subapplications.fileno', $fileNo);
+                    })
+                    ->first();
+            }
+
+            if (!$bill) {
                 return response()->json([
                     'success' => false,
                     'message' => 'No betterment bill found for file number: ' . $fileNo
                 ]);
             }
 
+            if (!empty($bill->Betterment_receipt)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'A betterment receipt has already been entered for this bill.'
+                ], 422);
+            }
+
+            // The evidence lives in the file's EDMS record, as Payment Evidence > Receipts.
+            $evidence = $request->file('evidence');
+            $evidencePath = app(ParcelDocumentIngestService::class)->ingest(
+                $evidence,
+                $bill->Sectional_Title_File_No ?: $fileNo,
+                'payment_evidence',
+                'payment_evidence/betterment',
+                'BETTERMENT-RECEIPT-' . $bill->ID . '-' . now()->format('YmdHis') . '.' . strtolower($evidence->getClientOriginalExtension()),
+                auth()->id()
+            );
+
+            $billAmount = floatval($bill->Betterment_Charges ?? 0);
+            $amountPaid = round(floatval($request->input('amount_paid')), 2);
+
             // Update the billing record with receipt information
             $updateData = [
                 'Betterment_receipt' => $request->input('receipt_number'),
                 'Betterment_receipt_date' => $request->input('receipt_date'),
                 'Betterment_receipt_notes' => $request->input('notes'),
+                'Betterment_amount_paid' => $amountPaid,
+                'Betterment_evidence_path' => $evidencePath,
                 'updated_at' => now()
             ];
 
+            // On these bills Betterment is the only charge, so it decides the bill's status.
+            // An ST billing row also carries other fees: its status is left alone.
+            if (PhysicalPlanningBillSources::keyForBillingSource($bill->source)) {
+                $updateData['receipt_date'] = $request->input('receipt_date');
+                $updateData['Payment_Status'] = $amountPaid >= $billAmount ? 'Paid' : 'Partial';
+            }
+
             DB::connection('sqlsrv')->table('billing')
-                ->where('id', $billingRecord->id)
+                ->where('ID', $bill->ID)
                 ->update($updateData);
 
             return response()->json([
                 'success' => true,
-                'message' => 'Betterment bill receipt saved successfully'
+                'message' => 'Betterment bill receipt saved successfully',
+                'difference' => round($amountPaid - $billAmount, 2)
             ]);
 
         } catch (\Illuminate\Validation\ValidationException $e) {
@@ -3277,27 +3292,68 @@ class ProgrammesController extends Controller
     /**
      * Row buttons for a SPAS bill.
      *
-     * "Pay" disappears once nothing is owed — a paid bill with a live Pay button
+     * "Generate Bill" disappears once nothing is owed — a paid bill with a live button
      * invites a second collection against it. The receipt of the most recent
      * payment stays reachable for reprinting, which is the copy an owner asks
      * for after losing theirs.
      */
     private function spaBillActions(\App\Models\SpaBill $bill): string
     {
-        $buttons = [];
+        // A ⋮ menu (2026-10-13), opened over the page by spa_bills.blade.php so
+        // the table never clips it. Item handlers are bound to the document.
+        $item  = 'flex items-center gap-2 w-full text-left px-3 py-2 text-xs hover:bg-gray-50 whitespace-nowrap';
+        $items = [];
 
-        if ($bill->status !== 'paid') {
-            $buttons[] = '<button data-id="'.$bill->id.'" class="btn-pay text-xs px-3 py-1 rounded bg-[rgb(186,191,12)] text-white">Pay</button>';
+        // Generate Bill prints the BILL (what is owed); payments are recorded on
+        // Special Assignment – Payments (2026-10-13).
+        {
+            $items[] = '<button type="button" data-id="'.$bill->id.'" data-app="'.(int) $bill->spa_application_id.'" class="btn-pay '.$item.' font-semibold" style="color:#8c9008">'
+                .'<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>Generate Bill</button>';
         }
 
         $latest = $bill->payments->sortByDesc('id')->first();
-
         if ($latest) {
-            $buttons[] = '<a href="'.route('special-assignment.bills.receipt', $latest->id).'" target="_blank" '
-                .'class="text-xs px-3 py-1 rounded border border-gray-200 text-gray-600 hover:bg-gray-50">Receipt</a>';
+            $items[] = '<a href="'.route('special-assignment.bills.receipt', $latest->id).'" target="_blank" rel="noopener" class="'.$item.' text-gray-700">'
+                .'<svg class="w-3.5 h-3.5 text-gray-500" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6z"/></svg>Payment Receipt</a>';
         }
 
-        return $buttons ? '<div class="flex items-center gap-2">'.implode('', $buttons).'</div>' : '—';
+        // Send to Change of Purpose: by the officer, once the bill is settled
+        // (it no longer happens on its own). Opens the card that takes the old
+        // file number.
+        $app = $bill->application;
+        if ($app && \App\Services\SpaNewFileService::supported()) {
+            $newFile = app(\App\Services\SpaNewFileService::class);
+            $icon = '<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>';
+            if ($app->new_file_route) {
+                $items[] = '<span class="'.$item.' text-gray-400 cursor-default" title="Already sent to Change of Purpose">'.$icon.'Sent to Change of Purpose ✓</span>';
+            } elseif (($bill->status === 'paid' || \App\Services\Billing\Modules\SpasBillMirror::inBillMaster($bill->id)->isNotEmpty()) && $newFile->settled($app)) {
+                $items[] = '<button type="button" class="btn-send-cop '.$item.' font-semibold" style="color:#0d9488" '
+                    .'data-send=\''.e(json_encode([
+                        'id'            => $app->id,
+                        'spa_id'        => $app->spa_id,
+                        'owner'         => $app->owner_name,
+                        'file_number'   => $newFile->hasFileNumber($app) ? $app->file_number : '',
+                        'approved_use'  => $app->proposed_use,
+                        'prevailing'    => $app->existing_use,
+                        'location'      => $app->location,
+                        'type'          => $newFile->defaultType($app),
+                        'bill'          => $bill->reference_id,
+                    ])).'\'>'.$icon.'Send to Change of Purpose</button>';
+            } else {
+                $items[] = '<span class="'.$item.' text-gray-400 cursor-default" title="The bill must be fully paid first">'.$icon.'Send to Change of Purpose</span>';
+            }
+        }
+
+        if (! $items) {
+            return '—';
+        }
+
+        return '<div class="relative inline-block">'
+            .'<button type="button" class="btn-bill-menu p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-700" title="Actions">'
+            .'<svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>'
+            .'</button>'
+            .'<div class="bill-menu hidden w-56 bg-white border border-gray-200 rounded-lg shadow-lg overflow-hidden py-1">'.implode('', $items).'</div>'
+            .'</div>';
     }
 
     /**
@@ -3313,15 +3369,53 @@ class ProgrammesController extends Controller
      */
     private function spaBillItemColumns(): array
     {
-        $used = \App\Models\SpaBillLine::select('name')->distinct()->pluck('name');
+        // One column per tariff ITEM, labelled with the item's CURRENT name, so a
+        // rename in Configurable Entries shows here even on bills raised before
+        // it. Lines are matched by item id; only a line with no item falls back
+        // to the name it was raised with. An item removed from the tariff loses
+        // its column; its amount on any bill already raised is still in that
+        // bill's total and on its receipt.
+        $removed = \App\Models\SpaBillItem::removedIds();
+        $items   = \App\Models\SpaBillItem::get(['id', 'name', 'sort_order'])->keyBy('id');
 
-        if ($used->isEmpty()) {
-            return [];
+        $used = \App\Models\SpaBillLine::select('spa_bill_item_id', 'name')
+            ->when($removed, fn ($q) => $q->where(fn ($w) => $w->whereNotIn('spa_bill_item_id', $removed)->orWhereNull('spa_bill_item_id')))
+            ->distinct()
+            ->get();
+
+        $columns = [];
+        foreach ($used as $line) {
+            $item = $line->spa_bill_item_id ? $items->get($line->spa_bill_item_id) : null;
+            $key  = $item ? 'item:' . $item->id : 'name:' . $line->name;
+            $columns[$key] ??= [
+                'key'   => $key,
+                'label' => $item ? $item->name : $line->name,
+                'order' => $item ? (int) $item->sort_order : PHP_INT_MAX,
+            ];
         }
 
-        $order = \App\Models\SpaBillItem::orderBy('sort_order')->pluck('sort_order', 'name');
+        // An "add when needed" item (a Penalty Fee) has a column even before any
+        // bill carries it; a bill without it reads 0.00 there rather than a dash.
+        $onDemand = \App\Models\SpaBillItem::onDemand();
+        foreach ($onDemand as $item) {
+            $columns['item:' . $item->id] ??= [
+                'key'   => 'item:' . $item->id,
+                'label' => $item->name,
+                'order' => (int) $item->sort_order,
+            ];
+        }
+        $onDemandKeys = $onDemand->map(fn ($item) => 'item:' . $item->id)->all();
+        foreach ($columns as $key => $column) {
+            $columns[$key]['on_demand'] = in_array($key, $onDemandKeys, true);
+        }
 
-        return $used->sortBy(fn ($name) => $order[$name] ?? PHP_INT_MAX)->values()->all();
+        return collect($columns)->sortBy([['order', 'asc'], ['label', 'asc']])->values()->all();
+    }
+
+    /** The key a bill line falls under in spaBillItemColumns(). */
+    private static function spaBillLineKey($line): string
+    {
+        return $line->spa_bill_item_id ? 'item:' . $line->spa_bill_item_id : 'name:' . $line->name;
     }
 
     private function spaBills(Request $request)
@@ -3330,7 +3424,8 @@ class ProgrammesController extends Controller
 
         // One column per bill item, so the composition of a bill is readable at a
         // glance instead of being buried in the description sentence.
-        $itemColumns = $this->spaBillItemColumns();
+        $columnDefs  = $this->spaBillItemColumns();
+        $itemColumns = array_column($columnDefs, 'label');   // the headers, in order
 
         if ($request->ajax()) {
             // Payments and lines come along so a row can offer a receipt reprint
@@ -3340,13 +3435,14 @@ class ProgrammesController extends Controller
             $data  = $query->skip($request->input('start', 0))
                            ->take($request->input('length', 10))
                            ->get()
-                           ->map(function ($b, $i) use ($request, $itemColumns) {
+                           ->map(function ($b, $i) use ($request, $columnDefs) {
                                $paid    = (float) $b->payments->sum('amount_paid');
-                               $byName  = $b->lines->keyBy('name');
+                               $byKey   = $b->lines->keyBy(fn ($line) => self::spaBillLineKey($line));
 
                                $row = [
                                    'DT_RowIndex'  => $request->input('start', 0) + $i + 1,
                                    'reference_id' => $b->reference_id ?? '—',
+                                   'spa_id'       => optional($b->application)->spa_id ?? '—',
                                    'file_number'  => optional($b->application)->file_number ?? '—',
                                    'owner_name'   => optional($b->application)->owner_name  ?? '—',
                                    'bill_type'    => $b->bill_type ?? '—',
@@ -3363,10 +3459,11 @@ class ProgrammesController extends Controller
                                // contain spaces and are edited by officers, and the
                                // column list is built from the same source, so the
                                // two cannot drift apart.
-                               foreach ($itemColumns as $index => $name) {
-                                   $row['item_'.$index] = isset($byName[$name])
-                                       ? number_format($byName[$name]->amount, 2)
-                                       : '—';
+                               foreach ($columnDefs as $index => $column) {
+                                   $line = $byKey[$column['key']] ?? null;
+                                   $row['item_'.$index] = $line
+                                       ? number_format($line->amount, 2)
+                                       : ($column['on_demand'] ? '0.00' : '—');
                                }
 
                                return $row;
@@ -3405,13 +3502,18 @@ class ProgrammesController extends Controller
             $total = $query->count();
             $data  = $query->skip($request->input('start', 0))
                            ->take($request->input('length', 10))
-                           ->get()
-                           ->map(function ($b, $i) use ($request, $dotIcon) {
+                           ->get();
+            // Bills handed to KLAES REV-M are paid there, not here (user decision, 2026-10-19).
+            $inRevm = \App\Services\Billing\Modules\SpasBillMirror::inBillMaster($data->pluck('id'));
+            $data  = $data->map(function ($b, $i) use ($request, $dotIcon, $inRevm) {
                                $totalPaid = $b->payments->sum('amount_paid');
                                $balance   = max(0, (float) $b->amount - $totalPaid);
 
                                $actionItems = '';
-                               if ($b->status !== 'paid') {
+                               if ($revm = $inRevm->get((int) $b->id)) {
+                                   $actionItems .= '<a href="'.e(route('revenue.bills.index', 'contravention_bill').'?q='.urlencode($revm->bill_ref_id)).'"'
+                                       . ' class="block w-full text-left px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-gray-50">Pay in KLAES REV-M</a>';
+                               } elseif ($b->status !== 'paid') {
                                    $actionItems .= '<button class="btn-record-payment w-full text-left px-3 py-2 text-xs text-gray-700 hover:bg-gray-50"'
                                        . ' data-id="'.$b->id.'"'
                                        . ' data-file="'.e(optional($b->application)->file_number ?? '').'"'
@@ -3427,10 +3529,14 @@ class ProgrammesController extends Controller
                                    . '<div class="action-dropdown hidden absolute right-0 top-full z-50 mt-1 w-40 bg-white border border-gray-200 rounded-lg shadow-lg overflow-hidden">'
                                    . $actionItems
                                    . '<button class="btn-view-bill w-full text-left px-3 py-2 text-xs text-gray-700 hover:bg-gray-50" data-id="'.$b->id.'">View Payments</button>'
+                                   . (($last = $b->payments->sortByDesc('id')->first())
+                                       ? '<a href="'.route('special-assignment.bills.receipt', $last->id).'" target="_blank" rel="noopener" class="block w-full text-left px-3 py-2 text-xs text-gray-700 hover:bg-gray-50">Payment Receipt</a>'
+                                       : '')
                                    . '</div></div>';
 
                                return [
                                    'DT_RowIndex' => $request->input('start', 0) + $i + 1,
+                                   'spa_id'      => optional($b->application)->spa_id ?? '—',
                                    'file_number' => optional($b->application)->file_number ?? '—',
                                    'owner_name'  => optional($b->application)->owner_name  ?? '—',
                                    'bill_type'   => $b->bill_type ?? '—',

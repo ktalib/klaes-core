@@ -88,6 +88,30 @@
             </div>
             @endif
         
+            @if(!$showPageTypeMore)
+            {{-- Source tabs: narrow Pending / In Progress / Completed to files holding
+                 pages from one source. Badge = files with at least one such page. --}}
+            @php
+              // Two tabs: Scanned Files (default) and Module Uploads. Must match state.source below.
+              $sourceTabs = \App\Services\Edms\ScanSource::TABS;
+              $sourceIcons = ['scanned' => 'scan-line', 'uploads' => 'blocks'];
+              $defaultSource = \App\Services\Edms\ScanSource::SCANNED;
+            @endphp
+            <nav class="mb-4 flex flex-wrap gap-2" aria-label="Document source" id="pagetyping-source-tabs">
+              @foreach($sourceTabs as $sourceKey => $sourceLabel)
+                @php $sourceCount = $sourceCounts[$sourceKey] ?? null; $isDefaultSource = $sourceKey === $defaultSource; @endphp
+                <button type="button" data-source="{{ $sourceKey }}" aria-pressed="{{ $isDefaultSource ? 'true' : 'false' }}"
+                  class="source-tab inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-sm font-medium transition-colors {{ $isDefaultSource ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50' }}">
+                  <i data-lucide="{{ $sourceIcons[$sourceKey] ?? 'folder' }}" class="h-4 w-4"></i>
+                  {{ $sourceLabel }}
+                  @if($sourceCount !== null)
+                    <span class="source-tab-count rounded-full px-2 text-xs {{ $isDefaultSource ? 'bg-white text-blue-700' : 'bg-gray-100 text-gray-600' }}">{{ number_format($sourceCount) }}</span>
+                  @endif
+                </button>
+              @endforeach
+            </nav>
+            @endif
+
             <!-- Tabs -->
             <div class="tabs">
               @if($showPageTypeMore)
@@ -531,6 +555,9 @@
         const STORAGE_BASE_URL = "{{ asset('storage') }}";
         const PAGE_TYPING_FOLDER_ORDER_URL_TEMPLATE = "{{ route('pagetyping.folder.order', ['file_indexing' => '__FILE_INDEXING__']) }}";
         const CURRENT_USER_ID = {{ auth()->id() ?? 'null' }};
+        // A Supper Admin (users.assign_role, the app's spelling) may continue a
+        // file someone else started typing.
+        const CURRENT_USER_IS_SUPER_ADMIN = {{ (auth()->check() && collect(explode(',', (string) auth()->user()->assign_role))->map(fn ($r) => strtolower(trim($r)))->contains('supper admin')) ? 'true' : 'false' }};
 
         // Check if PDF.js is available
         console.log('PDF.js availability:', typeof pdfjsLib);
@@ -541,6 +568,7 @@
         // Application state
         let state = {
           activeTab: 'pending', // Will change to 'typing' when file is selected
+          source: 'scanned', // Source tab: scanned (default) or uploads (every module source)
           selectedFile: null,
           selectedFileData: null,
           pageTypeMoreMode: false,
@@ -3588,7 +3616,7 @@
           const search = state.pagination.pending.search;
           const registry = state.pagination.pending.registry;
           try {
-            const response = await fetch(`{{ route("pagetyping.api.files") }}?status=pending&page=${page}&limit=${state.pagination.pending.perPage}&search=${encodeURIComponent(search)}&registry=${encodeURIComponent(registry)}`);
+            const response = await fetch(`{{ route("pagetyping.api.files") }}?status=pending&page=${page}&limit=${state.pagination.pending.perPage}&search=${encodeURIComponent(search)}&registry=${encodeURIComponent(registry)}&source=${encodeURIComponent(state.source || '')}`);
             const data = await response.json();
             
             if (data.success) {
@@ -3683,7 +3711,7 @@
           const search = state.pagination.inProgress.search;
           const registry = state.pagination.inProgress.registry;
           try {
-            const response = await fetch(`{{ route("pagetyping.api.files") }}?status=in_progress&page=${page}&limit=${state.pagination.inProgress.perPage}&search=${encodeURIComponent(search)}&registry=${encodeURIComponent(registry)}`);
+            const response = await fetch(`{{ route("pagetyping.api.files") }}?status=in_progress&page=${page}&limit=${state.pagination.inProgress.perPage}&search=${encodeURIComponent(search)}&registry=${encodeURIComponent(registry)}&source=${encodeURIComponent(state.source || '')}`);
             const data = await response.json();
             
             if (data.success) {
@@ -3724,7 +3752,7 @@
                       </div>
                       <div class="flex items-center gap-2">
                         <span class="badge bg-orange-500 text-white">In Progress</span>
-                        <button class="btn btn-primary btn-sm continue-typing" data-id="${file.id}" ${file.typed_by_id && CURRENT_USER_ID && parseInt(file.typed_by_id) !== parseInt(CURRENT_USER_ID) ? 'disabled title="Only the user who started typing can continue"' : ''}>
+                        <button class="btn btn-primary btn-sm continue-typing" data-id="${file.id}" ${!CURRENT_USER_IS_SUPER_ADMIN && file.typed_by_id && CURRENT_USER_ID && parseInt(file.typed_by_id) !== parseInt(CURRENT_USER_ID) ? 'disabled title="Only the user who started typing can continue"' : ''}>
                           <i data-lucide="edit" class="h-4 w-4 mr-1"></i>
                           Continue
                         </button>
@@ -3781,7 +3809,7 @@
           const search = state.pagination.completed.search;
           const registry = state.pagination.completed.registry;
           try {
-            const response = await fetch(`{{ route("pagetyping.api.files") }}?status=completed&page=${page}&limit=${state.pagination.completed.perPage}&search=${encodeURIComponent(search)}&registry=${encodeURIComponent(registry)}`);
+            const response = await fetch(`{{ route("pagetyping.api.files") }}?status=completed&page=${page}&limit=${state.pagination.completed.perPage}&search=${encodeURIComponent(search)}&registry=${encodeURIComponent(registry)}&source=${encodeURIComponent(state.source || '')}`);
             const data = await response.json();
             
             if (data.success) {
@@ -3882,7 +3910,7 @@
           const search = state.pagination.pageTypeMore.search;
           const registry = state.pagination.pageTypeMore.registry;
           try {
-            const response = await fetch(`{{ route("pagetyping.api.pagetype-more-files") }}?page=${page}&limit=${state.pagination.pageTypeMore.perPage}&search=${encodeURIComponent(search)}&registry=${encodeURIComponent(registry)}`);
+            const response = await fetch(`{{ route("pagetyping.api.pagetype-more-files") }}?page=${page}&limit=${state.pagination.pageTypeMore.perPage}&search=${encodeURIComponent(search)}&registry=${encodeURIComponent(registry)}{!! request()->boolean('cadastral') ? '&cadastral=1' : '' !!}`);
             const data = await response.json();
             
             console.log('PageType More API Response:', data); // Debug log
@@ -6453,6 +6481,30 @@
 
         // Filtering and Searching
         function setupFiltering() {
+          // Source tabs reload all three status lists from page 1.
+          document.querySelectorAll('#pagetyping-source-tabs .source-tab').forEach(btn => {
+            btn.addEventListener('click', () => {
+              state.source = btn.dataset.source || '';
+              document.querySelectorAll('#pagetyping-source-tabs .source-tab').forEach(other => {
+                const active = other === btn;
+                other.setAttribute('aria-pressed', active ? 'true' : 'false');
+                ['bg-blue-600', 'border-blue-600', 'text-white'].forEach(c => other.classList.toggle(c, active));
+                ['bg-white', 'border-gray-300', 'text-gray-700', 'hover:bg-gray-50'].forEach(c => other.classList.toggle(c, !active));
+                const badge = other.querySelector('.source-tab-count');
+                if (badge) {
+                  ['bg-white', 'text-blue-700'].forEach(c => badge.classList.toggle(c, active));
+                  ['bg-gray-100', 'text-gray-600'].forEach(c => badge.classList.toggle(c, !active));
+                }
+              });
+              ['pending', 'inProgress', 'completed'].forEach(key => {
+                if (state.pagination[key]) state.pagination[key].currentPage = 1;
+              });
+              renderPendingFiles(1);
+              renderInProgressFiles(1);
+              renderCompletedFilesTable(1);
+            });
+          });
+
           const filters = [
             { id: 'pending-search', tab: 'pending', field: 'search' },
             { id: 'pending-registry-filter', tab: 'pending', field: 'registry' },
@@ -6564,6 +6616,14 @@
           @else
           // Load page typing data on startup
           loadPageTypingData();
+          @endif
+
+          @if(!empty($selectedFileIndexing))
+          // A link that names the file (?file_indexing_id=..., e.g. the Cadastral file page's
+          // "Page-type the new pages") opens it straight on the Typing tab, as its row's
+          // More Pages / Start button would (2026-10-26).
+          startPageTyping(@json((string) $selectedFileIndexing->id), { pageTypeMore: @json($showPageTypeMore) })
+            .catch((error) => console.error('Failed to open the linked file for typing:', error));
           @endif
           
           // Add tab event listeners

@@ -30,6 +30,10 @@
                 </div>
             </div>
             @include('fileindexing.partials.year_override')
+            @include('fileindexing.partials.kangis_block_index')
+            {{-- Has this file been scanned? Filled by js/scanning/scan-check-panel.js (user, 2026-11-01). --}}
+            <div id="scan-check-panel" class="hidden"
+                data-check-url="{{ route('scan-check.check') }}"></div>
         </div>
 
         <div id="kangis-placeholder-feedback" class="hidden mt-2 flex items-center gap-2 text-xs rounded px-3 py-1.5 border">
@@ -526,7 +530,7 @@
                  server-side. --}}
             <div class="form-group hidden" id="root-of-title-group">
                 <label for="root-of-title" class="block text-sm font-medium text-gray-700 mb-2">
-                    Root of Title <span class="text-red-600">*</span>
+                    <span id="root-of-title-label-text">Root of Title</span> <span class="text-red-600">*</span>
                 </label>
                 <input type="text" name="root_of_title" id="root-of-title"
                     value="{{ isset($record) ? ($record->root_of_title ?? '') : '' }}"
@@ -535,7 +539,7 @@
             </div>
 
             <div class="form-group">
-                <label for="original-holder" class="block text-sm font-medium text-gray-700 mb-2">Original Holder</label>
+                <label for="original-holder" class="block text-sm font-medium text-gray-700 mb-2">Original Holder <span class="text-red-500">*</span></label>
                 <div id="original-holders-wrapper" class="space-y-2">
                     @php
                         $raw_o_holders = isset($record) ? $record->original_holder : '';
@@ -571,7 +575,7 @@
             </div>
 
             <div class="form-group">
-                <label for="current-holder" class="block text-sm font-medium text-gray-700 mb-2">Current Holder</label>
+                <label for="current-holder" class="block text-sm font-medium text-gray-700 mb-2">Current Holder <span class="text-red-500">*</span></label>
                 <div id="current-holders-wrapper" class="space-y-2">
                     @php
                         $raw_c_holders = isset($record) ? $record->current_holder : '';
@@ -647,6 +651,17 @@
                 </div>
             @endforeach
         </div>
+
+        {{-- Related File (Physical File is Sighted): one Yes/No per related file row, added by
+             js/fileindexing/related-file-sighting.js. No sets NPF (No Physical File). --}}
+        @php
+            $relatedSightings = app(\App\Services\FileIndexing\RelatedFileSightings::class)->forRecord(isset($record) ? ($record->id ?? null) : null);
+        @endphp
+        <input type="hidden" id="related-file-sightings" name="{{ \App\Services\FileIndexing\RelatedFileSightings::REQUEST_FIELD }}"
+            value="{{ json_encode($relatedSightings) }}"
+            data-required-message="{{ \App\Services\FileIndexing\RelatedFileSightings::REQUIRED_MESSAGE }}"
+            data-cover-text="{{ \App\Services\FileIndexing\RelatedFileSightings::COVER_MISSING_TEXT }}">
+        <script src="{{ asset('js/fileindexing/related-file-sighting.js') }}?v={{ is_file(public_path('js/fileindexing/related-file-sighting.js')) ? filemtime(public_path('js/fileindexing/related-file-sighting.js')) : 1 }}"></script>
 
         <div class="mt-4 flex justify-between items-center">
             <button type="button" id="add-related-file-btn" class="{{ (isset($record) && $record->has_related_file) ? '' : 'hidden' }} inline-flex items-center px-3 py-2 border border-gray-300 shadow-sm text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500">

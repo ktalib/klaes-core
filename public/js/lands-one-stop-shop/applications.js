@@ -67,22 +67,22 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    /* Search – server-side with debounce (records are limited server-side) */
+    /* Search – server-side, runs on Enter only (records are limited server-side).
+       Searching on every keystroke reloaded the page mid-typing. */
     var searchInput = document.getElementById('lss-search');
-    var _lssSearchTimer = null;
     if (searchInput) {
-        searchInput.addEventListener('input', function () {
-            clearTimeout(_lssSearchTimer);
-            var val = this.value;
-            _lssSearchTimer = setTimeout(function () {
-                var url = new URL(window.location.href);
-                if (val) {
-                    url.searchParams.set('search', val);
-                } else {
-                    url.searchParams.delete('search');
-                }
-                window.location.href = url.toString();
-            }, 600);
+        searchInput.addEventListener('keydown', function (e) {
+            if (e.key !== 'Enter') return;
+            e.preventDefault();
+            var val = this.value.trim();
+            var url = new URL(window.location.href);
+            if (val) {
+                url.searchParams.set('search', val);
+            } else {
+                url.searchParams.delete('search');
+            }
+            url.searchParams.delete('page');
+            window.location.href = url.toString();
         });
     }
 
@@ -1234,6 +1234,10 @@ var _ossOpdFromRecord = false;
 // Primary key of the PRA row the OP section was backfilled from (0 = none).
 var _ossOpdRecordId = 0;
 
+// True when a Transfer of Title hangs off the OP: its Grantee is the original
+// allottee, so the box stays read-only even after "Edit" (the new owner goes on the ToT).
+var _ossOpdGranteeFixed = false;
+
 // Show or hide the whole Occupancy Permit Details section (header + body).
 function _ossSetOpdVisible(show) {
     var section = document.getElementById('oss_opd_section');
@@ -1268,9 +1272,13 @@ function _ossSetOpdLocked(locked) {
     _OSS_OPD_EDITABLE.forEach(function (elId) {
         var el = document.getElementById(elId);
         if (!el) return;
-        el.disabled = !!locked;
-        el.classList.toggle('bg-slate-100', !!locked);
-        el.classList.toggle('text-slate-500', !!locked);
+        var off = !!locked || (elId === 'oss_opd_grantee' && _ossOpdGranteeFixed);
+        el.disabled = off;
+        el.classList.toggle('bg-slate-100', off);
+        el.classList.toggle('text-slate-500', off);
+        if (elId === 'oss_opd_grantee') {
+            el.title = _ossOpdGranteeFixed ? 'Original allottee: this OP has a Transfer of Title, so the new owner belongs on the ToT.' : '';
+        }
     });
     var btnText = document.getElementById('oss_opd_edit_btn_text');
     if (btnText) btnText.textContent = locked ? 'Edit' : 'Lock';
@@ -1371,6 +1379,7 @@ function _ossApplyOccupancyPermitFromPra(d) {
 
     // The PRA row this section will write back to on save.
     _ossOpdRecordId = opRecordId;
+    _ossOpdGranteeFixed = !!d.op_grantee_fixed;
 
     // Common backfill from the OP transaction.
     _ossSetOpdFileNumber((d.file_number || '').toString().trim());
@@ -1399,6 +1408,7 @@ function _ossApplyOccupancyPermitFromPra(d) {
 function _ossResetOccupancyPermit() {
     _ossOpdFromRecord = false;
     _ossOpdRecordId = 0;
+    _ossOpdGranteeFixed = false;
 
     _ossSetOpdVisible(false);
     _ossSetSaveDisabled(false);
@@ -1519,6 +1529,14 @@ function _ossPrefillFromPra(d) {
 
     // Main identity/contact fields
     _ossSetIfEmpty('oss_res_phone', phone);
+    // Applicant address from what FC / FEFR saved. The builder only rewrites these
+    // when one of its parts is edited, so the value survives to the save.
+    var address = (d.address || '').toString().trim();
+    _ossSetIfEmpty('oss_residential_address', address);
+    _ossSetIfEmpty('oss_res_correspondence_address', address);
+    _ossSetIfEmpty('oss_com_correspondence_address', address);
+    _ossSetIfEmpty('oss_ind_correspondence_address', address);
+    _ossSetIfEmpty('oss_agr_correspondence_address', address);
     _ossSetIfEmpty('oss_res_nationality', 'Nigerian');
     _ossSetIfEmpty('oss_com_nationality', 'Nigerian');
     _ossSetIfEmpty('oss_ind_nationality', 'Nigerian');
@@ -1827,7 +1845,7 @@ function _ossValidatePayload(payload) {
     // sourced from the Occupancy Permit Details section — backfilled when the
     // record already has one, or entered by the user when it does not.
     if (_ossIsChangeOfNamePage() || payload.has_occupancy_permit) {
-        if (!/^[1-9][0-9]*$/.test((payload.op_serial_number || '').trim())) {
+        if (!/^(?:[1-9][0-9]*|(?!0{6})0[0-9]{5})$/.test((payload.op_serial_number || '').trim())) {
             errors.push('A valid OP Serial Number is required. Enter positive digits without leading zeros in "Occupancy Permit Details".');
         }
     }
@@ -2816,8 +2834,8 @@ function _ossOpenRecommendationModal(data) {
     }
     document.getElementById('rec_application_date').value = appDate || '';
     document.getElementById('rec_applicant_address').value = _ossFirstFilled(
-        data && data.address,
         data && data.residential_address,
+        data && data.address,
         data && data.correspondence_address,
         data && data.source_party_2_address
     );

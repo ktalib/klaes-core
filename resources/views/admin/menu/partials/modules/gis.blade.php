@@ -1,6 +1,6 @@
     <!-- 11. GIS -->
     @if(
-      $hasRole('GIS - Records') || $hasRole('GIS - AI Digital Assistant') || $hasRole('GIS - GIS') ||
+      $hasRole('GIS - Records') || $hasRole('GIS - AI Digital Assistant') || $hasRole('GIS Interface') ||
       $hasRole('GIS - Approvals') || $hasRole('GIS - e-Registry') || $hasRole('GIS Reports') ||
       $hasRole('GIS - Title Deed Plan')
     )
@@ -34,10 +34,12 @@
         <span>AI Digital Assistant</span>
       </a>
       @endif
-      @if($hasRole('GIS - GIS'))
-      <a href="#" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
+      {{-- GIS › GIS Interface (renamed from GIS, user 2026-12-04) (user's recording, 2026-12-04): the Digital Map where the digitizers work from their references, on
+           its own GIS dataset (user: apart from KANGIS › GIS's). --}}
+      @if($hasRole('GIS Interface'))
+      <a href="{{ route('survey-module.tools.digital-map') }}?url=gis" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') && request('url') === 'gis' ? 'active' : '' }}">
         <i data-lucide="map" class="h-4 w-4 text-yellow-500"></i>
-        <span>GIS</span>
+        <span>GIS Interface</span>
       </a>
       @endif
       @if($hasRole('GIS Reports'))
@@ -58,8 +60,9 @@
         <span>E-Registry</span>
       </a>
       @endif
+      {{-- GIS Reports: the GIS dashboard (user, 2026-12-04: "nice gis dashboard, with map"). --}}
       @if($hasRole('GIS Reports'))
-      <a href="#" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
+      <a href="{{ route('gis-dashboard.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('gis-dashboard.*') ? 'active' : '' }}">
         <i data-lucide="file-bar-chart" class="h-4 w-4 text-yellow-500"></i>
         <span>GIS Reports</span>
       </a>

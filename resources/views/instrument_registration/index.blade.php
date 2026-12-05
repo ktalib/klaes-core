@@ -20,6 +20,9 @@
         window.KlaesConfig = {
             baseUrl: "{{ url('/') }}",
             csrfToken: "{{ csrf_token() }}",
+            // Master Delete / Move Registration menu entries (Supper Admin only;
+            // the instrument-master endpoints enforce it again).
+            isMasterDeleter: @json(optional(auth()->user())->assign_role === 'Supper Admin'),
             urls: {
                 base: "{{ url('instrument_registration') }}",
                 delete: "{{ url('instrument_registration/delete') }}",
@@ -881,18 +884,18 @@
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 
     <!-- Include the external JavaScript file -->
-    <script src="{{ asset('js/instrument_registration.js') }}?v={{ time() }}"></script>
+    <script src="{{ asset('js/instrument_registration.js') }}?v={{ filemtime(public_path('js/instrument_registration.js')) }}"></script>
 
     <!-- Include the updated JavaScript file for single registration modal -->
-    <script src="{{ asset('js/instrument_registration_updated.js') }}?v={{ time() }}"></script>
+    <script src="{{ asset('js/instrument_registration_updated.js') }}?v={{ filemtime(public_path('js/instrument_registration_updated.js')) }}"></script>
 
     <!-- Include the FINAL batch registration handler -->
-    <script src="{{ asset('js/batch_registration_handler_final.js') }}?v={{ time() }}"></script>
+    <script src="{{ asset('js/batch_registration_handler_final.js') }}?v={{ filemtime(public_path('js/batch_registration_handler_final.js')) }}"></script>
 
     <!-- Include the batch fix to handle empty selectedBatchProperties -->
 
     <!-- Include the quick batch handler -->
-    <script src="{{ asset('js/quick_batch_handler.js') }}?v={{ time() }}">
+    <script src="{{ asset('js/quick_batch_handler.js') }}?v={{ filemtime(public_path('js/quick_batch_handler.js')) }}">
 
     </script>
 
@@ -931,92 +934,12 @@
 
     <script src="{{ asset('js/property-timeline-modal.js') }}"></script>
 
-    {{-- Timeline counts, fetched for the rows on screen.
-         The register re-renders client-side out of window.serverCofoData, so the
-         count cannot ride along in the page payload: it would be right on page 1
-         and blank everywhere else, and counting all 9,596 rows up front measured
-         about four and a half minutes. Each render therefore asks only about the
-         rows it just drew. --}}
-    <script>
-        (function () {
-            const ENDPOINT = "{{ route('instrument_registration.timeline-counts') }}";
-            const cache = new Map();   // "propId|fileNo" -> count, so paging back is free
-
-            function keyFor(badge) {
-                return (badge.dataset.propId || '') + '|' + (badge.dataset.fileNo || '');
-            }
-
-            function paint(badge, count) {
-                const slot = badge.querySelector('[data-timeline-count]');
-                if (slot) slot.textContent = ' (' + count + ')';
-                // A property with nothing behind it still opens; it just says so.
-                if (Number(count) === 0) {
-                    badge.classList.remove('bg-indigo-50', 'text-indigo-700', 'border-indigo-200', 'hover:bg-indigo-100');
-                    badge.classList.add('bg-gray-50', 'text-gray-400', 'border-gray-200', 'hover:bg-gray-100');
-                }
-            }
-
-            window.hydrateTimelineCounts = function () {
-                const badges = Array.from(document.querySelectorAll('[data-timeline-badge]'))
-                    .filter(b => b.dataset.timelineDone !== '1');
-                if (!badges.length) return;
-
-                const rows = {};
-                badges.forEach(badge => {
-                    badge.dataset.timelineDone = '1';
-                    const key = keyFor(badge);
-                    if (cache.has(key)) {
-                        paint(badge, cache.get(key));
-                        return;
-                    }
-                    rows[key] = { propId: badge.dataset.propId || '', fileNumber: badge.dataset.fileNo || '' };
-                });
-
-                if (!Object.keys(rows).length) return;
-
-                fetch(ENDPOINT, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Accept': 'application/json',
-                        'X-Requested-With': 'XMLHttpRequest',
-                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || ''
-                    },
-                    body: JSON.stringify({ rows: rows })
-                })
-                    .then(res => res.json())
-                    .then(data => {
-                        const counts = (data && data.counts) || {};
-                        Object.keys(counts).forEach(key => cache.set(key, counts[key]));
-                        document.querySelectorAll('[data-timeline-badge]').forEach(badge => {
-                            const key = keyFor(badge);
-                            if (key in counts) paint(badge, counts[key]);
-                        });
-                    })
-                    .catch(() => { /* the badge still opens the timeline; it just shows no number */ });
-            };
-
-            document.addEventListener('DOMContentLoaded', function () {
-                window.hydrateTimelineCounts();
-
-                // updateTable() replaces the tbody wholesale on every page change,
-                // search and sort, and it is defined in a script this one does not
-                // control - so the new badges are picked up by watching the body
-                // rather than by hooking that function.
-                const body = document.getElementById('cofoTableBody');
-                if (!body || !window.MutationObserver) return;
-
-                let queued = null;
-                new MutationObserver(function () {
-                    clearTimeout(queued);
-                    queued = setTimeout(window.hydrateTimelineCounts, 120);
-                }).observe(body, { childList: true });
-            });
-        })();
-    </script>
+    <script>window.InstrumentMasterBase = "{{ url('instrument-master') }}";</script>
+    <script src="{{ asset('js/master-delete.js') }}"></script>
+    <script src="{{ asset('js/instrument-master-actions.js') }}?v={{ filemtime(public_path('js/instrument-master-actions.js')) }}"></script>
     <script src="{{ asset('js/instrument_registration_index.js') }}?v={{ filemtime(public_path('js/instrument_registration_index.js')) }}"></script>
-    <script src="{{ asset('js/instrument_registration_batch_print.js') }}?v={{ time() }}"></script>
-    <script src="{{ asset('js/instrument_capture_export.js') }}?v={{ time() }}"></script>
+    <script src="{{ asset('js/instrument_registration_batch_print.js') }}?v={{ filemtime(public_path('js/instrument_registration_batch_print.js')) }}"></script>
+    <script src="{{ asset('js/instrument_capture_export.js') }}?v={{ filemtime(public_path('js/instrument_capture_export.js')) }}"></script>
 
 {{-- ===== GROUP BATCH REGISTRATION MODAL ===== --}}
 <style>
@@ -1443,6 +1366,19 @@ function _gbmFetchSerialPreview() {
                     + '<span style="font-size:11px;color:#6b7280;margin-left:6px;">(' + count + ' instruments)</span>';
             });
             previewContent.innerHTML = parts.join('<span style="margin:0 12px;color:#d1d5db;">|</span>');
+
+            // Clash guard: a blocked register refuses these numbers on submit,
+            // so say so here; a warning means the volume is nearly full.
+            var notes = results.map(function(r) {
+                if (r.data.blocked) {
+                    return '<div style="margin-top:6px;font-size:12px;color:#b91c1c;font-weight:600;"><i class="fas fa-ban"></i> ' + _gbmEsc(r.data.block_message) + '</div>';
+                }
+                if (r.data.warning) {
+                    return '<div style="margin-top:6px;font-size:12px;color:#b45309;"><i class="fas fa-exclamation-triangle"></i> ' + _gbmEsc(r.data.warning) + '</div>';
+                }
+                return '';
+            }).join('');
+            if (notes) previewContent.innerHTML = '<div>' + previewContent.innerHTML + notes + '</div>';
         })
         .catch(function() {
             previewContent.innerHTML = '<span style="color:#dc2626;font-size:12px;"><i class="fas fa-exclamation-circle"></i> Preview unavailable</span>';

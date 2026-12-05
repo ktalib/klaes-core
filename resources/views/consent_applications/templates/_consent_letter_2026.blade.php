@@ -55,11 +55,10 @@
                  writable rule      89 - 140mm ("Date:" begins at 141.4mm)
                  box bottom border  61.7mm
                The field therefore starts after the label and centres in the
-               rule's writable half. The 5mm line is topped at 56mm — trimmed by
-               eye from the measured 57.5mm so the number's baseline sits level
-               with the label's rather than a shade under it. */
+               rule's writable half. The 5mm line is topped at 54.15mm — trimmed
+               from the measured 57.5mm by test-printing onto the stationery. */
             --ref-left: 89mm;
-            --ref-top: 56mm;
+            --ref-top: 54.15mm;
             --ref-size: 11.5pt;
             --ref-width: 50mm;
         }
@@ -102,9 +101,9 @@
 
         body {
             font-family: 'Times New Roman', Times, serif;
-            /* 13.5pt rather than the 14.5pt of assignment_2026: the fee schedule
+            /* 15pt rather than the 16pt of assignment_2026: the fee schedule
                adds four lines, and print is clipped to a single A4 sheet. */
-            font-size: 13.5pt;
+            font-size: 15pt;
             line-height: 1.4;
             color: #000;
             margin: 0;
@@ -234,7 +233,7 @@
 
         .letter-date {
             white-space: nowrap;
-            padding-top: 1.6rem;
+            margin-top: -1rem;
         }
 
         /* Ordinal suffix rides high: "24th September, 2026". */
@@ -567,8 +566,6 @@
             <div class="letter-date json-data">{!! $longDate($application->created_at) !!}</div>
         </div>
 
-        <div style="margin-top: 1.1rem;">Sir,</div>
-
         <!-- Subject -->
         <div class="subject">
             <div><span data-fit-line>RE: APPLICATION FOR CONSENT TO {{ strtoupper($verb) }} THE PROPERTY</span></div>
@@ -611,7 +608,7 @@
                 </tr>
                 <tr class="fee-paid">
                     <td class="fee-no">ii.</td>
-                    <td class="fee-label">Registration fees ({{ $rate($fees['registration_rate']) }})</td>
+                    <td class="fee-label">Registration fees{{ empty($fees['registration_fixed']) ? ' (' . $rate($fees['registration_rate']) . ')' : '' }}</td>
                     <td class="fee-amount">{{ $money($fees['registration_fee']) }}</td>
                     <td class="fee-note">(Already paid to MOL&amp;PP)</td>
                 </tr>
@@ -629,7 +626,7 @@
                 </tr>
                 <tr class="is-outstanding">
                     <td class="fee-no">iv.</td>
-                    <td class="fee-label">Stamp Duty ({{ $rate($fees['stamp_duty_rate']) }})</td>
+                    <td class="fee-label">Stamp Duty{{ empty($fees['stamp_duty_fixed']) ? ' (' . $rate($fees['stamp_duty_rate']) . ')' : '' }}</td>
                     <td class="fee-amount">{{ $money($fees['stamp_duty_amount']) }}</td>
                     <td class="fee-note">(Outstanding, to be paid to {{ $fees['payee'] }})</td>
                 </tr>
@@ -644,9 +641,9 @@
             <strong>{{ $fees['payee_name'] }}</strong> before the Ministry can proceed with further processing;
             <div class="clause-sub is-outstanding">
                 <span class="clause-sub-no">i.</span>
-                <span>The sum of <span class="json-data">{{ \App\Services\ConsentBillCalculator::amountInWords($fees['stamp_duty_amount'] ?? 0) }}
-                ({{ $money($fees['stamp_duty_amount']) }})</span> being
-                <span class="json-data">{{ $rate($fees['stamp_duty_rate']) }}</span> for Stamp duty.</span>
+                <span>The sum of <span class="json-data">{{ $fees['stamp_duty_amount'] === null ? '_______________________' : \App\Services\ConsentBillCalculator::amountInWords($fees['stamp_duty_amount']) }}
+                ({{ $money($fees['stamp_duty_amount']) }})</span>@if(empty($fees['stamp_duty_fixed'])) being
+                <span class="json-data">{{ $rate($fees['stamp_duty_rate']) }}</span>@endif for Stamp duty.</span>
             </div>
         </div>
 

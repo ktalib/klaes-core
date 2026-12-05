@@ -109,8 +109,11 @@
                 @php
                     // Categorise PRA rows into OP rows and Transfer-of-Title rows
                     // Prioritize records that actually HAVE an op_serial_number for the OP card display.
-                    $opPraRows = $allPraRows->filter(fn($r) => 
-                        !empty($r->op_serial_number) && $r->op_serial_number != '0'
+                    // Transfer of Title rows carry the OP serial too, but they get their own card below.
+                    $opPraRows = $allPraRows->filter(fn($r) =>
+                        !empty($r->op_serial_number) && $r->op_serial_number != '0' &&
+                        stripos($r->instrument_type ?? '', 'Transfer of Title') === false &&
+                        stripos($r->transaction_type ?? '', 'Transfer of Title') === false
                     )->values();
 
                     // If still empty, fall back to records that are NOT transfers
@@ -180,7 +183,7 @@
                 {{-- ══════════════════════════════════════════════════════ --}}
                 @foreach($displayOpRows as $opRow)
                 @php $opIdx = $loop->index; @endphp
-                <div class="bg-white rounded-2xl border border-blue-200 shadow-sm mb-6" data-card-type="op">
+                <div class="bg-white rounded-2xl border border-blue-200 shadow-sm mb-6" data-card-type="op" data-purpose="{{ trim((string) ($opRow->purpose ?? '')) }}">
                     <div class="px-6 pt-5 pb-3 border-b border-blue-100 flex items-center gap-3">
                         <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-100 text-blue-600 flex-shrink-0">
                             <i data-lucide="file-badge" class="h-4 w-4"></i>
@@ -227,7 +230,7 @@
                                 </div>
                                 <div>
                                     <label class="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">OP Serial Number <span class="text-red-500">*</span></label>
-                                    <input type="text" required pattern="[1-9][0-9]*" maxlength="100" class="opSerialNum w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
+                                    <input type="text" required pattern="[1-9][0-9]*|0[0-9]{5}" maxlength="100" class="opSerialNum w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
                                         value="{{ $opRow->op_serial_number ?? '' }}" placeholder="Enter OP serial number">
                                 </div>
                                 <div>
@@ -257,7 +260,12 @@
                                                 elseif (str_contains($luName, 'MIXED'))        $luCode = 'MIX';
                                                 elseif (str_contains($luName, 'INSTITUTION'))  $luCode = 'INS';
                                                 else                                            $luCode = strtoupper(substr($luName, 0, 3));
-                                                $opLandUse = strtoupper($opRow->land_use ?? $record['land_use'] ?? '');
+                                                // The OP may hold the land use as a word ("RESIDENTIAL") and a blank one
+                                                // falls back to the file's; either way it is matched as its code (2026-11-19).
+                                                $opLandUse = strtoupper(trim((string) (($opRow->land_use ?? '') ?: ($record['land_use'] ?? ''))));
+                                                foreach (['RESIDENTIAL' => 'RES', 'COMMERCIAL' => 'COM', 'INDUSTRIAL' => 'IND', 'AGRICULT' => 'AGR', 'MIXED' => 'MIX', 'INSTITUTION' => 'INS'] as $luWord => $luWordCode) {
+                                                    if (str_contains($opLandUse, $luWord)) { $opLandUse = $luWordCode; break; }
+                                                }
                                             @endphp
                                             <option value="{{ $luCode }}" data-id="{{ $lu->id }}"
                                                 {{ $opLandUse === $luCode ? 'selected' : '' }}>{{ $luName }}</option>
@@ -272,8 +280,25 @@
                                 </div>
                                 <div>
                                     <label class="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">TP Number</label>
-                                    <input type="text" class="opTpNo w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
-                                        value="{{ $opRow->tp_no ?? $record['tp_number'] ?? '' }}" placeholder="Enter TP number">
+                                    @php
+                                        // A saved TP that is not on the list (or differs only in case/spacing)
+                                        // opens as "Other" with the value already in the specify box.
+                                        $opTpValue = trim((string) (($opRow->tp_no ?? '') ?: ($record['tp_number'] ?? '')));
+                                        $opTpKey = strtoupper(preg_replace('/\s+/', '', $opTpValue));
+                                        $opTpListed = $opTpValue === '' ? null : collect($tpNumbers ?? [])->first(
+                                            fn ($tp) => strtoupper(preg_replace('/\s+/', '', (string) $tp)) === $opTpKey
+                                        );
+                                        $opTpIsOther = $opTpValue !== '' && $opTpListed === null;
+                                    @endphp
+                                    <select class="opTpNo op-tp-select w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700">
+                                        <option value="">Select TP No.</option>
+                                        @foreach(($tpNumbers ?? []) as $tp)
+                                            <option value="{{ $tp }}" {{ $opTpListed !== null && $tp === $opTpListed ? 'selected' : '' }}>{{ $tp }}</option>
+                                        @endforeach
+                                        <option value="Other" {{ $opTpIsOther ? 'selected' : '' }}>Other (specify)</option>
+                                    </select>
+                                    <input type="text" class="opTpNoOther mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 {{ $opTpIsOther ? '' : 'hidden' }}"
+                                        value="{{ $opTpIsOther ? $opTpValue : '' }}" placeholder="Specify TP number" {{ $opTpIsOther ? '' : 'disabled' }}>
                                 </div>
                             </div>
                         </div>
@@ -369,6 +394,7 @@
                                     <select class="opDistrict w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700">
                                         <option value="">Select District</option>
                                         @foreach($districts as $districtItem)
+                                            @continue(in_array(strtolower(trim((string) $districtItem->name)), ['other', 'others'], true))
                                             <option value="{{ $districtItem->name }}" {{ !$opDistrictCustom && $opDistrict === $districtItem->name ? 'selected' : '' }}>{{ $districtItem->name }}</option>
                                         @endforeach
                                         <option value="__other__" {{ $opDistrictCustom ? 'selected' : '' }}>Other</option>
@@ -446,6 +472,7 @@
 
                             @php
                                 $totTransDate = $totRow->transaction_date ?? $record['transaction_date'] ?? null;
+                                $totApplicantContact = $totApplicantContacts[$totRow->id] ?? [];
                             @endphp
 
                             {{-- Transaction Details --}}
@@ -497,12 +524,12 @@
                                     <div>
                                         <label class="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">Phone</label>
                                         <input type="text" class="totParty2Phone w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
-                                            value="{{ $record['party_2_phone'] ?? '' }}" placeholder="Enter phone">
+                                            value="{{ $totApplicantContact['phone'] ?? $record['party_2_phone'] ?? '' }}" placeholder="Enter phone">
                                     </div>
                                     <div>
                                         <label class="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">Address</label>
                                         <input type="text" class="totParty2Address w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
-                                            value="{{ $record['party_2_address'] ?? '' }}" placeholder="Enter address">
+                                            value="{{ $totApplicantContact['address'] ?? $record['party_2_address'] ?? '' }}" placeholder="Enter address">
                                     </div>
                                 </div>
                             </div>
@@ -533,8 +560,50 @@
 
     {{-- Scripts --}}
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+    <style>
+        .op-tp-select + .select2-container .select2-selection--single { height: 38px; border-color: #cbd5e1; border-radius: 0.5rem; }
+        .op-tp-select + .select2-container .select2-selection--single .select2-selection__rendered { line-height: 36px; font-size: 0.875rem; color: #334155; padding-left: 12px; }
+        .op-tp-select + .select2-container .select2-selection--single .select2-selection__arrow { height: 36px; }
+    </style>
 
     <script>
+        // ── TP No. dropdown: searchable, one "Other" that reveals a required specify box ──
+        function _initOpTpNo(card) {
+            var sel = card.querySelector('.opTpNo');
+            var other = card.querySelector('.opTpNoOther');
+            if (!sel || !other) return;
+            function sync() {
+                var isOther = sel.value === 'Other';
+                other.classList.toggle('hidden', !isOther);
+                other.disabled = !isOther;
+                if (!isOther) other.value = '';
+            }
+            if (window.jQuery && jQuery.fn.select2) {
+                jQuery(sel).select2({ width: '100%', placeholder: 'Select TP No.' }).on('change', sync);
+            } else {
+                sel.addEventListener('change', sync);
+            }
+        }
+
+        // The TP No. to save: the listed value, or the typed one under "Other". A typed value
+        // that is already on the list (case/spacing aside) saves as the listed value, so the
+        // list never gains a near-duplicate. Returns false when "Other" is left blank.
+        function _opTpNoValue(card) {
+            var sel = card.querySelector('.opTpNo');
+            if (!sel) return null;
+            if (sel.value !== 'Other') return sel.value || null;
+            var typed = (card.querySelector('.opTpNoOther').value || '').trim().replace(/\s+/g, ' ');
+            if (!typed) return false;
+            var key = typed.replace(/\s+/g, '').toUpperCase();
+            for (var i = 0; i < sel.options.length; i++) {
+                var v = sel.options[i].value;
+                if (v && v !== 'Other' && v.replace(/\s+/g, '').toUpperCase() === key) return v;
+            }
+            return typed;
+        }
+
         // ── Strip leading zeros helper ──
         function _stripLeadingZeros(val) {
             val = val.replace(/[^0-9]/g, '');
@@ -577,7 +646,11 @@
                 volEl.addEventListener('input', function() { stripAndSync(this); });
             }
             if (opSerEl) {
-                opSerEl.value = _stripLeadingZeros(opSerEl.value || '');
+                // A system-generated serial (000001 .. 099999) loads as it is; only what an
+                // officer types is cleaned, so the stored serial is never rewritten on open.
+                if (!/^(?!0{6})0[0-9]{5}$/.test((opSerEl.value || '').trim())) {
+                    opSerEl.value = _stripLeadingZeros(opSerEl.value || '');
+                }
                 opSerEl.addEventListener('input', function() { this.value = _stripLeadingZeros(this.value); });
             }
             syncRegNumber();
@@ -649,7 +722,8 @@
                     .catch(function() {});
             }
             if (landUseEl) {
-                var savedPurpose = @json($record['purpose'] ?? '');
+                // This OP's own purpose first, else the file's (2026-11-19).
+                var savedPurpose = card.getAttribute('data-purpose') || @json($record['purpose'] ?? '');
                 landUseEl.addEventListener('change', function() { loadPurposes(''); });
                 if (landUseEl.value) loadPurposes(savedPurpose);
             }
@@ -666,7 +740,9 @@
                     if (!fileName) { Swal.fire('Required', 'File Nameis required.', 'warning'); return; }
                     if (!customerType) { Swal.fire('Required', 'Customer Type is required.', 'warning'); return; }
 
-                    if (!/^[1-9][0-9]*$/.test((opSerEl?.value || '').trim())) { Swal.fire('Required', 'Enter a valid OP Serial Number without leading zeros.', 'warning'); return; }
+                    if (!/^(?:[1-9][0-9]*|(?!0{6})0[0-9]{5})$/.test((opSerEl?.value || '').trim())) { Swal.fire('Required', 'Enter a valid OP Serial Number without leading zeros.', 'warning'); return; }
+                    var tpNo = _opTpNoValue(card);
+                    if (tpNo === false) { Swal.fire('Required', 'Specify the TP number, or pick one from the list.', 'warning'); return; }
                     var opTypeEl = card.querySelector('.opTypeRadio:checked');
                     var payload = {
                         pra_id:             parseInt(praId),
@@ -677,7 +753,7 @@
                         instrument_type:    'Occupancy Permit (OP)',
                         file_name:          fileName,
                         plot_number:        plotEl ? (plotEl.value || '').trim() || null : null,
-                        tp_number:          card.querySelector('.opTpNo') ? (card.querySelector('.opTpNo').value || '').trim() || null : null,
+                        tp_number:          tpNo,
                         location:           locEl ? (locEl.value || '').trim() || null : null,
                         lga:                lgaEl ? (lgaEl.value || '').trim() || null : null,
                         district:           getDistrictValue() || null,
@@ -882,9 +958,7 @@
 
                     var msg = result.data.message || 'Failed to upload the passport photograph.';
                     if (result.data.errors) {
-                        msg += '
-' + Object.values(result.data.errors).flat().join('
-');
+                        msg += '\n' + Object.values(result.data.errors).flat().join('\n');
                     }
                     Swal.fire('Error', msg, 'error');
                     _resetPassportBtn(btn);
@@ -922,6 +996,7 @@
 
             document.querySelectorAll('[data-card-type="op"]').forEach(function(card) {
                 _initOpCard(card);
+                _initOpTpNo(card);
             });
             _initTotCards();
             _initPassportCard();

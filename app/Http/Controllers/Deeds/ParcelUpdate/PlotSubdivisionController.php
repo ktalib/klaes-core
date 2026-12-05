@@ -59,6 +59,9 @@ class PlotSubdivisionController extends Controller
     {
         $limit = max(10, min((int) $request->input('limit', 50), 200));
         $search = trim((string) $request->input('search'));
+        // A search for the grandmother (the file before a Change of Purpose) also finds
+        // the subdivisions raised on the file the CoP made of it.
+        $copSuccessors = $search !== '' ? app(\App\Services\ChangeOfPurposeLineage::class)->successorsMatching($search) : [];
 
         $records = PlotSubdivisionApplication::query()
             ->where(function($q) {
@@ -68,12 +71,15 @@ class PlotSubdivisionController extends Controller
             ->where(function($q) {
                 $q->whereNull('status')->orWhere('status', '!=', TitleStatusParcelRouter::HIDDEN_STATUS);
             })
-            ->when($search, function ($q) use ($search) {
-                $q->where(function ($sub) use ($search) {
+            ->when($search, function ($q) use ($search, $copSuccessors) {
+                $q->where(function ($sub) use ($search, $copSuccessors) {
                     $sub->where('applicant_name', 'LIKE', "%{$search}%")
                         ->orWhere('file_no', 'LIKE', "%{$search}%")
                         ->orWhere('file_title', 'LIKE', "%{$search}%")
                         ->orWhere('plot_no', 'LIKE', "%{$search}%");
+                    if ($copSuccessors) {
+                        $sub->orWhereIn('file_no', $copSuccessors);
+                    }
                 });
             })
             ->orderByDesc('created_at')
@@ -122,7 +128,7 @@ class PlotSubdivisionController extends Controller
             // MAX_PLOTS is a deliberate hard ceiling, not a guess at what the form can carry.
             // Raised from 600 to 1000 (2026-09-28) so a large industrial layout can be
             // captured in one application, then to 2000 (2026-10-05).
-            'num_plots' => 'required|integer|min:1|max:' . self::MAX_PLOTS,
+            'num_plots' => 'required|integer|min:2|max:' . self::MAX_PLOTS,
             'plot_no' => 'nullable|string|max:100',
             'house_no' => 'nullable|string|max:100',
             'street_name' => 'nullable|string|max:255',
@@ -149,6 +155,7 @@ class PlotSubdivisionController extends Controller
             'means_of_id'        => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
             'tax_clearance'      => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
         ], [
+            'num_plots.min' => 'A subdivision must have at least 2 plots.',
             'num_plots.max' => 'A subdivision can hold at most ' . self::MAX_PLOTS . ' plots. Split a larger layout across more than one application.',
             'plot_sizes.max' => 'A subdivision can hold at most ' . self::MAX_PLOTS . ' plots.',
         ]);
@@ -165,6 +172,11 @@ class PlotSubdivisionController extends Controller
          | a silently short one is not.
          */
         $validator->after(function ($validator) use ($request) {
+            // One Subdivision per mother file (user, 2026-12-02); checked again, locked, in the save below.
+            if ($live = PlotSubdivisionApplication::liveFor($request->input('file_no'))) {
+                $validator->errors()->add('file_no', $live->duplicateMessage());
+            }
+
             $declared = (int) $request->input('num_plots');
             $received = count((array) $request->input('plot_sizes', []));
 
@@ -187,11 +199,21 @@ class PlotSubdivisionController extends Controller
 
         DB::connection('sqlsrv')->beginTransaction();
         try {
+            // The same check, holding the match until commit: a second capture of the file
+            // saved at the same moment waits here and is then refused.
+            if ($live = PlotSubdivisionApplication::liveFor($request->file_no, null, true)) {
+                DB::connection('sqlsrv')->rollBack();
+                Log::warning('Subdivision capture refused: the mother file already has one', ['file_no' => $request->file_no, 'existing' => $live->id]);
+
+                return response()->json(['success' => false, 'message' => $live->duplicateMessage(), 'errors' => ['file_no' => [$live->duplicateMessage()]]], 422);
+            }
+
             $application = PlotSubdivisionApplication::create([
                 // Which sidebar raised this. Both open the same register, and until this
                 // column existed only the page title knew the difference.
                 'source_module' => \App\Support\ParcelUpdateSource::fromRequest($request),
                 'file_no' => $request->file_no,
+                'previously_decommissioned' => app(\App\Services\PlotWorkflowService::class)->decommissionedBeforeAnswer([$request->file_no]),
                 'file_title' => $request->file_title,
                 'applicant_name' => $request->applicant_name,
                 'num_plots' => $request->num_plots,
@@ -373,6 +395,17 @@ class PlotSubdivisionController extends Controller
             ], 422);
         }
 
+        // Once commissioned, never commissioned again (Change Request 02122026 item 2, user 2026-12-03): plots that turn
+        // up later are added through Parcel Update - Legacy with this mother file as the backfill, and then show under it
+        // in Land Recommendation's mother file batch. The re-opening below is no longer reached.
+        if ($fullyCommissioned) {
+            return response()->json([
+                'success' => false,
+                'message' => "{$record->file_no} is already commissioned ({$commissioned} plots), so it cannot be re-opened or commissioned again. "
+                    . 'Add the other plots through Parcel Update - Legacy (Subdivision), with ' . trim((string) $record->file_no) . ' as the mother file.',
+            ], 422);
+        }
+
         // Rows in the order they were written, which is the order they are commissioned in.
         $existing = DB::connection('sqlsrv')->table('plot_application_sizes')
             ->where('application_id', $record->id)
@@ -392,7 +425,7 @@ class PlotSubdivisionController extends Controller
             'file_no' => 'required|string|max:100',
             'file_title' => 'required|string|max:500',
             'applicant_name' => 'nullable|string|max:255',
-            'num_plots' => 'required|integer|min:1|max:' . self::MAX_PLOTS,
+            'num_plots' => 'required|integer|min:2|max:' . self::MAX_PLOTS,
             'plot_no' => 'nullable|string|max:100',
             'house_no' => 'nullable|string|max:100',
             'street_name' => 'nullable|string|max:255',
@@ -410,6 +443,7 @@ class PlotSubdivisionController extends Controller
             'means_of_id'        => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
             'tax_clearance'      => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
         ], [
+            'num_plots.min' => 'A subdivision must have at least 2 plots.',
             'num_plots.max' => 'A subdivision can hold at most ' . self::MAX_PLOTS . ' plots. Split a larger layout across more than one application.',
             'plot_sizes.max' => 'A subdivision can hold at most ' . self::MAX_PLOTS . ' plots.',
         ]);
@@ -430,6 +464,12 @@ class PlotSubdivisionController extends Controller
             // commissioning starts, what was retired); it cannot be swapped under them.
             if ($commissioned > 0 && strcasecmp(trim((string) $request->input('file_no')), trim((string) $record->file_no)) !== 0) {
                 $validator->errors()->add('file_no', 'Plots have already been commissioned from ' . $record->file_no . ', so the file number cannot be changed.');
+            }
+
+            // Changed to another mother file: not one that already has a Subdivision (user, 2026-12-02).
+            if (strcasecmp(trim((string) $request->input('file_no')), trim((string) $record->file_no)) !== 0
+                && ($live = PlotSubdivisionApplication::liveFor($request->input('file_no'), $record->id))) {
+                $validator->errors()->add('file_no', $live->duplicateMessage());
             }
 
             $declared = (int) $request->input('num_plots');
@@ -468,6 +508,7 @@ class PlotSubdivisionController extends Controller
         try {
             $payload = [
                 'file_no' => $request->file_no,
+                'previously_decommissioned' => app(\App\Services\PlotWorkflowService::class)->decommissionedBeforeAnswer([$request->file_no]),
                 'file_title' => $request->file_title,
                 'applicant_name' => $request->applicant_name,
                 'num_plots' => $numPlots,
@@ -657,9 +698,20 @@ class PlotSubdivisionController extends Controller
     }
 
 
+    private function assertWorkflowAction(PlotSubdivisionApplication $record, string $action): void
+    {
+        $blockers = \App\Support\SubdivisionWorkflow::blockers(
+            $record, MasterJsiGate::clearedFor($record, 'subdivision')
+        );
+        if ($message = $blockers[$action]) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['workflow' => $message]);
+        }
+    }
+
     public function approve(int $id)
     {
         $record = PlotSubdivisionApplication::findOrFail($id);
+        $this->assertWorkflowAction($record, 'decision');
         $previousStatus = $record->status;
 
         // Never walk a commissioned application back to 'approved' — its fragments
@@ -700,6 +752,7 @@ class PlotSubdivisionController extends Controller
     public function reject(Request $request, int $id)
     {
         $record = PlotSubdivisionApplication::findOrFail($id);
+        $this->assertWorkflowAction($record, 'decision');
         $reason = trim((string) $request->input('reason', ''));
         $previousStatus = $record->status;
         $record->update([
@@ -721,6 +774,7 @@ class PlotSubdivisionController extends Controller
     public function generateApplication(int $id): JsonResponse
     {
         $record = PlotSubdivisionApplication::findOrFail($id);
+        $this->assertWorkflowAction($record, 'generate-application');
         $record->update([
             'application_generated_at' => now(),
             'updated_by' => Auth::id(),
@@ -737,6 +791,7 @@ class PlotSubdivisionController extends Controller
     public function printApplication(int $id)
     {
         $record = PlotSubdivisionApplication::with('plotSizes')->findOrFail($id);
+        $this->assertWorkflowAction($record, 'print-application');
         return view('deeds.parcel_update.print.subdivision_application', compact('record'));
     }
 
@@ -753,6 +808,7 @@ class PlotSubdivisionController extends Controller
     public function generateRecommendation(int $id): JsonResponse
     {
         $record = PlotSubdivisionApplication::findOrFail($id);
+        $this->assertWorkflowAction($record, 'generate-recommendation');
 
         if (!MasterJsiGate::clearedFor($record, 'subdivision')) {
             return response()->json([
@@ -777,6 +833,7 @@ class PlotSubdivisionController extends Controller
     public function printRecommendation(int $id)
     {
         $record = PlotSubdivisionApplication::with('plotSizes')->findOrFail($id);
+        $this->assertWorkflowAction($record, 'print-recommendation');
         return view('deeds.parcel_update.print.subdivision_recommendation', compact('record'));
     }
 
@@ -798,6 +855,7 @@ class PlotSubdivisionController extends Controller
     public function updateKnupda(Request $request, int $id): JsonResponse
     {
         $record = PlotSubdivisionApplication::findOrFail($id);
+        $this->assertWorkflowAction($record, 'planning');
         $knupdaStatus = $request->input('knupda_status');
 
         $record->update([
@@ -816,13 +874,29 @@ class PlotSubdivisionController extends Controller
             'knupda_fee' => $request->input('knupda_fee'),
         ]);
 
-        return response()->json(['success' => true, 'message' => 'KAMMA status updated.']);
+        return response()->json(['success' => true, 'message' => 'KAMMA/Physical Planning status updated.']);
+    }
+
+    /**
+     * Does this mother file already have a Subdivision? Asked by the capture form as soon as
+     * the file is picked (user, 2026-12-02: no duplicates). $except: the application being
+     * edited. The save checks again and is the one that decides.
+     */
+    public function checkDuplicate(Request $request): JsonResponse
+    {
+        $live = PlotSubdivisionApplication::liveFor(mb_substr((string) $request->query('file_no', ''), 0, 100), (int) $request->query('except', 0) ?: null);
+
+        return response()->json($live
+            ? ['duplicate' => true, 'id' => $live->id, 'status' => $live->status, 'message' => $live->duplicateMessage()]
+            : ['duplicate' => false]);
     }
 
     public function findByFileNo(string $fileNo): JsonResponse
     {
         $record = PlotSubdivisionApplication::where('file_no', $fileNo)
             ->where('status', PlotSubdivisionApplication::STATUS_APPROVED)
+            // A master-deleted approval keeps its status, so it is excluded here.
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
             ->orderByDesc('created_at')
             ->first();
 
@@ -852,6 +926,11 @@ class PlotSubdivisionController extends Controller
     public function destroy(int $id): JsonResponse
     {
         $record = PlotSubdivisionApplication::findOrFail($id);
+
+        // Never once anything has been commissioned off it (user, 2026-11-02).
+        if ($why = \App\Services\ParcelUpdateMasterDelete::commissionedReason('subdivision', $record)) {
+            return response()->json(['success' => false, 'message' => $why . ' It cannot be deleted.'], 403);
+        }
         
         if ($record->status === PlotSubdivisionApplication::STATUS_APPROVED) {
             Log::warning('Blocked delete of approved subdivision application', [

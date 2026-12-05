@@ -41,6 +41,11 @@
         if ($isSt && strcasecmp($fileType, 'Conversion') === 0) {
             $fileType = 'ST Conversion';
         }
+        // An extension file prints as plain "Extension" (CR 22102026 #6); the register
+        // keeps its own "Extension File" value.
+        if (in_array(strtolower($fileType), ['extension file', 'file extension'], true)) {
+            $fileType = 'Extension';
+        }
         // Whether the shared row prints a Plot No or a Reason: the departments that hold a
         // plot number (Land / Sectional Titling) print the number, DCIV prints the reason.
         $isPlotNoRow = $isOss || $isSt;
@@ -261,6 +266,14 @@
             font-size: 3.6mm;
         }
 
+        /* "... (Duplicate FileNo):" is too long for one line at a legible size; it
+           wraps onto a second line inside the same label column instead. */
+        .label--wrap {
+            font-size: 3.3mm;
+            line-height: 1.15;
+            white-space: normal;
+        }
+
         .value-line {
             border-bottom: 0.3mm solid #444444;
             min-height: 7mm;
@@ -452,15 +465,25 @@
                 @php
                     $oldFileNumberLine = trim((string) ($data['old_file_number'] ?? ''));
                     $relatedFileNumberLine = $isSt ? '' : trim((string) ($data['related_file_number'] ?? ''));
-                    $relatedOrOldLines = array_values(array_filter([$oldFileNumberLine, $relatedFileNumberLine], fn ($v) => $v !== ''));
+                    // Label => number. On a Re-Issuance of FileNo the old number is the
+                    // duplicate it replaces, so that line says so (user, 2026-10-16).
+                    $relatedOrOldLines = [];
+                    if ($oldFileNumberLine !== '') {
+                        $relatedOrOldLines[] = [!empty($data['is_duplicate']) ? 'Related FileNo/Old FileNo (Duplicate FileNo):' : 'Related FileNo/Old FileNo:', $oldFileNumberLine];
+                    }
+                    if ($relatedFileNumberLine !== '') {
+                        // With no old number, the duplicate is the related one (where the
+                        // Re-Issuance duplicate selector puts it).
+                        $relatedOrOldLines[] = [!empty($data['is_duplicate']) && $oldFileNumberLine === '' ? 'Related FileNo/Old FileNo (Duplicate FileNo):' : 'Related FileNo/Old FileNo:', $relatedFileNumberLine];
+                    }
                     if (empty($relatedOrOldLines)) {
-                        $relatedOrOldLines = [''];
+                        $relatedOrOldLines = [['Related FileNo/Old FileNo:', '']];
                     }
                 @endphp
-                @foreach($relatedOrOldLines as $relatedOrOldLine)
+                @foreach($relatedOrOldLines as [$relatedOrOldLabel, $relatedOrOldLine])
                 <div class="row">
-                    <div class="label label--wide">Related FileNo/Old FileNo:</div>
-                    <div class="value-line">{{ $relatedOrOldLine }}</div>
+                    <div class="label label--wide {{ strlen($relatedOrOldLabel) > 30 ? 'label--wrap' : '' }}">{{ $relatedOrOldLabel }}</div>
+                    <div class="value-line wrap">{{ $relatedOrOldLine }}</div>
                 </div>
                 @endforeach
                 @if(!empty($allottee))

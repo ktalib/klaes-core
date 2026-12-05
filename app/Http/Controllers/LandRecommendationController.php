@@ -55,6 +55,34 @@ class LandRecommendationController extends Controller
      * @param  array $data  A request payload, or one child / row of a batch.
      */
     /**
+     * Saved Recommendation & Reasons, most used first, for the form to suggest.
+     * Officers re-type the same handful of reasons ("RECOMMENDED" alone is on 1,225
+     * records), so each word typed narrows the list to reasons containing all of them.
+     */
+    public function reasonSuggestions(Request $request)
+    {
+        $words = array_slice(array_filter(preg_split('/\s+/', trim((string) $request->query('q', '')))), 0, 6);
+        $text = "CAST(LTRIM(RTRIM(recommendation)) AS nvarchar(1000))";
+
+        $query = DB::connection('sqlsrv')->table('land_recommendations')
+            ->selectRaw("$text AS reason, COUNT(*) AS uses")
+            ->whereRaw("NULLIF(LTRIM(RTRIM(recommendation)), '') IS NOT NULL");
+        foreach ($words as $word) {
+            $query->whereRaw("$text LIKE ?", ['%' . addcslashes($word, '%_[') . '%']);
+        }
+
+        $rows = $query->groupByRaw($text)
+            ->orderByDesc('uses')
+            ->limit(8)
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'data' => $rows->map(fn ($r) => ['reason' => $r->reason, 'uses' => (int) $r->uses])->values(),
+        ]);
+    }
+
+    /**
      * The indexed plot size (m²) for a file number, for the form to prefill and
      * lock. plot_size is null when the file has no usable indexed size.
      */
@@ -124,7 +152,177 @@ class LandRecommendationController extends Controller
     private const SUBDIVISION_TEMPLATE_MESSAGES = [
         'old_file_number.required_if' =>
             'Enter the Mother File Number, or set Use Subdivision Template back to No.',
+        'application_date.date_format' => self::APPLICATION_DATE_MESSAGE,
+        'application_date.after_or_equal' => self::APPLICATION_DATE_MESSAGE,
+        'application_date.before_or_equal' => self::APPLICATION_DATE_MESSAGE,
     ];
+
+    /**
+     * Plain `date` is not enough here: PHP reads a five-digit year as a time, so
+     * 20210-11-27 passed and was stored as 27 Nov 2000 20:21.
+     */
+    private const APPLICATION_DATE_RULE = 'required|date_format:Y-m-d|after_or_equal:1900-01-01|before_or_equal:today';
+    private const APPLICATION_DATE_MESSAGE = 'Application Date is not a real date. Check the year: it must be four digits and not in the future.';
+
+    /**
+     * Application types a mother-file batch can be captured under, and where each
+     * one's parent -> child links are recorded: mls_file_no.source (with the child's
+     * file_indexings.related_fileno naming the mother) and, for files linked by hand
+     * before the workflows existed, manual_file_linkages.workflow_type.
+     *
+     * A type with no source yet (Private Layout, Ministry of Works, Reinstatement,
+     * Revocation) is still listed: its mother dropdown is simply empty until files
+     * are commissioned under it, rather than the type being missing from batch mode.
+     */
+    private const MOTHER_CATEGORIES = [
+        'Private Layout'    => ['mls' => [],                    'linkage' => []],
+        'Plot Subdivision'  => ['mls' => ['Subdivision'],       'linkage' => ['Subdivision']],
+        'Plot Merger'       => ['mls' => ['Merger'],            'linkage' => ['Merger']],
+        'Plot Extension'    => ['mls' => ['Extension File'],    'linkage' => []],
+        'Temporary File No' => ['mls' => ['Temporary File'],    'linkage' => []],
+        'Ministry of Works' => ['mls' => [],                    'linkage' => []],
+        'Change of Purpose' => ['mls' => ['Change of Purpose'], 'linkage' => ['Change of Purpose']],
+        'Regrant'           => ['mls' => ['Re-grant'],          'linkage' => [], 'title_status' => true],
+        'Reinstatement'     => ['mls' => [],                    'linkage' => []],
+        'Revocation'        => ['mls' => [],                    'linkage' => []],
+    ];
+
+    private const DEFAULT_MOTHER_CATEGORY = 'Plot Subdivision';
+
+    /** The batch category a request asks for, or Plot Subdivision when it names none we know. */
+    private function motherCategory(?string $category): string
+    {
+        $category = trim((string) $category);
+
+        return isset(self::MOTHER_CATEGORIES[$category]) ? $category : self::DEFAULT_MOTHER_CATEGORY;
+    }
+
+    /**
+     * Re-grants captured at indexing rather than commissioned through MLS: the new
+     * file carries the title status remark "This File has been Re-granted from X".
+     * Both title_status_type spellings ("Re-grant", "regranted") are used on either
+     * side of a re-grant, so only the remark tells the new file from the old one.
+     *
+     * @param  string[]|null  $mothers  limit results to these mother file numbers
+     * @return array<string, array<string, true>>  mother => [child => true]
+     */
+    private function regrantTitleStatusChildren(?array $mothers = null): array
+    {
+        $rows = DB::connection('sqlsrv')->table('file_indexings')
+            ->whereRaw("CAST(title_status_remark AS NVARCHAR(MAX)) LIKE '%Re-granted from %'")
+            ->where(function ($q) {
+                $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
+            })
+            ->get(['file_number', DB::raw('CAST(title_status_remark AS NVARCHAR(MAX)) AS remark')]);
+
+        // The LIKE above is a prefilter; "from COM-1985-5" would also hit
+        // "from COM-1985-55", so the mother is matched exactly here.
+        $byMother = [];
+        foreach ($rows as $row) {
+            if (!preg_match('/Re-granted from\s+(\S.*?)\s*\.?\s*$/i', (string) $row->remark, $m)) {
+                continue;
+            }
+            $mother = trim($m[1]);
+            $child  = trim((string) $row->file_number);
+            if ($mother === '' || $child === '') {
+                continue;
+            }
+            $byMother[$mother][$child] = true;
+        }
+
+        $motherNames = [];
+        foreach (array_keys($byMother) as $mother) {
+            $motherNames[mb_strtoupper($mother)] = $mother;
+        }
+
+        // A commissioned Re-grant can name its immediate mother in the new file's
+        // "Re-granted from" remark, while that mother's own related_fileno points
+        // to the grandmother. Expose that grandmother too, but only when the old
+        // file's matching "Re-granted to" remark confirms this exact child.
+        $frontier = array_keys($byMother);
+        $visited = [];
+        while ($frontier) {
+            $current = [];
+            foreach ($frontier as $fileNo) {
+                $key = mb_strtoupper(trim((string) $fileNo));
+                if ($key !== '' && !isset($visited[$key])) {
+                    $visited[$key] = true;
+                    $current[$key] = trim((string) $fileNo);
+                }
+            }
+            $frontier = [];
+
+            foreach (array_chunk(array_values($current), 1000) as $chunk) {
+                $relatedRows = DB::connection('sqlsrv')->table('file_indexings')
+                    ->whereIn('file_number', $chunk)
+                    ->where(function ($q) {
+                        $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
+                    })
+                    ->whereRaw("CAST(title_status_remark AS NVARCHAR(MAX)) LIKE '%Re-granted to %'")
+                    ->get([
+                        'file_number',
+                        'related_fileno',
+                        DB::raw('CAST(title_status_remark AS NVARCHAR(MAX)) AS remark'),
+                    ]);
+
+                foreach ($relatedRows as $relatedRow) {
+                    $mother = trim((string) $relatedRow->file_number);
+                    $motherKey = mb_strtoupper($mother);
+                    $knownMother = $motherNames[$motherKey] ?? null;
+                    $children = $knownMother === null ? [] : $byMother[$knownMother];
+                    if (!$children || !preg_match('/Re-granted to\s+(\S.*?)\s*\.?\s*$/i', (string) $relatedRow->remark, $m)) {
+                        continue;
+                    }
+
+                    $regrantChild = mb_strtoupper(trim($m[1]));
+                    $matchesChild = false;
+                    foreach (array_keys($children) as $child) {
+                        if (mb_strtoupper(trim($child)) === $regrantChild) {
+                            $matchesChild = true;
+                            break;
+                        }
+                    }
+                    if (!$matchesChild) {
+                        continue;
+                    }
+
+                    $ancestors = json_decode((string) $relatedRow->related_fileno, true);
+                    if (!is_array($ancestors)) {
+                        continue;
+                    }
+
+                    foreach ($ancestors as $ancestor) {
+                        $ancestor = trim((string) $ancestor);
+                        $ancestorKey = mb_strtoupper($ancestor);
+                        if ($ancestor === '' || $ancestorKey === $motherKey) {
+                            continue;
+                        }
+
+                        $knownKey = $motherNames[$ancestorKey] ?? $ancestor;
+                        $motherNames[$ancestorKey] = $knownKey;
+                        $byMother[$knownKey] = ($byMother[$knownKey] ?? []) + $children;
+                        if (!isset($visited[$ancestorKey])) {
+                            $frontier[] = $knownKey;
+                        }
+                    }
+                }
+            }
+        }
+
+        if ($mothers !== null) {
+            $wanted = array_flip(array_map(
+                fn ($mother) => mb_strtoupper(trim((string) $mother)),
+                $mothers
+            ));
+            $byMother = array_filter(
+                $byMother,
+                fn ($children, $mother) => isset($wanted[mb_strtoupper($mother)]),
+                ARRAY_FILTER_USE_BOTH
+            );
+        }
+
+        return $byMother;
+    }
 
     public function index(Request $request)
     {
@@ -146,6 +344,12 @@ class LandRecommendationController extends Controller
         $allowedTabs = $viewType === 'OSS'
             ? ['printed', 'not_printed', 'batches']
             : ['printed', 'not_printed', 'batches', 'oss', 'extant'];
+        // Awaiting Approval / Approved (CR item 13, 2026-11-09): Survey's copy of the page only.
+        $approvalTabs = $viewType === 'ROFO'
+            && str_starts_with((string) optional($request->route())->getName(), \App\Support\SurveyLandRoutes::NAME);
+        if ($approvalTabs) {
+            $allowedTabs = array_merge($allowedTabs, ['awaiting_approval', 'approved']);
+        }
         if (!in_array($tab, $allowedTabs, true)) {
             $tab = 'not_printed';
         }
@@ -178,7 +382,7 @@ class LandRecommendationController extends Controller
 
         // landUse/purpose back the "Landuse/Purpose Clause" column when the row itself
         // only stored the ids (see LandRecommendation::getLandusePurposeAttribute).
-        $query = LandRecommendation::with(['creator', 'landUse', 'purpose.landUse']);
+        $query = LandRecommendation::with(['creator', 'updater', 'landUse', 'purpose.landUse']);
         // The OSS tab lists OSS records, so everything below that reads "is this
         // the OSS list" is true there too. The page identity is $pageType.
         $isOssView = $viewType === 'OSS' || $ossTab;
@@ -212,8 +416,8 @@ class LandRecommendationController extends Controller
             $query->select('land_recommendations.*')
                 ->selectRaw("COALESCE(
                     NULLIF(LTRIM(RTRIM(ISNULL(land_recommendations.applicant_address, ''))), ''),
-                    NULLIF(LTRIM(RTRIM(ISNULL(oa_addr.address, ''))), ''),
                     NULLIF(LTRIM(RTRIM(ISNULL(oa_addr.residential_address, ''))), ''),
+                    NULLIF(LTRIM(RTRIM(ISNULL(oa_addr.address, ''))), ''),
                     NULLIF(LTRIM(RTRIM(ISNULL(oa_addr.correspondence_address, ''))), '')
                 ) as resolved_applicant_address");
 
@@ -291,12 +495,54 @@ class LandRecommendationController extends Controller
 
         $printedExists = $printedExistsFor($isOssView);
 
+        // A search typed into the box goes to the tab that holds the file. Searching
+        // from Not Printed for a file that sits under Mother Recommendations used to
+        // show an empty list, which read as "no such recommendation". Only the search
+        // form sends `searched`, so a tab clicked by hand while a search is active
+        // stays put even when it has nothing to show.
+        if ($request->filled('search') && $request->boolean('searched')) {
+            $found = $this->searchDestination(
+                trim((string) $request->search),
+                $tab,
+                $allowedTabs,
+                $pageType,
+                $applyOssChangeOfNameOriginFilter,
+                $printedExistsFor
+            );
+
+            if ($found['tab'] !== $tab || $found['page'] !== $pageType) {
+                $tabNames = [
+                    'not_printed' => 'Not Printed',
+                    'printed'     => 'Printed',
+                    'extant'      => 'Mother Recommendations',
+                    'oss'         => 'OSS Recommendations',
+                    'batches'     => 'Batch Recommendations',
+                    'awaiting_approval' => 'Awaiting Approval',
+                    'approved'    => 'Approved',
+                ];
+                $where = $tabNames[$found['tab']]
+                    . ($found['page'] !== $pageType ? ' on the ' . ($found['page'] === 'OSS' ? 'OSS Recommendations' : 'Land Recommendation') . ' page' : '');
+
+                return redirect()
+                    ->route('land-recommendations.index', ['type' => $found['page'], 'tab' => $found['tab'], 'search' => $request->search])
+                    ->with('search_tab_moved', '"' . $request->search . '" is under ' . $where . '.');
+            }
+        }
+
         // Counters: cards and tab badges alike describe the PAGE, never the list.
         // The OSS tab swaps the table for the OSS register and stops there — when
         // the cards followed the table instead, ?type=ROFO&tab=oss showed the OSS
         // totals under the Land heading and the page read as the OSS page.
         $stats = $this->indexStats($request, $pageType === 'OSS', $applyOssChangeOfNameOriginFilter, $printedExistsFor($pageType === 'OSS'));
         $stats['oss'] = $this->ossRecommendationCount($applyOssChangeOfNameOriginFilter, $printedExistsFor(true));
+        if ($approvalTabs) {
+            // Badges count what the tab lists: Land records, batched ones on the Batches tab unless searching.
+            $approvalScope = fn () => LandRecommendation::query()
+                ->where(fn ($q) => $q->whereNull('type')->orWhereRaw("UPPER(ISNULL(type, '')) <> ?", ['OSS']))
+                ->when(!$request->filled('search'), fn ($q) => $q->whereNull('rofo_batch_id'));
+            $stats['tab_awaiting_approval'] = $approvalScope()->where('status', LandRecommendation::STATUS_PENDING)->count();
+            $stats['tab_approved'] = $approvalScope()->where('status', LandRecommendation::STATUS_APPROVED)->count();
+        }
 
         // The Batches tab pages over batches, not over recommendations. On the main
         // list a 100-child batch is one collapsed row whose children are spread
@@ -339,6 +585,10 @@ class LandRecommendationController extends Controller
                     . ', MAX(batch_mother_file_no) AS mother_file_no'
                     . ', MAX(old_file_number) AS old_file_number'
                     . ', MAX(application_type) AS application_type'
+                    // Whether the mother's Brief Recommendation has been downloaded:
+                    // the batch menu opens its upload step only after that.
+                    . ', MAX(brief_rec_downloaded_at) AS brief_downloaded_at'
+                    . ', MAX(origin_module) AS origin_module'
                     . ', COUNT(*) AS total'
                     . ", SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved_count"
                     . ", SUM(CASE WHEN rofo_status = 'generated' THEN 1 ELSE 0 END) AS generated_count"
@@ -360,7 +610,11 @@ class LandRecommendationController extends Controller
             $batchChildTotals = collect($batches->items())->mapWithKeys(function ($batch) {
                 $mother = trim((string) ($batch->mother_file_no ?? ''));
 
-                return [$batch->rofo_batch_id => $mother !== ''
+                // The lineage total is a subdivision's notion; a mother batch of any
+                // other type (Merger, Regrant, ...) counts what it holds.
+                $isSubdivisionBatch = in_array(trim((string) ($batch->application_type ?? '')), ['', self::DEFAULT_MOTHER_CATEGORY], true);
+
+                return [$batch->rofo_batch_id => $mother !== '' && $isSubdivisionBatch
                     ? $this->subdivisionLineageChildCount($mother)
                     : (int) $batch->total];
             });
@@ -369,7 +623,7 @@ class LandRecommendationController extends Controller
             // recommendation. Loaded for the whole page in one query rather than
             // asked per row: the menu on every subdivision batch offers either
             // Upload or View depending on the answer.
-            $batchDocuments = LandRecommendationBatchDocument::whereIn(
+            $batchDocuments = LandRecommendationBatchDocument::with('uploader')->whereIn(
                     'rofo_batch_id',
                     collect($batches->items())->pluck('rofo_batch_id')->filter()->values()
                 )
@@ -384,6 +638,7 @@ class LandRecommendationController extends Controller
                 'batchCreators'   => $batchCreators,
                 'batchDocuments'  => $batchDocuments,
                 'batchChildTotals'=> $batchChildTotals,
+                'recordVersionCounts' => [],
                 'PageTitle'       => $PageTitle,
                 'stats'           => $stats,
                 'isOssView'       => $isOssView,
@@ -411,7 +666,10 @@ class LandRecommendationController extends Controller
 
         // OSS recommendations are printed in OSS itself, so the OSS list only ever
         // shows printed records — there is no not-printed half of it to show.
-        if ($tab === 'extant') {
+        if ($tab === 'awaiting_approval' || $tab === 'approved') {
+            // By approval status, printed or not (CR item 13, Survey only).
+            $query->where('land_recommendations.status', $tab === 'approved' ? LandRecommendation::STATUS_APPROVED : LandRecommendation::STATUS_PENDING);
+        } elseif ($tab === 'extant') {
             $this->extantRecommendation($query);
         } elseif ($tab === 'printed' || $ossTab) {
             $query->whereExists($printedExists);
@@ -439,6 +697,10 @@ class LandRecommendationController extends Controller
             ->paginate(20)
             ->withQueryString();
         $PageTitle ='Recommendation For Grant Of Statutory Right Of Occupancy';
+        $recordVersionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => $recommendations->getCollection()->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
+        $recordLatestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => $recommendations->getCollection()->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
 
         // Full size of each batch on this page, and every member id, so a batch
         // split across two pages still reports its real child count.
@@ -532,8 +794,10 @@ class LandRecommendationController extends Controller
         // LandRecommendationBatchDocument::subdivisionTemplateKey(). Loaded for the
         // whole page in one query, exactly like the batch documents above: the row
         // menu offers Upload or View on the answer.
+        // Single derived records (Regrant, Merger, ...) file their mother's signed
+        // Brief Recommendation under the same key, so they are loaded here too.
         $subdivisionTemplateIds = $recommendations->getCollection()
-            ->filter(fn ($rec) => (bool) $rec->use_subdivision_template)
+            ->filter(fn ($rec) => (bool) $rec->use_subdivision_template || $rec->isDerivedSingleRecord())
             ->pluck('id');
 
         // A merged file inherits a recommendation from each of its parents, so one
@@ -542,7 +806,7 @@ class LandRecommendationController extends Controller
         // whole page is still a single query.
         $subdivisionTemplateDocs = $subdivisionTemplateIds->isEmpty()
             ? collect()
-            : LandRecommendationBatchDocument::where(function ($q) use ($subdivisionTemplateIds) {
+            : LandRecommendationBatchDocument::with('uploader')->where(function ($q) use ($subdivisionTemplateIds) {
                     foreach ($subdivisionTemplateIds as $id) {
                         $key = LandRecommendationBatchDocument::subdivisionTemplateKey((int) $id);
                         $q->orWhere('rofo_batch_id', $key)
@@ -553,7 +817,7 @@ class LandRecommendationController extends Controller
                 ->get()
                 ->groupBy(fn ($doc) => (int) LandRecommendationBatchDocument::subdivisionTemplateId($doc->rofo_batch_id));
 
-        return view('land_recommendations.index', compact('recommendations', 'PageTitle', 'stats', 'isOssView', 'pageType', 'ossTab', 'tab', 'printDates', 'whiteCopyDone', 'recSerials', 'batchSizes', 'batchActions', 'approvedLetters', 'subdivisionTemplateDocs'));
+        return view('land_recommendations.index', compact('recommendations', 'PageTitle', 'stats', 'isOssView', 'pageType', 'ossTab', 'tab', 'printDates', 'whiteCopyDone', 'recSerials', 'batchSizes', 'batchActions', 'approvedLetters', 'subdivisionTemplateDocs', 'recordVersionCounts', 'recordLatestEdits'));
     }
 
     /**
@@ -624,6 +888,124 @@ class LandRecommendationController extends Controller
     }
 
     /**
+     * The tab a search should land on: the current one when it has a match,
+     * otherwise the first tab (in strip order) that does. Each tab is tested with
+     * the same scope, search columns and print / extant / batch rules index()
+     * lists it with, so the tab chosen is never one that then shows nothing.
+     */
+    /**
+     * Where a typed search should land: ['page' => ROFO|OSS, 'tab' => ...].
+     *
+     * Three rules on top of searchTabFor()'s per-tab tests, each from a search that
+     * went to the wrong place:
+     *   - an EXACT file number wins over a partial one. "COM-2025-39" also matches
+     *     CON-COM-2025-39, and that printed conversion was pulling the search away
+     *     from the file's own Mother Recommendation;
+     *   - a batched file belongs to Batch Recommendations. The list shows batched
+     *     rows under any tab while searching, which made Not Printed look right;
+     *   - a file this page does not list at all may be on the other page (an
+     *     unprinted OSS recommendation is only on the OSS page), so that is tried
+     *     before giving up.
+     */
+    private function searchDestination(string $search, string $currentTab, array $allowedTabs, string $pageType, callable $applyOssFilter, callable $printedExistsFor): array
+    {
+        $otherPage = $pageType === 'OSS' ? 'ROFO' : 'OSS';
+        // The Land page's OSS tab is the OSS page's Printed list, so it is not
+        // offered a second time when looking from the OSS page.
+        $otherTabs = $otherPage === 'OSS' ? ['not_printed', 'printed', 'batches'] : ['not_printed', 'printed', 'extant', 'batches'];
+
+        foreach ([true, false] as $exact) {
+            $tab = $this->searchTabFor($search, $currentTab, $allowedTabs, $pageType === 'OSS', $applyOssFilter, $printedExistsFor, $exact);
+            if ($tab !== null) {
+                return ['page' => $pageType, 'tab' => $tab];
+            }
+
+            $tab = $this->searchTabFor($search, null, $otherTabs, $otherPage === 'OSS', $applyOssFilter, $printedExistsFor, $exact);
+            if ($tab !== null) {
+                return ['page' => $otherPage, 'tab' => $tab];
+            }
+        }
+
+        return ['page' => $pageType, 'tab' => $currentTab];
+    }
+
+    private function searchTabFor(string $search, ?string $currentTab, array $allowedTabs, bool $ossPage, callable $applyOssFilter, callable $printedExistsFor, bool $exact = false): ?string
+    {
+        $scoped = function (bool $oss) use ($applyOssFilter) {
+            $query = LandRecommendation::query();
+            if ($oss) {
+                $query->whereRaw("UPPER(ISNULL(type, '')) = ?", ['OSS']);
+                $applyOssFilter($query);
+            } else {
+                $query->where(function ($q) {
+                    $q->whereNull('type')->orWhereRaw("UPPER(ISNULL(type, '')) <> ?", ['OSS']);
+                });
+            }
+
+            return $query;
+        };
+
+        $needle = strtoupper(trim($search));
+
+        // Exact: the file number itself. Otherwise the list's own partial search.
+        $listSearch = function ($query) use ($search, $needle, $exact) {
+            return $exact
+                ? $query->whereRaw("UPPER(LTRIM(RTRIM(ISNULL(file_number, '')))) = ?", [$needle])
+                : $query->where(function ($q) use ($search) {
+                    $q->where('file_number', 'LIKE', "%{$search}%")
+                      ->orWhere('applicant_name', 'LIKE', "%{$search}%")
+                      ->orWhere('location', 'LIKE', "%{$search}%");
+                });
+        };
+
+        // Batched rows belong to the Batches tab, not to Printed / Not Printed / Mother.
+        $unbatched = fn ($query) => $query->whereNull('land_recommendations.rofo_batch_id');
+
+        $hasMatch = function (string $tab) use ($scoped, $listSearch, $unbatched, $ossPage, $printedExistsFor, $search, $needle, $exact) {
+            switch ($tab) {
+                case 'batches':
+                    return $this->activeBatchMembers($scoped($ossPage)->whereNotNull('rofo_batch_id'))
+                        ->where(function ($q) use ($search, $needle, $exact) {
+                            if ($exact) {
+                                $q->whereRaw("UPPER(LTRIM(RTRIM(ISNULL(file_number, '')))) = ?", [$needle])
+                                  ->orWhereRaw("UPPER(LTRIM(RTRIM(ISNULL(batch_mother_file_no, '')))) = ?", [$needle]);
+                                return;
+                            }
+                            $q->where('batch_mother_file_no', 'LIKE', "%{$search}%")
+                              ->orWhere('rofo_batch_id', 'LIKE', "%{$search}%")
+                              ->orWhere('file_number', 'LIKE', "%{$search}%")
+                              ->orWhere('applicant_name', 'LIKE', "%{$search}%");
+                        })
+                        ->exists();
+                case 'oss':
+                    return $listSearch($scoped(true))->whereExists($printedExistsFor(true))->exists();
+                case 'awaiting_approval':
+                    return $unbatched($listSearch($scoped($ossPage)))->where('status', LandRecommendation::STATUS_PENDING)->exists();
+                case 'approved':
+                    return $unbatched($listSearch($scoped($ossPage)))->where('status', LandRecommendation::STATUS_APPROVED)->exists();
+                case 'extant':
+                    return $this->extantRecommendation($unbatched($listSearch($scoped($ossPage))))->exists();
+                case 'printed':
+                    return $this->extantRecommendation($unbatched($listSearch($scoped($ossPage)))->whereExists($printedExistsFor($ossPage)), false)->exists();
+                default: // not_printed
+                    return $this->extantRecommendation($unbatched($listSearch($scoped($ossPage)))->whereNotExists($printedExistsFor($ossPage)), false)->exists();
+            }
+        };
+
+        if ($currentTab !== null && in_array($currentTab, $allowedTabs, true) && $hasMatch($currentTab)) {
+            return $currentTab;
+        }
+
+        foreach (['not_printed', 'printed', 'extant', 'oss', 'batches'] as $tab) {
+            if ($tab !== $currentTab && in_array($tab, $allowedTabs, true) && $hasMatch($tab)) {
+                return $tab;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * How many OSS recommendations exist, for the OSS tab's badge on the Land page.
      * Scoped exactly like the OSS list itself — printed only — so the badge and
      * the tab agree.
@@ -669,7 +1051,22 @@ class LandRecommendationController extends Controller
             'total' => (clone $statsQuery)->count(),
             'pending' => (clone $statsQuery)->where('status', LandRecommendation::STATUS_PENDING)->count(),
             'approved' => (clone $statsQuery)->where('status', LandRecommendation::STATUS_APPROVED)->count(),
-            'total_ground_rent' => (clone $statsQuery)->sum('ground_rent'),
+            // Ground rent is a RATE; what is owed is rate x plot size (area_sqm, m2), over
+            // the approved recommendations. Same sum as the Land RofO page's Ground Rent
+            // card (LandRofoController::index): per m2 (or no unit) is rate x m2, Ha is
+            // rate x m2 / 10,000, an 'Other' unit is not converted. Null when no approved
+            // recommendation has both a rate and a plot size.
+            'total_ground_rent' => (function () use ($statsQuery) {
+                $sum = (clone $statsQuery)->where('status', LandRecommendation::STATUS_APPROVED)->toBase()
+                    ->selectRaw("SUM(CASE WHEN area_sqm IS NOT NULL AND ground_rent IS NOT NULL THEN
+                            CASE WHEN LOWER(LTRIM(RTRIM(ISNULL(ground_rent_unit,'')))) IN ('', 'per square meters') THEN ground_rent * area_sqm
+                                 WHEN LOWER(LTRIM(RTRIM(ground_rent_unit))) = 'ha' THEN ground_rent * area_sqm / 10000.0
+                            END
+                        END) AS total")
+                    ->value('total');
+
+                return $sum === null ? null : (float) $sum;
+            })(),
             'printed' => $this->extantRecommendation($tabScope()->whereExists($printedExists), false)->count(),
             'not_printed' => $this->extantRecommendation($tabScope()->whereNotExists($printedExists), false)->count(),
             // Batches, not batched rows — the badge counts what the tab lists.
@@ -715,6 +1112,11 @@ class LandRecommendationController extends Controller
                 'purpose_of_clause', 'purpose_id', 'land_use', 'land_use_id',
                 'status', 'rofo_status', 'land_rofo_serial_no', 'batch_mother_file_no',
                 'is_existing_recommendation',
+                // The same columns as the main table, so the batch rows can show and
+                // edit them in place (InlineEdit::rowValues()).
+                'district', 'lga', 'applicant_address', 'layout_plan_no', 'term', 'ground_rent',
+                'development_period', 'preparation_fees', 'development_value', 'survey_fees',
+                'development_charge', 'rofo_print_count',
             ]);
 
         if ($children->isEmpty()) {
@@ -745,6 +1147,10 @@ class LandRecommendationController extends Controller
             )
             ->pluck('land_recommendation_id')
             ->flip();
+        $recordVersionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => $children->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
+        $recordLatestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => $children->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
 
         return response()->json([
             'success'  => true,
@@ -758,6 +1164,7 @@ class LandRecommendationController extends Controller
                 'view_url'      => route('land-recommendations.batch-document.show', $batchId),
                 'original_name' => $document->original_name,
                 'summary'       => $document->summary(),
+                'uploaded_by'   => $document->uploadedByLabel(),
                 // Tells the preview card whether to draw an <img> or a PDF frame.
                 'mime_type'     => $document->mime_type,
                 'uploaded_at'   => optional($document->uploaded_at)->format('d/m/Y H:i'),
@@ -773,11 +1180,29 @@ class LandRecommendationController extends Controller
                 'id'             => $c->id,
                 'seq'            => $c->batch_seq ?: ($i + 1),
                 'file_number'    => $c->file_number,
+                'version'        => (int) ($recordVersionCounts[$c->id] ?? 1),
+                'versions_url'   => route('land-recommendations.record-versions', $c->id),
+                'updated_by'     => $recordLatestEdits[$c->id]['by'] ?? null,
+                'updated_at'     => $recordLatestEdits[$c->id]['at'] ?? null,
+                'updated_at_display' => !empty($recordLatestEdits[$c->id]['at'])
+                    ? \Illuminate\Support\Carbon::parse($recordLatestEdits[$c->id]['at'])->format('Y-m-d h:i A')
+                    : null,
                 'applicant_name' => $c->applicant_name,
                 'applicant_phone'=> $c->applicant_phone,
                 'plot_number'    => $c->plot_number,
                 'location'       => $c->location,
+                'display_location' => $c->display_location,
                 'purpose'        => $c->landuse_purpose,
+                'applicant_address' => $c->applicant_address,
+                'layout_plan_no' => $c->layout_plan_no,
+                'term'           => $c->term,
+                'ground_rent'    => '₦' . number_format((float) $c->ground_rent, 2),
+                'development_period' => $c->development_period_label,
+                'preparation_fees' => '₦' . number_format((float) $c->preparation_fees, 2),
+                'development_value' => '₦' . number_format((float) $c->development_value, 2),
+                'print_count'    => (int) ($c->rofo_print_count ?? 0),
+                // Raw values the inline editors open with.
+                'edit'           => \App\Support\InlineEdit::rowValues($c),
                 'status'         => $c->status,
                 'rofo_status'    => $c->rofo_status,
                 'serial_no'      => $c->land_rofo_serial_no,
@@ -805,7 +1230,7 @@ class LandRecommendationController extends Controller
     public function batchRecords(Request $request, string $batchId)
     {
         $records = $this->activeBatchMembers(
-                LandRecommendation::with(['creator', 'landUse', 'purpose.landUse'])
+                LandRecommendation::with(['creator', 'updater', 'landUse', 'purpose.landUse'])
                     ->where('rofo_batch_id', $batchId)
             )
             ->orderBy('batch_seq')
@@ -834,7 +1259,14 @@ class LandRecommendationController extends Controller
 
         $PageTitle = 'Batch Records — ' . ($mother !== '' ? $mother : $batchId);
 
-        return view('land_recommendations.batch_records', compact('records', 'summary', 'PageTitle'));
+        // Record State Versions, as on the Land Recommendation list.
+        $recordIds = $records->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $recordVersionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => $recordIds])['land_recommendation'] ?? [];
+        $recordLatestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => $recordIds])['land_recommendation'] ?? [];
+
+        return view('land_recommendations.batch_records', compact('records', 'summary', 'PageTitle', 'recordVersionCounts', 'recordLatestEdits'));
     }
 
     /**
@@ -953,8 +1385,8 @@ class LandRecommendationController extends Controller
             $query->select('land_recommendations.*')
                 ->selectRaw("COALESCE(
                     NULLIF(LTRIM(RTRIM(ISNULL(land_recommendations.applicant_address, ''))), ''),
-                    NULLIF(LTRIM(RTRIM(ISNULL(oa_addr.address, ''))), ''),
                     NULLIF(LTRIM(RTRIM(ISNULL(oa_addr.residential_address, ''))), ''),
+                    NULLIF(LTRIM(RTRIM(ISNULL(oa_addr.address, ''))), ''),
                     NULLIF(LTRIM(RTRIM(ISNULL(oa_addr.correspondence_address, ''))), '')
                 ) as resolved_applicant_address");
 
@@ -1334,7 +1766,7 @@ class LandRecommendationController extends Controller
                 'development_value' => 'nullable|numeric',
                 'development_charge' => 'nullable|string',
                 'tracking_id' => 'nullable|string',
-                'application_date' => 'required|date',
+                'application_date' => self::APPLICATION_DATE_RULE,
                 'applicant_address' => 'required|string|max:500',
                 'applicant_phone' => ['required', 'string', 'max:30', new NigerianPhone],
                 'type' => 'nullable|string',
@@ -1494,6 +1926,15 @@ class LandRecommendationController extends Controller
             $mother . '(T)',
         ])));
 
+        // Same lookup as subdivisionChildren(): a grandmother's children were
+        // commissioned under the number its Change of Purpose produced, so the
+        // register would otherwise count only what the batch itself holds.
+        $base = preg_replace('/\s*\(T\)\s*$/i', '', $mother);
+        $variants = array_values(array_unique(array_merge(
+            $variants,
+            array_slice($this->changeOfPurposeSuccessors($base), 1)
+        )));
+
         $linkedFileNumbers = DB::connection('sqlsrv')->table('file_indexings')
             ->where(function ($query) use ($variants) {
                 foreach ($variants as $variant) {
@@ -1502,15 +1943,17 @@ class LandRecommendationController extends Controller
             })
             ->pluck('file_number');
 
-        $workflowChildren = $linkedFileNumbers->isEmpty()
-            ? collect()
-            : DB::connection('sqlsrv')->table('mls_file_no')
-                ->whereIn('full_file_number', $linkedFileNumbers)
+        // Chunked for SQL Server's 2100-parameter limit, as in subdivisionChildren().
+        $workflowChildren = collect();
+        foreach ($linkedFileNumbers->chunk(1000) as $slice) {
+            $workflowChildren = $workflowChildren->merge(DB::connection('sqlsrv')->table('mls_file_no')
+                ->whereIn('full_file_number', $slice->values()->all())
                 ->where('source', 'Subdivision')
                 ->where(function ($query) {
                     $query->whereNull('is_deleted')->orWhere('is_deleted', 0);
                 })
-                ->pluck('full_file_number');
+                ->pluck('full_file_number'));
+        }
 
         $legacyChildren = DB::connection('sqlsrv')->table('manual_file_linkages')
             ->where('workflow_type', 'Subdivision')
@@ -1521,10 +1964,20 @@ class LandRecommendationController extends Controller
             })
             ->pluck('new_file_number');
 
-        return $workflowChildren
+        $children = $workflowChildren
             ->merge($legacyChildren)
-            ->map(fn ($fileNumber) => mb_strtoupper(trim((string) $fileNumber)))
+            ->map(fn ($fileNumber) => trim((string) $fileNumber))
             ->filter()
+            ->unique()
+            ->values();
+
+        // A child renumbered by a Change of Purpose is counted once, under its new number.
+        $renumbered = $children->isEmpty() ? [] : $this->renumberedSubdivisionChildren($children);
+        $held = $this->heldBatchFileNumbers();
+
+        return $children
+            ->map(fn ($fileNumber) => mb_strtoupper($renumbered[mb_strtoupper($fileNumber)] ?? $fileNumber))
+            ->reject(fn ($fileNumber) => isset($held[$fileNumber]))
             ->unique()
             ->count();
     }
@@ -1543,44 +1996,44 @@ class LandRecommendationController extends Controller
      *
      * @return string[]  the input first, then each successor in order
      */
-    private function changeOfPurposeSuccessors(string $fileNumber): array
+    /**
+     * Files on hold from batch capture: the children of every linkage group listed in
+     * config('land_recommendations.held_linkage_groups'), keyed upper-case. Held files
+     * are neither loaded nor counted under a mother, and storeBatch() refuses them.
+     *
+     * @return array<string, string>  FILE NO => reason
+     */
+    private function heldBatchFileNumbers(): array
     {
-        $chain = [trim($fileNumber)];
-        $seen  = [mb_strtoupper(trim($fileNumber)) => true];
-
-        for ($hop = 0; $hop < 5; $hop++) {
-            $row = DB::connection('sqlsrv')->table('file_indexings')
-                ->where('file_number', end($chain))
-                ->where('is_decommissioned', 1)
-                ->whereNotNull('successor_file_no')
-                ->first(['successor_file_no']);
-
-            $successors = $row ? array_values(array_filter(array_map(
-                'trim',
-                explode(',', (string) $row->successor_file_no)
-            ))) : [];
-
-            if (count($successors) !== 1 || isset($seen[mb_strtoupper($successors[0])])) {
-                break;
-            }
-
-            $isChangeOfPurpose = DB::connection('sqlsrv')->table('mls_file_no')
-                ->where('full_file_number', $successors[0])
-                ->where('source', 'Change of Purpose')
-                ->where(function ($q) {
-                    $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
-                })
-                ->exists();
-
-            if (!$isChangeOfPurpose) {
-                break;
-            }
-
-            $chain[] = $successors[0];
-            $seen[mb_strtoupper($successors[0])] = true;
+        static $held = null;
+        if ($held !== null) {
+            return $held;
         }
 
-        return $chain;
+        $groups = (array) config('land_recommendations.held_linkage_groups', []);
+        $held = [];
+        if (!$groups) {
+            return $held;
+        }
+
+        DB::connection('sqlsrv')->table('manual_file_linkages')
+            ->whereIn('linkage_group_id', array_keys($groups))
+            ->get(['new_file_number', 'linkage_group_id'])
+            ->each(function ($r) use (&$held, $groups) {
+                $fileNo = mb_strtoupper(trim((string) $r->new_file_number));
+                if ($fileNo !== '') {
+                    $held[$fileNo] = (string) ($groups[$r->linkage_group_id] ?? 'On hold');
+                }
+            });
+
+        return $held;
+    }
+
+    private function changeOfPurposeSuccessors(string $fileNumber): array
+    {
+        // Every rename, including a file put through Change of Purpose more than once
+        // (CON-AG-2010-110 → CON-RES-2026-4611 and CON-COM-2026-785); see the service.
+        return app(\App\Services\ChangeOfPurposeLineage::class)->successors($fileNumber);
     }
 
     /**
@@ -1598,76 +2051,8 @@ class LandRecommendationController extends Controller
      */
     private function changeOfPurposeOrigins(array $fileNumbers): array
     {
-        $current = [];
-        foreach ($fileNumbers as $fileNumber) {
-            $fileNumber = trim((string) $fileNumber);
-            if ($fileNumber !== '') {
-                $current[mb_strtoupper($fileNumber)] = $fileNumber;
-            }
-        }
-
-        $visited = [];
-        foreach ($current as $origin => $fileNumber) {
-            $visited[$origin] = [$origin => true];
-        }
-
-        for ($hop = 0; $hop < 5 && $current; $hop++) {
-            $values = array_values(array_unique($current));
-
-            // Of the files still being walked, the ones a Change of Purpose produced.
-            $copBorn = [];
-            foreach (array_chunk($values, 1000) as $slice) {
-                foreach (DB::connection('sqlsrv')->table('mls_file_no')
-                    ->whereIn('full_file_number', $slice)
-                    ->where('source', 'Change of Purpose')
-                    ->where(function ($q) {
-                        $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
-                    })
-                    ->pluck('full_file_number') as $f) {
-                    $copBorn[mb_strtoupper(trim((string) $f))] = true;
-                }
-            }
-
-            if (!$copBorn) {
-                break;
-            }
-
-            // The retired file each one replaced.
-            $predecessors = [];
-            foreach (array_chunk(array_keys($copBorn), 1000) as $slice) {
-                foreach (DB::connection('sqlsrv')->table('file_indexings')
-                    ->whereIn('successor_file_no', $slice)
-                    ->where('is_decommissioned', 1)
-                    ->get(['file_number', 'successor_file_no']) as $row) {
-                    $predecessors[mb_strtoupper(trim((string) $row->successor_file_no))][] = trim((string) $row->file_number);
-                }
-            }
-
-            $moved = false;
-            foreach ($current as $origin => $fileNumber) {
-                $key  = mb_strtoupper($fileNumber);
-                $prev = array_values(array_unique($predecessors[$key] ?? []));
-
-                if (!isset($copBorn[$key]) || count($prev) !== 1
-                    || isset($visited[$origin][mb_strtoupper($prev[0])])) {
-                    continue;
-                }
-
-                $current[$origin] = $prev[0];
-                $visited[$origin][mb_strtoupper($prev[0])] = true;
-                $moved = true;
-            }
-
-            if (!$moved) {
-                break;
-            }
-        }
-
-        return array_filter(
-            $current,
-            fn ($fileNumber, $origin) => mb_strtoupper($fileNumber) !== $origin,
-            ARRAY_FILTER_USE_BOTH
-        );
+        // Shared with the Plot Subdivision listing, which groups by the same grandmother.
+        return app(\App\Services\ChangeOfPurposeLineage::class)->origins($fileNumbers);
     }
 
     /**
@@ -1784,6 +2169,11 @@ class LandRecommendationController extends Controller
             return response()->json(['success' => false, 'message' => 'No mother file number supplied.'], 422);
         }
 
+        // The application type the batch is for; see MOTHER_CATEGORIES.
+        $category    = $this->motherCategory($request->query('category'));
+        $sources     = self::MOTHER_CATEGORIES[$category];
+        $subdivision = $category === self::DEFAULT_MOTHER_CATEGORY;
+
         // A file captured under a temporary number lives as "X(T)" in one place and
         // "X" in another, so look for the child link under both spellings.
         $variants = array_values(array_unique(array_filter([
@@ -1795,11 +2185,14 @@ class LandRecommendationController extends Controller
         // The picker lists a grandmother (CON-COM-2003-118) where the subdivision was
         // commissioned on the number its Change of Purpose produced (CON-RES-2026-2924),
         // so the children are looked up under that number too.
-        $base = preg_replace('/\s*\(T\)\s*$/i', '', $mother);
-        $variants = array_values(array_unique(array_merge(
-            $variants,
-            array_slice($this->changeOfPurposeSuccessors($base), 1)
-        )));
+        // $viaChangeOfPurpose is that chain of CoP numbers, so the form can say the
+        // rows are the picked file's grandchildren rather than its children.
+        $viaChangeOfPurpose = [];
+        if ($subdivision) {
+            $base = preg_replace('/\s*\(T\)\s*$/i', '', $mother);
+            $viaChangeOfPurpose = array_slice($this->changeOfPurposeSuccessors($base), 1);
+            $variants = array_values(array_unique(array_merge($variants, $viaChangeOfPurpose)));
+        }
 
         // Source 1 — commissioned through the Subdivision workflow: the child's
         // file_indexings row back-links to the mother via related_fileno, and its
@@ -1818,10 +2211,10 @@ class LandRecommendationController extends Controller
         // children of every file it was subdivided as -- past SQL Server's 2100
         // parameters in one whereIn.
         $workflowChildren = collect();
-        foreach ($linkedFileNumbers->chunk(1000) as $slice) {
+        foreach ($sources['mls'] ? $linkedFileNumbers->chunk(1000) : [] as $slice) {
             $workflowChildren = $workflowChildren->merge(DB::connection('sqlsrv')->table('mls_file_no')
                 ->whereIn('full_file_number', $slice->values()->all())
-                ->where('source', 'Subdivision')
+                ->whereIn('source', $sources['mls'])
                 ->where(function ($q) {
                     $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
                 })
@@ -1832,8 +2225,8 @@ class LandRecommendationController extends Controller
         // through Legacy Parcel Update. Those children pre-date the workflow, so they
         // carry no 'Subdivision' source and no related_fileno link; the manual linkage
         // row is the only record of the split.
-        $legacyRows = DB::connection('sqlsrv')->table('manual_file_linkages')
-            ->where('workflow_type', 'Subdivision')
+        $legacyRows = !$sources['linkage'] ? collect() : DB::connection('sqlsrv')->table('manual_file_linkages')
+            ->whereIn('workflow_type', $sources['linkage'])
             ->where(function ($q) use ($variants) {
                 foreach ($variants as $v) {
                     $q->orWhere('old_file_numbers', 'LIKE', '%"' . $v . '"%');
@@ -1844,6 +2237,13 @@ class LandRecommendationController extends Controller
         // old_file_numbers is a JSON array, so matching on the quoted value is exact —
         // "RES-1999-46" cannot hit a row whose mother is "RES-1999-469".
         $legacyByChild = $legacyRows->keyBy(fn ($r) => trim((string) $r->new_file_number));
+
+        // Source 3 — re-granted at indexing (title status remark), never through MLS.
+        if (!empty($sources['title_status'])) {
+            foreach ($this->regrantTitleStatusChildren($variants) as $kids) {
+                $workflowChildren = $workflowChildren->merge(array_keys($kids));
+            }
+        }
 
         $childFileNumbers = $workflowChildren
             ->merge($legacyByChild->keys())
@@ -1856,7 +2256,7 @@ class LandRecommendationController extends Controller
         // is captured under the number it became, not the one it no longer answers
         // to. Without this the batch offers a decommissioned file and the plots that
         // moved have to be done singly, outside the batch they belong to.
-        $renumbered = $this->renumberedSubdivisionChildren($childFileNumbers);
+        $renumbered = $subdivision ? $this->renumberedSubdivisionChildren($childFileNumbers) : [];
 
         if ($renumbered) {
             $childFileNumbers = $childFileNumbers
@@ -1877,20 +2277,37 @@ class LandRecommendationController extends Controller
             }
         }
 
+        // Files whose linkage group is on hold (config/land_recommendations.php) stay
+        // out of the batch until their lineage is confirmed.
+        $held = $this->heldBatchFileNumbers();
+        $heldCount = 0;
+        if ($held) {
+            $before = $childFileNumbers->count();
+            $childFileNumbers = $childFileNumbers
+                ->reject(fn ($f) => isset($held[mb_strtoupper(trim((string) $f))]))
+                ->values();
+            $heldCount = $before - $childFileNumbers->count();
+        }
+
         if ($childFileNumbers->isEmpty()) {
             // "I picked the mother and nothing loaded" is the most common report
             // about this screen, and the answer is almost always lineage rather
             // than the form — so the lookup that came back empty is recorded.
             RecLog::warning('Subdivision mother has no children', [
                 'mother_file_no' => $mother,
+                'category'       => $category,
                 'variants'       => implode(', ', $variants),
             ]);
 
             return response()->json([
                 'success'  => true,
                 'mother'   => $mother,
+                'category' => $category,
                 'children' => [],
-                'message'  => 'No subdivision children are linked to this file number — neither commissioned through the workflow nor backfilled as a legacy linkage.',
+                'held_count' => $heldCount,
+                'message'  => $heldCount
+                    ? "All {$heldCount} files linked to this file number are on hold until their lineage is confirmed."
+                    : 'No ' . $category . ' children are linked to this file number — neither commissioned through the workflow nor backfilled as a legacy linkage.',
             ]);
         }
 
@@ -1938,12 +2355,16 @@ class LandRecommendationController extends Controller
             'children'        => $payload->count(),
             'already_have_rec' => $payload->filter(fn ($r) => !empty($r['has_existing_record']))->count(),
             'mother_rec_id'   => $motherRec->id ?? null,
+            'held_count'      => $heldCount,
             'exclude_batch_id' => $excludeBatchId,
         ]);
 
         return response()->json([
             'success'  => true,
             'mother'   => $mother,
+            'via_change_of_purpose' => $viaChangeOfPurpose,
+            // Files left out because their linkage group is on hold.
+            'held_count' => $heldCount,
             'children' => $payload,
             'count'    => $payload->count(),
             // The batch-wide half of the inheritance: fields the form captures once
@@ -2034,12 +2455,23 @@ class LandRecommendationController extends Controller
                 ->get(['full_file_number', 'file_name', 'plot_no', 'location', 'lga', 'district', 'land_use', 'tracking_id', 'address']));
 
             $indexByFile = $indexByFile->merge(DB::connection('sqlsrv')->table('file_indexings')
-                ->whereIn('file_number', $slice)
-                ->get(['file_number', 'file_title', 'plot_number', 'district', 'lga', 'land_use_type',
-                    'residence_address', 'location', 'current_holder', 'original_holder']));
+                ->where(function ($q) use ($slice) {
+                    $q->whereIn('file_number', $slice)->orWhereIn('temp_file_no', $slice);
+                })
+                ->get(['file_number', 'temp_file_no', 'file_title', 'plot_number', 'district', 'lga', 'land_use_type',
+                    'residence_address', 'location', 'current_holder', 'original_holder', 'tracking_id']));
         }
         $mlsByFile = $mlsByFile->keyBy(fn ($r) => $key($r->full_file_number));
-        $indexByFile = $indexByFile->keyBy(fn ($r) => $key($r->file_number));
+        // A temporary (T) file is indexed under temp_file_no with file_number blank.
+        $indexRows = $indexByFile;
+        $indexByFile = $indexRows->filter(fn ($r) => $key($r->file_number) !== '')
+            ->keyBy(fn ($r) => $key($r->file_number));
+        foreach ($indexRows as $row) {
+            $temp = $key($row->temp_file_no);
+            if ($temp !== '' && !$indexByFile->has($temp)) {
+                $indexByFile->put($temp, $row);
+            }
+        }
 
         // Fourth name source, and the one the other three miss most often. A file
         // commissioned outside the MLS path (KANGIS, ST, a temporary number) has its
@@ -2067,12 +2499,13 @@ class LandRecommendationController extends Controller
                         $q->whereIn('mlsfNo', $numbers)
                             ->orWhereIn('kangisFileNo', $numbers)
                             ->orWhereIn('NewKANGISFileNo', $numbers)
-                            ->orWhereIn('st_file_no', $numbers);
+                            ->orWhereIn('st_file_no', $numbers)
+                            ->orWhereIn('temp_fileno', $numbers);
                     })
                     ->where(function ($q) {
                         $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
                     })
-                    ->get(['mlsfNo', 'kangisFileNo', 'NewKANGISFileNo', 'st_file_no', 'FileName', 'address'])
+                    ->get(['mlsfNo', 'kangisFileNo', 'NewKANGISFileNo', 'st_file_no', 'temp_fileno', 'FileName', 'address'])
             );
         }
 
@@ -2083,7 +2516,7 @@ class LandRecommendationController extends Controller
                 continue;
             }
 
-            foreach ([$row->mlsfNo, $row->kangisFileNo, $row->NewKANGISFileNo, $row->st_file_no] as $number) {
+            foreach ([$row->mlsfNo, $row->kangisFileNo, $row->NewKANGISFileNo, $row->st_file_no, $row->temp_fileno] as $number) {
                 $lookup = $key($number);
                 // A file number can carry several registry rows (a re-commissioning,
                 // a KANGIS alias). The first row that actually names someone wins;
@@ -2231,7 +2664,7 @@ class LandRecommendationController extends Controller
                     'page'           => (string) ($rec->page ?? ''),
                     'page_2'         => (string) ($rec->page_2 ?? ''),
                     'page_3'         => (string) ($rec->page_3 ?? ''),
-                    'tracking_id'    => trim((string) ($mls->tracking_id ?? '')),
+                    'tracking_id'    => $pick($mls->tracking_id ?? null, $index->tracking_id ?? null),
                     'is_legacy'      => $legacy !== null && $mls === null,
                     // Nothing on file anywhere. The row is still rendered — the number
                     // was picked deliberately — but the picker says so, because an
@@ -2447,10 +2880,17 @@ class LandRecommendationController extends Controller
      */
     public function subdivisionMothers(Request $request)
     {
-        // Source 1 — commissioned through the Subdivision workflow.
-        $children = DB::connection('sqlsrv')->table('mls_file_no as m')
+        // Which application type's mothers to list. Subdivision is the default and
+        // the only one that also follows Change of Purpose renames (see below).
+        $category    = $this->motherCategory($request->query('category'));
+        $sources     = self::MOTHER_CATEGORIES[$category];
+        $subdivision = $category === self::DEFAULT_MOTHER_CATEGORY;
+        $empty       = ['success' => true, 'category' => $category, 'mothers' => [], 'count' => 0, 'total' => 0];
+
+        // Source 1 — commissioned through the category's workflow.
+        $children = !$sources['mls'] ? collect() : DB::connection('sqlsrv')->table('mls_file_no as m')
             ->join('file_indexings as fi', 'fi.file_number', '=', 'm.full_file_number')
-            ->where('m.source', 'Subdivision')
+            ->whereIn('m.source', $sources['mls'])
             ->where(function ($q) {
                 $q->whereNull('m.is_deleted')->orWhere('m.is_deleted', 0);
             })
@@ -2478,8 +2918,8 @@ class LandRecommendationController extends Controller
         // Source 2 — subdivided manually before the workflow existed, backfilled
         // through Legacy Parcel Update. old_file_numbers is a JSON array of the
         // decommissioned mother file(s).
-        $legacy = DB::connection('sqlsrv')->table('manual_file_linkages')
-            ->where('workflow_type', 'Subdivision')
+        $legacy = !$sources['linkage'] ? collect() : DB::connection('sqlsrv')->table('manual_file_linkages')
+            ->whereIn('workflow_type', $sources['linkage'])
             ->whereNotNull('old_file_numbers')
             ->get(['new_file_number', 'old_file_numbers']);
 
@@ -2497,15 +2937,24 @@ class LandRecommendationController extends Controller
             }
         }
 
+        // Source 3 — re-granted at indexing (title status remark), never through MLS.
+        if (!empty($sources['title_status'])) {
+            foreach ($this->regrantTitleStatusChildren() as $mother => $kids) {
+                $childrenByMother[$mother] = ($childrenByMother[$mother] ?? []) + $kids;
+            }
+        }
+
         if (!$childrenByMother) {
-            return response()->json(['success' => true, 'mothers' => [], 'count' => 0, 'total' => 0]);
+            return response()->json($empty);
         }
 
         // A mother that a Change of Purpose produced is listed as the file it was
         // before: CON-RES-2026-2924 holds the 82 children, but it is CON-COM-2003-118
         // under a new land use, and that original is the file the recommendation is
         // raised against. subdivisionChildren() follows the rename forward again.
-        $origins      = $this->changeOfPurposeOrigins(array_keys($childrenByMother));
+        // Subdivision only: for the other categories the Change of Purpose IS the
+        // lineage being listed, or has nothing to do with it.
+        $origins      = $subdivision ? $this->changeOfPurposeOrigins(array_keys($childrenByMother)) : [];
         $subdividedAs = [];
 
         if ($origins) {
@@ -2531,7 +2980,7 @@ class LandRecommendationController extends Controller
             }
         }
 
-        $renumbered = $this->renumberedSubdivisionChildren(array_keys($everyChild));
+        $renumbered = $subdivision ? $this->renumberedSubdivisionChildren(array_keys($everyChild)) : [];
 
         if ($renumbered) {
             foreach ($childrenByMother as $motherFileNo => $kids) {
@@ -2541,6 +2990,17 @@ class LandRecommendationController extends Controller
                     $remapped[$current] = true;
                 }
                 $childrenByMother[$motherFileNo] = $remapped;
+            }
+        }
+
+        // Held files (config/land_recommendations.php) are not offered under any mother.
+        if ($held = $this->heldBatchFileNumbers()) {
+            foreach ($childrenByMother as $motherFileNo => $kids) {
+                $childrenByMother[$motherFileNo] = array_filter(
+                    $kids,
+                    fn ($child) => !isset($held[mb_strtoupper(trim((string) $child))]),
+                    ARRAY_FILTER_USE_KEY
+                );
             }
         }
 
@@ -2593,7 +3053,7 @@ class LandRecommendationController extends Controller
         }
 
         if (!$mothers) {
-            return response()->json(['success' => true, 'mothers' => [], 'count' => 0, 'total' => 0]);
+            return response()->json($empty);
         }
 
         usort($mothers, fn ($a, $b) => strcmp($a['file_number'], $b['file_number']));
@@ -2620,6 +3080,7 @@ class LandRecommendationController extends Controller
 
         return response()->json([
             'success'   => true,
+            'category'  => $category,
             'mothers'   => $mothers,
             'count'     => count($mothers),
             'matched'   => $matched,
@@ -2702,7 +3163,7 @@ class LandRecommendationController extends Controller
             // ticked with batch mode), so Direct / Conversion is live and has to be
             // saved — print() routes on it once the application type is stood down.
             'type'               => 'nullable|string',
-            'application_date'   => 'required|date',
+            'application_date'   => self::APPLICATION_DATE_RULE,
             'meeting_date'       => 'nullable|date',
             'effective_date'     => 'nullable|date',
             'term'               => 'nullable|string',
@@ -2889,7 +3350,8 @@ class LandRecommendationController extends Controller
         }
 
         try {
-            $validated = $request->validate($this->batchRules($kind));
+            $validated = $request->validate($this->batchRules($kind), self::SUBDIVISION_TEMPLATE_MESSAGES);
+            $validated = \App\Support\BatchPlotSize::validate($validated);
         } catch (ValidationException $e) {
             RecLog::warning('Batch rejected by validation', [
                 'batch_kind'     => $kind,
@@ -2901,6 +3363,27 @@ class LandRecommendationController extends Controller
         }
 
         $mother = trim((string) ($validated['batch_mother_file_no'] ?? ''));
+
+        // Files on hold (config/land_recommendations.php) cannot be saved, even when a
+        // draft captured before the hold still carries them.
+        $held = $this->heldBatchFileNumbers();
+        $onHold = $held ? array_values(array_filter(
+            array_map(fn ($c) => trim((string) ($c['file_number'] ?? '')), $validated['children']),
+            fn ($f) => isset($held[mb_strtoupper($f)])
+        )) : [];
+        if ($onHold) {
+            RecLog::warning('Batch blocked by held files', [
+                'mother_file_no' => $mother,
+                'draft_key'      => $validated['draft_key'] ?? null,
+                'held_count'     => count($onHold),
+            ]);
+
+            throw ValidationException::withMessages([
+                'children' => count($onHold) . ' of these files are on hold until their lineage is confirmed ('
+                    . implode(', ', array_slice($onHold, 0, 5)) . (count($onHold) > 5 ? ', …' : '')
+                    . '). Press Reload to drop them from the batch, then save again.',
+            ]);
+        }
 
         // Same rule as the single-record path: a file number may not carry two
         // recommendations. Reported for the whole batch at once so the user fixes
@@ -2941,9 +3424,11 @@ class LandRecommendationController extends Controller
         if ($kind === 'subdivision') {
             // The mother is both the lineage link and what groups the batch, and
             // num_plots is the size of the split — none of which a regular batch has.
+            // The application type is the mother category the batch was loaded under
+            // (Plot Subdivision unless another one from MOTHER_CATEGORIES was picked).
             $common['old_file_number']      = $mother;
             $common['batch_mother_file_no'] = $mother;
-            $common['application_type']     = 'Plot Subdivision';
+            $common['application_type']     = $this->motherCategory($validated['application_type'] ?? null);
             $common['num_plots']            = (string) count($validated['children']);
         }
 
@@ -3246,7 +3731,8 @@ class LandRecommendationController extends Controller
 
         $kind = $request->input('batch_kind') === 'regular' ? 'regular' : 'subdivision';
 
-        $validated = $request->validate($this->batchRules($kind));
+        $validated = $request->validate($this->batchRules($kind), self::SUBDIVISION_TEMPLATE_MESSAGES);
+        $validated = \App\Support\BatchPlotSize::validate($validated, $existing);
 
         // Same truncation guard as the capture path — see storeBatch().
         $expected = (int) ($validated['children_expected'] ?? 0);
@@ -3290,6 +3776,12 @@ class LandRecommendationController extends Controller
         $common['use_standard_template']  = $request->boolean('use_standard_template');
         $common['updated_by']             = Auth::id();
 
+        // Compared by day against the date the form opened with. A form that does
+        // not send it counts as unchanged, which is how issued files always behaved.
+        $loadedDate = trim((string) $request->input('application_date_loaded', ''));
+        $applicationDateEdited = $request->has('application_date_loaded')
+            && \Illuminate\Support\Carbon::parse($validated['application_date'])->toDateString() !== $loadedDate;
+
         // Files posted that are not yet in the batch — they join it.
         $incomingKeys = collect($validated['children'])->map(fn ($c) => $key($c['file_number']))->unique()->values();
         $joining      = $incomingKeys->reject(fn ($k) => $byFile->has($k))->count();
@@ -3306,7 +3798,9 @@ class LandRecommendationController extends Controller
         if ($kind === 'subdivision') {
             $common['old_file_number']      = $mother;
             $common['batch_mother_file_no'] = $mother;
-            $common['application_type']     = 'Plot Subdivision';
+            // An edit posts '__edit_batch__' rather than a type, so the batch keeps the
+            // category it was captured under.
+            $common['application_type']     = $this->motherCategory($existing->first()->application_type);
             // The lower table is the whole saved batch on this pass: additions
             // join it and rows moved back to Remaining Records leave it.
             $common['num_plots']            = (string) $incomingKeys->count();
@@ -3384,6 +3878,7 @@ class LandRecommendationController extends Controller
                 }
 
                 $record = $byFile->get($key($child['file_number']));
+                $recordStateBefore = $record ? $this->recordStateSnapshot($record) : null;
 
                 if ($record) {
                     // An issued RoFO may be corrected from a reopened batch, but
@@ -3391,10 +3886,22 @@ class LandRecommendationController extends Controller
                     // blank over a value, and nothing equal to what is stored.
                     // The form posts a per-file condition for these rows only when
                     // the officer changed it, so a field left alone is never sent.
+                    // Application Date is the one batch-wide exception: there is one
+                    // box for the whole batch, so a change to it is meant for all.
                     if ($record->rofo_status === LandRecommendation::ROFO_GENERATED) {
+                        if ($applicationDateEdited) {
+                            $record->application_date = $validated['application_date'];
+                        }
                         if ($this->applyIssuedBatchCorrections($record, $posted, $child, $row)) {
                             $record->updated_by = Auth::id();
                             $record->save();
+                            app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+                                'land_recommendation',
+                                (int) $record->id,
+                                (string) $record->file_number,
+                                $recordStateBefore,
+                                $this->recordStateSnapshot($record)
+                            );
                             $this->propagateToFileSources($record);
                             $updated++;
                         }
@@ -3408,6 +3915,13 @@ class LandRecommendationController extends Controller
                     }
                     $record->fill($row);
                     $record->save();
+                    app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+                        'land_recommendation',
+                        (int) $record->id,
+                        (string) $record->file_number,
+                        $recordStateBefore,
+                        $this->recordStateSnapshot($record)
+                    );
                     // Only what this save actually moved reaches the registers —
                     // the service takes its diff from the save itself, so the
                     // is-anything-dirty gate that used to stand here is now part
@@ -3750,11 +4264,340 @@ class LandRecommendationController extends Controller
         }
     }
 
+    /**
+     * Fields the RofO / Recommendation tables may edit in place, and how each is
+     * cleaned before saving. Two of them are composite: Land Use / Purpose is a land
+     * use plus a purpose (or an "Other" purpose), and Location is District + LGA, from
+     * which the location text is rebuilt exactly as the Edit form builds it. The file
+     * number, which ties the record to the register, still goes through the full Edit.
+     *
+     * kind: text | money | charge | land_use_purpose | location
+     */
+    private const INLINE_FIELDS = [
+        'plot_number'        => ['label' => 'Plot No.',          'kind' => 'text',  'required' => false, 'max' => 191],
+        'layout_plan_no'     => ['label' => 'Layout Plan No.',   'kind' => 'text',  'required' => false, 'max' => 191],
+        'applicant_name'     => ['label' => 'Applicant Name',    'kind' => 'text',  'required' => true,  'max' => 255],
+        'applicant_address'  => ['label' => 'Applicant Address', 'kind' => 'text',  'required' => true,  'max' => 500],
+        'applicant_phone'    => ['label' => 'Phone',             'kind' => 'phone', 'required' => true,  'max' => 30],
+        'term'               => ['label' => 'Term',              'kind' => 'text',  'required' => false, 'max' => 191],
+        'development_period' => ['label' => 'Dev. Period',       'kind' => 'text',  'required' => false, 'max' => 191],
+        'ground_rent'        => ['label' => 'Ground Rent',       'kind' => 'money'],
+        'survey_fees'        => ['label' => 'Survey Fees',       'kind' => 'money'],
+        'development_value'  => ['label' => 'Dev. Value',        'kind' => 'money'],
+        'preparation_fees'   => ['label' => 'Prep. Fees',        'kind' => 'money'],
+        'development_charge' => ['label' => 'Dev. Charge',       'kind' => 'charge', 'max' => 255],
+        'land_use_purpose'   => ['label' => 'Land Use / Purpose', 'kind' => 'land_use_purpose'],
+        'location'           => ['label' => 'Location',          'kind' => 'location'],
+    ];
+
+    /**
+     * Inline edit from a RofO / Recommendation table: one field (or one composite
+     * field) of one record per call.
+     *
+     * Saves through the model, then runs the same register propagation as update(),
+     * so a plot number, land use or location corrected here reaches File Indexing,
+     * fileNumber and the MLS register exactly as it would from the Edit form. Gated
+     * as 'edit' on the Letter of Grant (RofO) module by the route name (*update*).
+     */
+    public function inlineUpdate(Request $request, $id)
+    {
+        // Same gate the tables use to show the Edit mode switch (System Admins only
+        // for now), so the route cannot be used by anyone the switch is hidden from.
+        if (!\App\Support\InlineEdit::canEdit()) {
+            return response()->json(['success' => false, 'message' => 'Inline editing is limited to System Admins.'], 403);
+        }
+
+        $field = (string) $request->input('field');
+        $rule  = self::INLINE_FIELDS[$field] ?? null;
+
+        if (!$rule) {
+            return response()->json(['success' => false, 'message' => 'This field cannot be edited here.'], 422);
+        }
+
+        $recommendation = LandRecommendation::findOrFail($id);
+        $recordStateBefore = $this->recordStateSnapshot($recommendation);
+
+        // Whitespace is collapsed; case is left as typed or picked. Plot and plan
+        // numbers are identifiers and keep their exact format.
+        $clean = fn ($v) => preg_replace('/\s+/u', ' ', trim((string) $v));
+        $fail  = fn (string $m) => response()->json(['success' => false, 'message' => $m], 422);
+
+        $changes = [];
+
+        switch ($rule['kind']) {
+            case 'text':
+            case 'phone':
+                $value = $clean($request->input('value', ''));
+                if ($rule['kind'] === 'phone') {
+                    $value = (string) NigerianPhone::normalize($value);
+                }
+                $validator = \Illuminate\Support\Facades\Validator::make(
+                    ['value' => $value],
+                    ['value' => array_merge(
+                        [$rule['required'] ? 'required' : 'nullable', 'string', 'max:' . $rule['max']],
+                        $rule['kind'] === 'phone' ? [new NigerianPhone] : []
+                    )],
+                    [],
+                    ['value' => $rule['label']]
+                );
+                if ($validator->fails()) {
+                    return $fail($validator->errors()->first('value'));
+                }
+                $changes[$field] = $value === '' ? null : $value;
+                break;
+
+            case 'money':
+                // "₦1,250.00" and "1250" both read as 1250; blank clears the field.
+                $raw = str_replace([',', '₦', 'N', ' '], '', $clean($request->input('value', '')));
+                if ($raw === '') {
+                    $changes[$field] = null;
+                    break;
+                }
+                if (!is_numeric($raw) || (float) $raw < 0) {
+                    return $fail($rule['label'] . ' must be an amount, e.g. 1250 or 1,250.00.');
+                }
+                $changes[$field] = round((float) $raw, 2);
+                break;
+
+            case 'charge':
+                // Development charge is a figure on most letters and a word ("NIL",
+                // "As assessed") on some, so both are kept: a figure is stored plain.
+                $value = $clean($request->input('value', ''));
+                $asNumber = str_replace([',', '₦', ' '], '', $value);
+                if ($value !== '' && is_numeric($asNumber)) {
+                    if ((float) $asNumber < 0) {
+                        return $fail('Dev. Charge cannot be negative.');
+                    }
+                    $value = number_format((float) $asNumber, 2, '.', '');
+                }
+                if (mb_strlen($value) > $rule['max']) {
+                    return $fail('Dev. Charge is too long.');
+                }
+                $changes[$field] = $value === '' ? null : $value;
+                break;
+
+            case 'land_use_purpose':
+                $landUse = LandUse::find((int) $request->input('land_use_id'));
+                if (!$landUse) {
+                    return $fail('Pick a land use.');
+                }
+                $purposeId = (string) $request->input('purpose_id', '');
+                if ($purposeId === 'other') {
+                    $other = $clean($request->input('purpose_other', ''));
+                    if ($other === '') {
+                        return $fail('Specify the purpose, or pick one from the list.');
+                    }
+                    if (mb_strlen($other) > 191) {
+                        return $fail('The purpose is too long.');
+                    }
+                    $changes += ['purpose_id' => null, 'purpose_of_clause' => $other];
+                } elseif ($purposeId !== '') {
+                    $purpose = Purpose::find((int) $purposeId);
+                    if (!$purpose) {
+                        return $fail('That purpose no longer exists.');
+                    }
+                    if ((int) $purpose->landuseid !== (int) $landUse->id) {
+                        return $fail($purpose->name . ' is not a ' . $landUse->landuse . ' purpose.');
+                    }
+                    $changes += ['purpose_id' => $purpose->id, 'purpose_of_clause' => $purpose->name];
+                } else {
+                    return $fail('Pick a purpose.');
+                }
+                $changes += ['land_use_id' => $landUse->id, 'land_use' => $landUse->landuse];
+                break;
+
+            case 'location':
+                $district = $clean($request->input('district', ''));
+                $lga      = $clean($request->input('lga', ''));
+                if ($district === '' || $lga === '') {
+                    return $fail('Location needs both a District and an LGA.');
+                }
+                if (mb_strlen($district) > 191 || mb_strlen($lga) > 191) {
+                    return $fail('District or LGA is too long.');
+                }
+                $changes += [
+                    'district' => $district,
+                    'lga'      => $lga,
+                    'location' => self::composeLocation(
+                        $recommendation->street_name, $district, $lga, $recommendation->state ?: 'Kano State'
+                    ),
+                ];
+                break;
+        }
+
+        $old = $recommendation->only(array_keys($changes));
+
+        foreach ($changes as $column => $value) {
+            $recommendation->{$column} = $value;
+        }
+
+        if (!$recommendation->isDirty()) {
+            return response()->json(['success' => true, 'unchanged' => true] + $this->inlineDisplay($recommendation, $field));
+        }
+
+        $recommendation->updated_by = Auth::id();
+        $recommendation->save();
+        $freshRecommendation = $recommendation->fresh();
+        app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+            'land_recommendation',
+            (int) $freshRecommendation->id,
+            (string) $freshRecommendation->file_number,
+            $recordStateBefore,
+            $this->recordStateSnapshot($freshRecommendation)
+        );
+        $recordVersion = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => [(int) $freshRecommendation->id]])['land_recommendation'][(int) $freshRecommendation->id] ?? 1;
+        $latestEdit = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => [(int) $freshRecommendation->id]])['land_recommendation'][(int) $freshRecommendation->id] ?? [];
+
+        // Committed above, so a register that cannot be reached is logged rather than
+        // turned into a failed save — the same stance update() takes.
+        try {
+            $this->propagateToFileSources($recommendation);
+        } catch (\Throwable $e) {
+            RecLog::error('Inline edit saved but propagation failed', [
+                'id'          => $recommendation->id,
+                'file_number' => $recommendation->file_number,
+                'field'       => $field,
+                'error'       => $e->getMessage(),
+            ]);
+        }
+
+        RecLog::info('Recommendation inline edit', [
+            'id'          => $recommendation->id,
+            'file_number' => $recommendation->file_number,
+            'field'       => $field,
+            'old'         => $old,
+            'new'         => $changes,
+            'user_id'     => Auth::id(),
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'print_count' => (int) ($freshRecommendation->rofo_print_count ?? 0),
+            'record_version' => $recordVersion,
+            'record_versions_url' => route('land-recommendations.record-versions', $freshRecommendation->id),
+            'record_updated_by' => $latestEdit['by'] ?? optional(Auth::user())->name,
+            'record_updated_at' => $latestEdit['at'] ?? $freshRecommendation->updated_at,
+            'record_updated_at_display' => !empty($latestEdit['at'] ?? $freshRecommendation->updated_at)
+                ? \Illuminate\Support\Carbon::parse($latestEdit['at'] ?? $freshRecommendation->updated_at)->format('Y-m-d h:i A')
+                : null,
+        ]
+            + $this->inlineDisplay($freshRecommendation, $field));
+    }
+
+    /**
+     * Read-only history for the shared Land Recommendation / RofO record.
+     */
+    public function recordVersions($id)
+    {
+        $recommendation = LandRecommendation::findOrFail($id);
+
+        try {
+            return response()->json([
+                'success' => true,
+                'versions' => app(\App\Services\RecordVersions\FcRecordVersions::class)
+                    ->versions('land_recommendation', (int) $recommendation->id),
+            ]);
+        } catch (\Throwable $e) {
+            RecLog::error('Recommendation record state history failed', [
+                'id' => (int) $recommendation->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json(['success' => false, 'message' => 'Could not load the record history.'], 500);
+        }
+    }
+
+    private function recordStateSnapshot(LandRecommendation $rec): array
+    {
+        return [
+            'file_number' => (string) ($rec->file_number ?? ''),
+            'applicant_name' => (string) ($rec->applicant_name ?? ''),
+            'applicant_phone' => (string) ($rec->applicant_phone ?? ''),
+            'applicant_address' => (string) ($rec->applicant_address ?? ''),
+            'land_use_purpose' => (string) ($rec->landuse_purpose ?? ''),
+            'location' => (string) ($rec->display_location ?? $rec->location ?? ''),
+            'plot_number' => (string) ($rec->plot_number ?? ''),
+            'layout_plan_no' => (string) ($rec->layout_plan_no ?? ''),
+            'term' => (string) ($rec->term ?? ''),
+            'ground_rent' => (string) ($rec->ground_rent ?? ''),
+            'development_period' => (string) ($rec->development_period_label ?? $rec->development_period ?? ''),
+            'survey_fees' => (string) ($rec->survey_fees ?? ''),
+            'development_value' => (string) ($rec->development_value ?? ''),
+            'preparation_fees' => (string) ($rec->preparation_fees ?? ''),
+            'development_charge' => (string) ($rec->development_charge ?? ''),
+            'status' => (string) ($rec->status ?? ''),
+            'rofo_status' => (string) ($rec->rofo_status ?? ''),
+            '_created_by' => (string) ($rec->created_by ?? ''),
+            '_created_at' => $rec->created_at ?? null,
+        ];
+    }
+
+    /**
+     * What a table cell shows after an inline save, and the raw value the editor
+     * reopens with. Composite fields send their parts back as JSON.
+     */
+    private function inlineDisplay(LandRecommendation $rec, string $field): array
+    {
+        $money = fn ($v) => $v === null || $v === '' ? '' : number_format((float) $v, 2, '.', '');
+
+        switch (self::INLINE_FIELDS[$field]['kind']) {
+            case 'money':
+                return ['value' => $money($rec->{$field}), 'display' => '₦' . number_format((float) $rec->{$field}, 2)];
+            case 'charge':
+                $v = (string) ($rec->development_charge ?? '');
+                return ['value' => $v, 'display' => is_numeric($v) ? '₦' . number_format((float) $v, 2) : ($v !== '' ? $v : '₦0.00')];
+            case 'land_use_purpose':
+                return [
+                    'value' => json_encode([
+                        'land_use_id'   => $rec->land_use_id,
+                        'purpose_id'    => $rec->purpose_id,
+                        'purpose_text'  => (string) $rec->purpose_of_clause,
+                    ]),
+                    'display' => $rec->landuse_purpose,
+                ];
+            case 'location':
+                return [
+                    'value'   => json_encode(['district' => (string) $rec->district, 'lga' => (string) $rec->lga]),
+                    'display' => $rec->display_location,
+                ];
+            default:
+                $out = ['value' => (string) $rec->{$field}, 'display' => (string) $rec->{$field}];
+                // Tables that show "2 years" rather than "2" (data-display="label").
+                if ($field === 'development_period') {
+                    $out['display_label'] = $rec->development_period_label;
+                }
+                return $out;
+        }
+    }
+
+    /**
+     * The location text, built the way the Edit form builds it (land_recommendations.js
+     * buildLocation): street, district, LGA, state, space-separated, skipping a part
+     * that repeats the one before it ("Dawakin Kudu Dawakin Kudu"). Never the plot.
+     */
+    private static function composeLocation(?string $street, ?string $district, ?string $lga, ?string $state): string
+    {
+        $parts = [];
+        $last  = null;
+        foreach ([$street, $district, $lga, $state] as $part) {
+            $part = trim((string) $part);
+            if ($part === '' || mb_strtolower($part) === $last) {
+                continue;
+            }
+            $parts[] = $part;
+            $last    = mb_strtolower($part);
+        }
+        return implode(' ', $parts);
+    }
+
     public function update(Request $request, $id)
     {
         $this->clearTpNoPlaceholder($request);
 
         $recommendation = LandRecommendation::findOrFail($id);
+        $recordStateBefore = $this->recordStateSnapshot($recommendation);
 
         $request->merge([
             'applicant_phone' => NigerianPhone::normalize($request->input('applicant_phone')),
@@ -3808,7 +4651,7 @@ class LandRecommendationController extends Controller
             'development_value' => 'nullable|numeric',
             'development_charge' => 'nullable|string',
             'tracking_id' => 'nullable|string',
-            'application_date' => 'required|date',
+            'application_date' => self::APPLICATION_DATE_RULE,
             'applicant_address' => 'required|string|max:500',
             'applicant_phone' => ['required', 'string', 'max:30', new NigerianPhone],
             'edit_reason' => 'nullable|string',
@@ -3890,10 +4733,41 @@ class LandRecommendationController extends Controller
         // form learned to recognise a file matched on the Match OP page carries the
         // flag as 0, and re-opening it is the repair: the card sets the hidden inputs
         // again and this writes them. It never CLEARS the flag — a form posting 0 for
-        // any other reason leaves a flagged record flagged.
+        // any other reason leaves a flagged record flagged. The one exception follows:
+        // a save with Use Subdivision Template = No (user, 2026-11-10).
         $this->applyExistingRecommendationMode($request, $validated);
 
+        // Saved with Use Subdivision Template = No, the record leaves Mother Recommendations
+        // for the regular tabs, approved or not and letter uploaded or not (user, 2026-11-10).
+        // An OP-matched record sits there on is_existing_recommendation alone, so the No
+        // clears that flag as well, and the row takes the regular menu (White Copy, Print
+        // Manager). The uploaded letter stays on the record.
+        $existingBefore = (bool) $recommendation->is_existing_recommendation;
+        if (! $validated['use_subdivision_template']
+            && ($existingBefore || ! empty($validated['is_existing_recommendation']))) {
+            $validated['is_existing_recommendation'] = false;
+        }
+
+        // Said in the log because the row keeps no history of it: it decides whether the
+        // file sits under Mother Recommendations, and "I chose No" cannot otherwise be checked.
+        RecLog::info('Single recommendation edit: Use Subdivision Template', [
+            'id'     => $recommendation->id,
+            'file_number' => $recommendation->file_number,
+            'before' => (bool) $recommendation->use_subdivision_template,
+            'after'  => $validated['use_subdivision_template'],
+            'existing_recommendation_before' => $existingBefore,
+            'existing_recommendation_after'  => (bool) ($validated['is_existing_recommendation'] ?? $existingBefore),
+        ]);
+
         $recommendation->update($validated);
+        $recommendation = $recommendation->fresh();
+        app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+            'land_recommendation',
+            (int) $recommendation->id,
+            (string) $recommendation->file_number,
+            $recordStateBefore,
+            $this->recordStateSnapshot($recommendation)
+        );
 
         // A correction keyed on the letter — plot number, district, LGA, the full
         // location — is a correction to the FILE, and the registers the capture form
@@ -4000,8 +4874,15 @@ class LandRecommendationController extends Controller
      */
     private function subdivisionTemplatesMissingMotherRecommendation(array $ids): array
     {
+        // Also any single record captured under an Application Type with a mother /
+        // old file number (Regrant, Merger, Reinstatement, ...): it inherits the
+        // mother file's signed Brief Recommendation the same way, and files it under
+        // the same per-record key. See LandRecommendationBatchDocumentController.
         $records = LandRecommendation::whereIn('id', $ids)
-            ->where('use_subdivision_template', 1)
+            ->where(function ($q) {
+                $q->where('use_subdivision_template', 1)
+                  ->orWhere(fn ($d) => $this->derivedSingleRecord($d));
+            })
             ->get(['id', 'file_number', 'old_file_number']);
 
         $missing = [];
@@ -4165,6 +5046,88 @@ class LandRecommendationController extends Controller
      * both approval endpoints so a child approved one at a time from the main list
      * is held to the same rule as "Approve all".
      */
+    /**
+     * A record outside any batch that was captured under an Application Type and
+     * names its mother / old file. Public-static twin in the batch document
+     * controller: LandRecommendation::derivedSingleRecordScope().
+     */
+    private function derivedSingleRecord($query)
+    {
+        return LandRecommendation::derivedSingleRecordScope($query);
+    }
+
+    /**
+     * Run the mother-recommendation gate, honouring a Supper Admin override.
+     *
+     * Returns a 422 response when the approval must stop, or null to go on. A
+     * Supper Admin who sends override_reason (at least 10 characters) approves past
+     * the gate; the override is written onto every record it let through, so the
+     * register can say which approvals had no signed brief behind them. Everyone
+     * else is refused as before, and a Supper Admin is told the override exists.
+     */
+    private function motherGateOrOverride(Request $request, array $ids)
+    {
+        $blocked = $this->motherRecommendationGate($ids);
+
+        if (!$blocked) {
+            return null;
+        }
+
+        $canOverride = Auth::user()?->assign_role === 'Supper Admin';
+        $reason = trim((string) $request->input('override_reason', ''));
+
+        if (!$canOverride || $reason === '') {
+            return response()->json([
+                'success'      => false,
+                'message'      => $blocked,
+                'can_override' => $canOverride,
+            ], 422);
+        }
+
+        if (mb_strlen($reason) < 10) {
+            return response()->json([
+                'success'      => false,
+                'message'      => 'Give a reason of at least 10 characters for approving without the signed Brief Recommendation.',
+                'can_override' => true,
+            ], 422);
+        }
+
+        // Stamped by stampBriefOverride() once the approval has actually happened,
+        // so a record refused by a later gate is not marked as overridden.
+        $this->briefOverrideReason = mb_substr($reason, 0, 500);
+
+        RecLog::warning('Approval gate overridden — no signed brief recommendation', [
+            'ids'     => implode(', ', array_slice($ids, 0, 40)),
+            'count'   => count($ids),
+            'user_id' => Auth::id(),
+            'reason'  => $reason,
+            'blocked' => $blocked,
+        ]);
+
+        return null;
+    }
+
+    /** Set by motherGateOrOverride() when a Supper Admin overrides; read once the approval is written. */
+    private ?string $briefOverrideReason = null;
+
+    /** Record the override on the records this request just approved. */
+    private function stampBriefOverride(array $ids): void
+    {
+        if ($this->briefOverrideReason === null) {
+            return;
+        }
+
+        DB::connection('sqlsrv')->table('land_recommendations')
+            ->whereIn('id', $ids)
+            ->where('status', LandRecommendation::STATUS_APPROVED)
+            ->whereNull('brief_rec_override_at')
+            ->update([
+                'brief_rec_override_by'     => Auth::id(),
+                'brief_rec_override_at'     => now(),
+                'brief_rec_override_reason' => $this->briefOverrideReason,
+            ]);
+    }
+
     private function motherRecommendationGate(array $ids): ?string
     {
         $missing = $this->batchesMissingMotherRecommendation($ids)
@@ -4183,22 +5146,23 @@ class LandRecommendationController extends Controller
         ]);
 
         return count($missing) === 1
-            ? 'The mother recommendation for ' . $mothers . ' has not been uploaded yet. '
+            ? 'The signed Brief Recommendation for the mother file ' . $mothers . ' has not been uploaded yet. '
                 . 'Upload it from the batch or record menu first — these files inherit that letter, '
                 . 'so approving them now would leave records pointing at nothing.'
-            : 'These have no mother recommendation uploaded yet: ' . $mothers . '. '
+            : 'These have no signed Brief Recommendation uploaded for their mother file yet: ' . $mothers . '. '
                 . 'Upload each one from its batch or record menu before approving.';
     }
 
-    public function approve($id)
+    public function approve(Request $request, $id)
     {
         $recommendation = LandRecommendation::findOrFail($id);
 
-        // Held to the same rule as "Approve all": a child of a subdivision batch
-        // cannot be approved before the mother's letter is on file, however it is
-        // approached.
-        if ($blocked = $this->motherRecommendationGate([$recommendation->id])) {
-            return response()->json(['success' => false, 'message' => $blocked], 422);
+        // Held to the same rule as "Approve all": a child of a mother-file batch (or
+        // a single derived record) cannot be approved before the mother's signed
+        // Brief Recommendation is on file, however it is approached — short of a
+        // Supper Admin override.
+        if ($response = $this->motherGateOrOverride($request, [$recommendation->id])) {
+            return $response;
         }
 
         // Same for a record that stands for a letter already approved on paper: the
@@ -4211,6 +5175,7 @@ class LandRecommendationController extends Controller
             'status' => LandRecommendation::STATUS_APPROVED,
             'approved_at' => now()
         ]);
+        $this->stampBriefOverride([$recommendation->id]);
 
         $generated = $this->generateRofosForBatchMembers([$recommendation->id]);
 
@@ -4235,8 +5200,8 @@ class LandRecommendationController extends Controller
     {
         $ids = $request->validate(['ids' => 'required|array', 'ids.*' => 'integer'])['ids'];
 
-        if ($blocked = $this->motherRecommendationGate($ids)) {
-            return response()->json(['success' => false, 'message' => $blocked], 422);
+        if ($response = $this->motherGateOrOverride($request, $ids)) {
+            return $response;
         }
 
         if ($blocked = $this->approvedLetterGate($ids)) {
@@ -4246,6 +5211,7 @@ class LandRecommendationController extends Controller
         $count = LandRecommendation::whereIn('id', $ids)
             ->where('status', LandRecommendation::STATUS_PENDING)
             ->update(['status' => LandRecommendation::STATUS_APPROVED, 'approved_at' => now()]);
+        $this->stampBriefOverride($ids);
 
         $generated = $this->generateRofosForBatchMembers($ids);
 
@@ -4398,27 +5364,10 @@ class LandRecommendationController extends Controller
     {
         $recommendation = LandRecommendation::findOrFail($id);
 
-        // A file whose Occupancy Permit was matched keeps the recommendation it was
-        // already granted on paper — the scan uploaded against the record IS its
-        // letter, and the record exists to carry it, not to replace it. Printing
-        // here would mint a fresh security serial and put a second, KLAES-issued
-        // recommendation on a file that already has one.
-        //
-        // The white copy comes through this same method, so the proof is refused
-        // with the official print rather than separately. The RofO is untouched:
-        // it prints from LandRofoController on its own route, which is the document
-        // these records are captured to produce.
-        if ($recommendation->is_existing_recommendation) {
-            RecLog::warning('Recommendation print refused — file keeps its extant letter', [
-                'id'          => $recommendation->id,
-                'file_number' => $recommendation->file_number,
-                'white_copy'  => (bool) view()->shared('isWhiteCopy', false),
-            ]);
-
-            abort(403, 'No recommendation is printed for ' . $recommendation->file_number
-                . '. Its Occupancy Permit was matched, so this record stands for the recommendation '
-                . 'already approved on paper — open "View approved recommendation" on the record to read it.');
-        }
+        // A file whose Occupancy Permit was matched (is_existing_recommendation) used
+        // to be refused here, on the view that its paper letter stood in for a
+        // printed one. Lands asked for the saved record to print like any other
+        // (2026-10-08), so it does; the uploaded scan stays on the record alongside.
 
         $isOssRecommendation = strtoupper((string) ($recommendation->type ?? '')) === 'OSS';
 

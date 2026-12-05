@@ -46,4 +46,13 @@ class ProductionSafetyTest extends TestCase
 
         DB::connection('sqlsrv')->statement('DELETE FROM users WHERE id = -999999');
     }
+
+    // The survey geodatabase (KLAES_GDB, 2026-11-27) is live too: same driver, same read-only guard.
+    public function test_gdb_connection_blocks_writes(): void
+    {
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Blocked STATEMENT');
+
+        DB::connection('gdb')->statement('DELETE FROM gdb_versions WHERE id = -999999');
+    }
 }

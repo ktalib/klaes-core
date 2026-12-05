@@ -21,3 +21,11 @@
 .phpunit.result.cache
 /npm-debug.log
 /yarn-error.log
+
+# Imagery map tiles made by resources/gis/make_tiles.py (GBs, not code)
+/public/tiles
+# The cadastral sheets' tiles (resources/gis/make_sheet_tiles.py), behind sign-in since 2026-12-01
+/storage/app/gis-tiles/cadastral-sheets/
+
+# Desktop installers are too big for GitHub (100 MB limit); they stay on the server only.
+/storage/app/desktop-releases/*.exe

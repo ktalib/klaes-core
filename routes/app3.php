@@ -64,6 +64,7 @@ use App\Http\Controllers\KangisPrintLabelController;
 use App\Http\Controllers\SltrPrintLabelController;
 use App\Http\Controllers\StPrintLabelController;
 use App\Http\Controllers\DcivPrintLabelController;
+use App\Http\Controllers\PrintLabelQrExportController;
 use App\Http\Controllers\LegalSearchTokenController;
 use App\Http\Controllers\MortgageController;
 use App\Http\Controllers\SurrenderReleaseController;
@@ -98,7 +99,7 @@ Route::post('land-recommendations/client-log', [\App\Http\Controllers\LandRecomm
 Route::middleware(['auth'])->group(function () {
 
     Route::get('/consolidated-reports/{report}', [\App\Http\Controllers\ConsolidatedReportController::class, 'export'])
-        ->where('report', 'bill-balance|valuation|consent|st-fc|st-commissioning|st-applications|st-rofo|sltr-rofo')
+        ->where('report', 'bill-balance|valuation|consent|st-fc|st-commissioning|st-applications|st-rofo|sltr-rofo|legal-search')
         ->name('consolidated-reports.export');
 
     // Mortgage Table Routes
@@ -200,6 +201,8 @@ Route::middleware(['auth'])->group(function () {
 
     Route::prefix('scan-uploads/api')->name('scan-uploads.api.')->group(function () {
         Route::get('/indexed-files/quick', [ScanUploadsIndexedFilesController::class, 'quick'])->name('indexed-files.quick');
+        // Survey Registry: a GKN / CO file picked in the global selector, indexed on first use (2026-10-30).
+        Route::post('/indexed-files/survey', [ScanUploadsIndexedFilesController::class, 'survey'])->name('indexed-files.survey');
     });
 
     Route::prefix('manual-attendance')->name('manual-attendance.')->group(function () {
@@ -246,6 +249,7 @@ Route::middleware(['auth'])->group(function () {
 
     // DCIV Generation Routes
     Route::prefix('dciv/generation')->name('dciv-generation.')->group(function () {
+        Route::delete('/{id}/master-delete', [\App\Http\Controllers\DcivMasterDeleteController::class, 'destroy'])->name('master-delete');
         Route::get('/', [DcivGenerationController::class, 'index'])->name('index');
         Route::get('/data', [DcivGenerationController::class, 'data'])->name('data');
         Route::get('/available', [DcivGenerationController::class, 'getAvailableDciv'])->name('available');
@@ -283,6 +287,7 @@ Route::middleware(['auth'])->group(function () {
     Route::prefix('lands-one-stop-shop')->name('lands-one-stop-shop.')->group(function () {
         // Specific routes first (before {id} wildcard)
         Route::get('/applications/op-resettlement', [OpResettlementApplicationController::class, 'index'])->name('applications.index');
+        Route::get('/applications/op-resettlement/versions/{entity}/{id}', [OpResettlementApplicationController::class, 'recordVersions'])->name('applications.record-versions')->where(['entity' => 'oss_pra|oss_ic', 'id' => '[0-9]+']);
         Route::put('/applications/op-resettlement/{id}/update-land-use', [OpResettlementApplicationController::class, 'updateLandUse'])->name('applications.update-land-use')->where('id', '[0-9]+');
         Route::put('/applications/op-resettlement/{id}/update-details', [OpResettlementApplicationController::class, 'updateDetails'])->name('applications.update-details')->where('id', '[0-9]+|pra-[0-9]+|ic-[0-9]+');
         Route::get('/applications/op-resettlement/pra-transactions', [OpResettlementApplicationController::class, 'praTransactions'])->name('applications.pra-transactions');
@@ -355,6 +360,8 @@ Route::middleware(['auth'])->group(function () {
         Route::post('/{id}/generate-recommendation', [PlotExtensionController::class, 'generateRecommendation'])->name('generate-recommendation')->where('id', '[0-9]+');
         Route::get('/{id}/print-recommendation', [PlotExtensionController::class, 'printRecommendation'])->name('print-recommendation')->where('id', '[0-9]+');
         Route::post('/{id}/knupda', [PlotExtensionController::class, 'updateKnupda'])->name('knupda')->where('id', '[0-9]+');
+        // File Commissioning (Extension File) links the approved application for the file.
+        Route::get('/find-by-file/{fileNumber}', [PlotExtensionController::class, 'findByFileNo'])->name('find-by-file');
         Route::get('/{id}', [PlotExtensionController::class, 'show'])->name('show')->where('id', '[0-9]+');
         Route::put('/{id}', [PlotExtensionController::class, 'update'])->name('update')->where('id', '[0-9]+');
         Route::delete('/{id}', [PlotExtensionController::class, 'destroy'])->name('destroy')->where('id', '[0-9]+');
@@ -375,6 +382,8 @@ Route::middleware(['auth'])->group(function () {
         // need. POST rather than PUT: the form carries file uploads, so it is multipart.
         Route::post('/{id}/update', [PlotSubdivisionController::class, 'update'])->name('update')->where('id', '[0-9]+');
         Route::get('/find-by-file/{fileNumber}', [PlotSubdivisionController::class, 'findByFileNo'])->name('find-by-file');
+        // One Subdivision per mother file (2026-12-02): the form asks as soon as the file is picked.
+        Route::get('/check-duplicate', [PlotSubdivisionController::class, 'checkDuplicate'])->name('check-duplicate');
         Route::delete('/{id}', [PlotSubdivisionController::class, 'destroy'])->name('destroy')->where('id', '[0-9]+');
     });
 
@@ -418,6 +427,8 @@ Route::middleware(['auth'])->group(function () {
     Route::prefix('duplex-parcel-update')->name('duplex-parcel-update.')->group(function () {
         Route::get('/', [DuplexParcelUpdateController::class, 'index'])->name('index');
         Route::post('/', [DuplexParcelUpdateController::class, 'store'])->name('store');
+        // Is this file already on an open duplex? Asked as the source file is picked.
+        Route::get('/open-for', [DuplexParcelUpdateController::class, 'openFor'])->name('open-for');
         Route::get('/{id}', [DuplexParcelUpdateController::class, 'show'])->name('show')->where('id', '[0-9]+');
         Route::post('/{id}/stages/{stageId}', [DuplexParcelUpdateController::class, 'saveStage'])->name('save-stage')->where(['id' => '[0-9]+', 'stageId' => '[0-9]+']);
         Route::post('/{id}/stages/{stageId}/reject', [DuplexParcelUpdateController::class, 'rejectStage'])->name('reject-stage')->where(['id' => '[0-9]+', 'stageId' => '[0-9]+']);
@@ -456,6 +467,8 @@ Route::middleware(['auth'])->group(function () {
      */
     Route::prefix('master-jsi')->name('master-jsi.')->group(function () {
         Route::get('/', [MasterJsiController::class, 'index'])->name('index');
+        // PP Director / PS desk: every Master JSI created, decided from the row menu.
+        Route::get('/approvals', [MasterJsiController::class, 'approvals'])->name('approvals');
         Route::get('/create', [MasterJsiController::class, 'create'])->name('create');
         Route::get('/resolve-subject', [MasterJsiController::class, 'resolveSubject'])->name('resolve-subject');
         Route::get('/coordinates', [MasterJsiController::class, 'coordinates'])->name('coordinates');
@@ -478,10 +491,20 @@ Route::middleware(['auth'])->group(function () {
 
     Route::prefix('loss-of-document')->name('loss-of-document.')->group(function () {
         Route::get('/', [LossOfDocumentController::class, 'index'])->name('index');
+        Route::get('/op-search', [LossOfDocumentController::class, 'opSearch'])->name('op-search');
         Route::post('/', [LossOfDocumentController::class, 'store'])->name('store');
         Route::get('/{id}', [LossOfDocumentController::class, 'show'])->name('show')->where('id', '[0-9]+');
         Route::put('/{id}', [LossOfDocumentController::class, 'update'])->name('update')->where('id', '[0-9]+');
         Route::delete('/{id}', [LossOfDocumentController::class, 'destroy'])->name('destroy')->where('id', '[0-9]+');
+    });
+
+    Route::prefix('oss-loss-of-document')->name('oss-loss-of-document.')->group(function () {
+        Route::get('/', [\App\Http\Controllers\LandsOneStopShop\OssLossOfDocumentController::class, 'index'])->name('index');
+        Route::get('/op-search', [\App\Http\Controllers\LandsOneStopShop\OssLossOfDocumentController::class, 'opSearch'])->name('op-search');
+        Route::post('/', [\App\Http\Controllers\LandsOneStopShop\OssLossOfDocumentController::class, 'store'])->name('store');
+        Route::get('/{id}', [\App\Http\Controllers\LandsOneStopShop\OssLossOfDocumentController::class, 'show'])->name('show')->where('id', '[0-9]+');
+        Route::put('/{id}', [\App\Http\Controllers\LandsOneStopShop\OssLossOfDocumentController::class, 'update'])->name('update')->where('id', '[0-9]+');
+        Route::delete('/{id}', [\App\Http\Controllers\LandsOneStopShop\OssLossOfDocumentController::class, 'destroy'])->name('destroy')->where('id', '[0-9]+');
     });
 
     // Document Verification console + its verify endpoint.
@@ -604,7 +627,25 @@ Route::middleware(['auth'])->group(function () {
         // Bulk CSV import for Subdivision child plots / Merger source plots
         Route::get('/csv-template', [ManualFileLinkageController::class, 'downloadCsvTemplate'])->name('csv-template');
         Route::post('/csv-import', [ManualFileLinkageController::class, 'bulkImportCsv'])->name('csv-import');
+        // Import by Range: PREFIX-FROM … PREFIX-TO treated as a CSV of file numbers
+        Route::get('/range-prefixes', [ManualFileLinkageController::class, 'rangePrefixes'])->name('range-prefixes');
+        Route::post('/range-import', [ManualFileLinkageController::class, 'rangeImport'])->name('range-import');
     });
+
+    // Read-only registers: Parcel Update + Advance (Duplex) + Legacy, one per type.
+    Route::get('parcel-register/{type}', [\App\Http\Controllers\Deeds\ParcelUpdate\ParcelRegisterController::class, 'index'])
+        ->where('type', 'subdivision|merger|extension|change-of-purpose')
+        ->name('parcel-register.index');
+
+    // Master Delete on the six Parcel Update listings (Super Admin; also takes approved
+    // records, never commissioned ones). See App\Services\ParcelUpdateMasterDelete.
+    Route::delete('parcel-update/{type}/{id}/master-delete', \App\Http\Controllers\Deeds\ParcelUpdate\ParcelUpdateMasterDeleteController::class)
+        ->where(['type' => 'subdivision|merger|separation|extension|change-of-purpose|duplex', 'id' => '[0-9]+'])
+        ->name('parcel-update.master-delete');
+
+    // "File Already Decommissioned Before" check shared by the SPU / APU / Legacy Parcel Update forms
+    Route::get('parcel-update/decommissioned-before', \App\Http\Controllers\DecommissionedBeforeController::class)
+        ->name('parcel-update.decommissioned-before');
 
     // Match Existing FileNo (MLSFileNo) Routes
     Route::prefix('mls-file-no-matching')->name('mls-file-no-matching.')->group(function () {
@@ -659,14 +700,35 @@ Route::middleware(['auth'])->group(function () {
             Route::get('/planning-recommendation/{applicationId}/approval', [ConversionPlanningRecommendationController::class, 'approvalPage'])->name('planning-recommendation.approval');
         });
 
+        // SLTR Applications: copy of the Conversion Planning Recommendation screens, on
+        // sltr_joint_site_inspection_reports (Schedule of Payment and Memo on hold).
+        Route::prefix('sltr')->name('sltr.')->controller(\App\Http\Controllers\SltrPlanningRecommendationController::class)->group(function () {
+            Route::get('/planning-recommendation', 'index')->name('planning-recommendation');
+            Route::get('/planning-recommendation/data', 'getData')->name('planning-recommendation.data');
+            Route::get('/planning-recommendation/{applicationId}/approval', 'approvalPage')->name('planning-recommendation.approval');
+            Route::get('/recommendation/{applicationId}/print', 'printRecommendation')->name('recommendation.print');
+            Route::get('/jsi/file-options', 'jsiFileOptions')->name('jsi.file-options');
+            Route::post('/jsi', 'storeJsi')->name('jsi.store');
+            Route::post('/jsi/approve', 'approveJsi')->name('jsi.approve');
+            Route::post('/jsi/update-status', 'updateJsiStatus')->name('jsi.update-status');
+            Route::get('/jsi/{application}', 'showJsi')->name('jsi.show');
+        });
+
+        // Any betterment bill (ST, SLTR, Conversion, Master JSI) as a printable page / PDF.
+        Route::get('/bills/{id}/print', [ConversionBillsPaymentsController::class, 'printBill'])->whereNumber('id')->name('bills.print');
+
         // Conversion Bills & Payments (AJAX endpoints only — views use programmes routes with ?source=pp_conversion)
         Route::prefix('conversion')->name('conversion.')->group(function () {
             Route::get('/recommendation/{applicationId}/print', [ConversionPlanningRecommendationController::class, 'printRecommendation'])->name('recommendation.print');
+            // Conversion JSI file dropdown: CON- files from File Indexing.
+            Route::get('/jsi/file-options', [ConversionPlanningRecommendationController::class, 'jsiFileOptions'])->name('jsi.file-options');
             Route::get('/bills/search-jsi', [ConversionBillsPaymentsController::class, 'searchJsiForBilling'])->name('bills.search-jsi');
             Route::post('/bills/calculate', [ConversionBillsPaymentsController::class, 'calculateFee'])->name('bills.calculate');
             Route::post('/bills/generate', [ConversionBillsPaymentsController::class, 'generateBill'])->name('bills.generate');
             Route::get('/bills/{id}', [ConversionBillsPaymentsController::class, 'showBill'])->name('bills.show');
             Route::post('/bills/{id}/payment', [ConversionBillsPaymentsController::class, 'recordPayment'])->name('bills.payment');
+            // Edit a generated SLTR / Conversion / Master JSI betterment bill's amount, until paid.
+            Route::post('/bills/{id}/amount', [ConversionBillsPaymentsController::class, 'updateAmount'])->whereNumber('id')->name('bills.amount');
             Route::get('/schedule-of-payment/{applicationId}/print', [ConversionBillsPaymentsController::class, 'printScheduleOfPayment'])->name('schedule-of-payment.print');
         });
     });
@@ -837,6 +899,25 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/leaderboard', 'leaderboard')->name('leaderboard');
     });
 
+    // "Has this file been scanned?" for Create File Index / Legal Search, and the scanned-page
+    // browser (user, 2026-11-01; config fileindexing.scan_check).
+    Route::middleware('XSS')->controller(\App\Http\Controllers\Scanning\ScanCheckController::class)->group(function () {
+        Route::get('/scan-check', 'check')->name('scan-check.check');
+        Route::get('/scan-check/pages', 'pages')->name('scan-check.pages');
+        Route::get('/scan-check/page', 'page')->name('scan-check.page');
+    });
+
+    // Indexing piece-rate pay (docs/plans/INDEXING_PIECE_RATE_PAYROLL_PLAN.md).
+    Route::middleware('XSS')->prefix('indexing-earnings')->name('indexing-earnings.')->controller(\App\Http\Controllers\IndexingPay\IndexingEarningsController::class)->group(function () {
+        Route::get('/', 'me')->name('me');
+        Route::get('/summary', 'summary')->name('summary');
+        Route::get('/day', 'day')->name('day');
+        Route::get('/sheet', 'sheet')->name('sheet');
+        Route::get('/sheet/data', 'sheetData')->name('sheet.data');
+        Route::get('/sheet/users/{user}', 'userDetail')->whereNumber('user')->name('sheet.user');
+        Route::get('/sheet/export', 'exportCsv')->name('sheet.export');
+    });
+
     Route::middleware('track.activity')->prefix('pra-pic-audit')->name('pra-pic-audit.')->group(function () {
         Route::get('/', [PraPicAuditController::class, 'index'])->name('index');
         Route::get('/pra/user-records', [PraPicAuditController::class, 'praUserRecords'])->name('pra.user-records');
@@ -921,6 +1002,8 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/stats', [IndexedFileTableController::class, 'stats'])->name('stats');
         Route::get('/list', [IndexedFileTableController::class, 'list'])->name('list');
         Route::get('/view-list', [IndexedFileTableController::class, 'viewList'])->name('view-list');
+        // Record State Versions: the earlier versions shown under an edited row.
+        Route::get('/versions/{id}', [IndexedFileTableController::class, 'versions'])->whereNumber('id')->name('versions');
         // Dropdown values for the Advanced Search panel, read from the rows that
         // actually exist (cached) rather than from a hand-kept list.
         Route::get('/filter-options', [IndexedFileTableController::class, 'filterOptions'])->name('filter-options');
@@ -929,6 +1012,9 @@ Route::middleware(['auth'])->group(function () {
         Route::post('/{id}/mark-duplicate', [IndexedFileTableController::class, 'markAsDuplicate'])->name('mark-duplicate');
         Route::get('/{id}/indexing-duplicate-preview', [IndexedFileTableController::class, 'previewIndexingDuplicateMove'])->name('indexing-duplicate-preview');
         Route::post('/{id}/move-to-indexing-duplicates', [IndexedFileTableController::class, 'moveToIndexingDuplicates'])->name('move-to-indexing-duplicates');
+        // Move Transaction — Super Admin only, re-checked in the controller.
+        Route::get('/{id}/transactions-for-move', [App\Http\Controllers\MovedTransactionController::class, 'forFile'])->name('transactions-for-move');
+        Route::post('/{id}/move-transactions', [App\Http\Controllers\MovedTransactionController::class, 'move'])->name('move-transactions');
         // Master Delete — Supper Admin only, re-checked in the controller.
         Route::delete('/{id}/master-delete', [IndexedFileTableController::class, 'masterDelete'])->name('master-delete');
         Route::post('/{id}/set-temp-file', [IndexedFileTableController::class, 'setTempFile'])->name('set-temp-file');
@@ -952,7 +1038,21 @@ Route::middleware(['auth'])->group(function () {
     Route::prefix('api/indexing-duplicates')->name('indexing-duplicates.api.')->group(function () {
         Route::get('/stats', [App\Http\Controllers\IndexingDuplicateController::class, 'stats'])->name('stats');
         Route::get('/list', [App\Http\Controllers\IndexingDuplicateController::class, 'list'])->name('list');
+        // Reverse Duplicate: puts a moved file back in the live tables (Super Admin, checked in the controller).
+        Route::get('/{id}/reverse-preview', [App\Http\Controllers\IndexingDuplicateController::class, 'reversePreview'])->name('reverse-preview');
+        Route::post('/{id}/reverse', [App\Http\Controllers\IndexingDuplicateController::class, 'reverse'])->name('reverse');
+        // Manual entry of a never-indexed duplicate, and its temporary file's current state (CR 11112026-2).
+        Route::post('/manual', [App\Http\Controllers\IndexingDuplicateController::class, 'storeManual'])->name('manual');
+        Route::get('/{id}/temp-file', [App\Http\Controllers\IndexingDuplicateController::class, 'tempFileState'])->name('temp-file');
         Route::get('/{id}', [App\Http\Controllers\IndexingDuplicateController::class, 'show'])->name('show');
+    });
+
+    // Transactions moved off indexed files by "Move Transaction".
+    Route::get('/moved-transactions', [App\Http\Controllers\MovedTransactionController::class, 'index'])
+        ->name('moved-transactions.index');
+    Route::prefix('api/moved-transactions')->name('moved-transactions.api.')->group(function () {
+        Route::get('/list', [App\Http\Controllers\MovedTransactionController::class, 'list'])->name('list');
+        Route::get('/{id}', [App\Http\Controllers\MovedTransactionController::class, 'show'])->name('show');
     });
 
     Route::get('/api/kangis-placeholder/check', [IndexedFileTableController::class, 'checkKangisPlaceholder'])->name('kangis-placeholder.check');
@@ -994,6 +1094,8 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/{billBalance}/print', [BillBalanceController::class, 'print'])->name('print');
         Route::get('/residence-address', [BillBalanceController::class, 'getResidenceAddress'])->name('residence-address');
         Route::get('/st-fees', [BillBalanceController::class, 'stFees'])->name('st-fees');
+        // The Cadastral Department's issued Fees P&D bill, filled in as the survey fee.
+        Route::get('/cadastral-fee', [BillBalanceController::class, 'cadastralFee'])->name('cadastral-fee');
         Route::get('/{billBalance}', [BillBalanceController::class, 'show'])->name('show');
         Route::get('/{billBalance}/edit', [BillBalanceController::class, 'edit'])->name('edit');
         Route::put('/{billBalance}', [BillBalanceController::class, 'update'])->name('update');
@@ -1023,11 +1125,14 @@ Route::middleware(['auth'])->group(function () {
     Route::prefix('related-file-number')->name('related-file-number.')->group(function () {
         Route::get('/', [RelatedFileNumberController::class, 'index'])->name('index');
         Route::get('/records', [RelatedFileNumberController::class, 'apiList'])->name('records');
+        // Related + Temporary files for the expandable table rows (CR 22102026, items 4-6).
+        Route::post('/expand', [RelatedFileNumberController::class, 'expand'])->name('expand');
     });
 
     Route::prefix('file-search-db')->name('file-search-db.')->group(function () {
         Route::get('/', [FileSearchController::class, 'index'])->name('index');
         Route::get('/records', [FileSearchController::class, 'apiList'])->name('records');
+        Route::get('/main-file', [FileSearchController::class, 'mainFile'])->name('main-file');
         Route::get('/export', [FileSearchController::class, 'export'])->name('export');
         Route::get('/debug-export', [FileSearchController::class, 'debugExport'])->name('debug-export');
         Route::get('/import/template', [FileSearchController::class, 'downloadTemplate'])->name('import-template');
@@ -1185,6 +1290,19 @@ Route::middleware(['auth'])->group(function () {
             Route::post('/{id}/assign-file-number', 'assignFileNumber')->name('assign-file-number')->where('id', '[0-9]+');
         });
 
+    // LAAS Portal — accounts and ownership transfers (docs/plans/LAAS_PORTAL_REBUILD_PLAN.md).
+    Route::prefix('laas-admin')->name('laas-admin.')
+        ->controller(\App\Http\Controllers\Laas\LaasAccountsController::class)
+        ->group(function () {
+            Route::get('/applicants/{id}', 'profile')->name('applicants.show')->where('id', '[0-9]+');
+            Route::post('/applicants/{id}/contact', 'updateContact')->name('applicants.contact')->where('id', '[0-9]+');
+            Route::post('/applicants/{id}/slip', 'slip')->name('applicants.slip')->where('id', '[0-9]+');
+            Route::post('/applicants/{id}/merge', 'merge')->name('applicants.merge')->where('id', '[0-9]+');
+            Route::get('/transfers', 'transfers')->name('transfers');
+            Route::post('/transfers/{id}/approve', 'approveTransfer')->name('transfers.approve')->where('id', '[0-9]+');
+            Route::post('/transfers/{id}/dismiss', 'dismissTransfer')->name('transfers.dismiss')->where('id', '[0-9]+');
+        });
+
     // Lands 12 - Request for Survey Report
     Route::prefix('survey-report')->name('survey-report.')->group(function () {
         Route::get('/', [SurveyReportController::class, 'index'])->name('index');
@@ -1234,11 +1352,14 @@ Route::middleware(['auth'])->group(function () {
         Route::post('/batch-white-copy', [\App\Http\Controllers\LandRofoController::class, 'batchWhiteCopy'])->name('batch-white-copy');
         // Every RofO in a batch, for the Batches tab — unpaginated on purpose.
         Route::get('/batch/{batchId}/children', [\App\Http\Controllers\LandRofoController::class, 'batchChildren'])->name('batch-children');
+        // Security paper codes for a whole batch from a range (CR 30102026 item 25): preview, then save.
+        Route::post('/batch/{batchId}/security-paper/preview', [\App\Http\Controllers\LandRofoController::class, 'batchSecurityPaperPreview'])->name('batch-security-paper.preview');
+        Route::post('/batch/{batchId}/security-paper', [\App\Http\Controllers\LandRofoController::class, 'batchSecurityPaperAssign'])->name('batch-security-paper.assign');
         Route::post('/batch-print-log', [\App\Http\Controllers\LandRofoController::class, 'batchPrintLog'])->name('batch-print-log');
         // How far a previous split print of these ids got, so the print dialog can
         // offer to resume run 2 instead of reprinting the Originals.
         Route::post('/batch-print-status', [\App\Http\Controllers\LandRofoController::class, 'batchPrintStatus'])->name('batch-print-status');
-        // MASTER DELETE — un-issues the RofO and leaves the recommendation standing.
+        // MASTER DELETE — erases the recommendation and its RofO (if generated).
         // Supper Admin only, and the operator has to type the file number back;
         // both are enforced in the controller, not here.
         Route::delete('/{id}/master-destroy', [\App\Http\Controllers\LandRofoController::class, 'masterDestroy'])->name('master-destroy');
@@ -1327,9 +1448,16 @@ Route::middleware(['auth'])->group(function () {
     Route::get('land-recommendations/check-duplicate', [\App\Http\Controllers\LandRecommendationController::class, 'checkDuplicate'])->name('land-recommendations.check-duplicate');
     // Indexed plot size (m²) for the form to prefill and lock — must stay above the resource route
     Route::get('land-recommendations/plot-size', [\App\Http\Controllers\LandRecommendationController::class, 'plotSize'])->name('land-recommendations.plot-size');
+    // Saved Recommendation & Reasons, most used first, for the form's suggestions — above the resource route
+    Route::get('land-recommendations/reason-suggestions', [\App\Http\Controllers\LandRecommendationController::class, 'reasonSuggestions'])->name('land-recommendations.reason-suggestions');
     // Plot Subdivision batch capture — both must stay above the resource route
     Route::get('land-recommendations/subdivision-mothers', [\App\Http\Controllers\LandRecommendationController::class, 'subdivisionMothers'])->name('land-recommendations.subdivision-mothers');
     Route::get('land-recommendations/subdivision-children', [\App\Http\Controllers\LandRecommendationController::class, 'subdivisionChildren'])->name('land-recommendations.subdivision-children');
+    // Brief Recommendation (the Permanent Secretary memo for the mother file):
+    // the mother's details for the Word template, and the download log. The signed
+    // copy is uploaded through batch-document.store below. Above the resource route.
+    Route::get('land-recommendations/brief/details', [\App\Http\Controllers\LandRecommendationBriefController::class, 'details'])->name('land-recommendations.brief.details');
+    Route::post('land-recommendations/brief/downloaded', [\App\Http\Controllers\LandRecommendationBriefController::class, 'downloaded'])->name('land-recommendations.brief.downloaded');
     // Regular-files batch capture — the same table, filled from a hand-picked set
     // of file numbers instead of from one mother file's children.
     Route::get('land-recommendations/batch-files', [\App\Http\Controllers\LandRecommendationController::class, 'batchFiles'])->name('land-recommendations.batch-files');
@@ -1429,10 +1557,14 @@ Route::middleware(['auth'])->group(function () {
     // ahead of the resource route so {id}/master-destroy is not read as a resource
     // segment. Supper Admin only, typed confirmation — enforced in the controller.
     Route::delete('land-recommendations/{id}/master-destroy', [\App\Http\Controllers\LandRecommendationController::class, 'masterDestroy'])->name('land-recommendations.master-destroy')->whereNumber('id');
+    Route::get('land-recommendations/{id}/record-versions', [\App\Http\Controllers\LandRecommendationController::class, 'recordVersions'])->name('land-recommendations.record-versions')->whereNumber('id');
     Route::resource('land-recommendations', \App\Http\Controllers\LandRecommendationController::class)
         ->whereNumber('land_recommendation');
     Route::post('land-recommendations/{id}/log-print', [\App\Http\Controllers\LandRecommendationController::class, 'logPrint'])->name('land-recommendations.log-print')->whereNumber('id');
-    Route::post('land-recommendations/{id}/approve', [\App\Http\Controllers\LandRecommendationController::class, 'approve'])->name('land-recommendations.approve')->whereNumber('id');
+    // Batch tables: edit one field of one record in place (double-click a cell).
+    // The name contains "update", so module permissions gate it as 'edit'.
+    Route::post('land-recommendations/{id}/inline-update', [\App\Http\Controllers\LandRecommendationController::class, 'inlineUpdate'])->name('land-recommendations.inline-update')->whereNumber('id');
+    Route::post('land-recommendations/{id}/approve',[\App\Http\Controllers\LandRecommendationController::class, 'approve'])->name('land-recommendations.approve')->whereNumber('id');
     // The proofing copy: the same recommendation as a black & white draft, with the
     // coat of arms, QR, security serial and signature blocks off it and no
     // acknowledgement sheet behind it. It mints no serial and logs no print — see
@@ -1451,7 +1583,10 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/', [\App\Http\Controllers\PropertySearchController::class, 'index'])->name('index');
         Route::get('/stats', [\App\Http\Controllers\PropertySearchController::class, 'stats'])->name('stats');
         Route::get('/data', [\App\Http\Controllers\PropertySearchController::class, 'data'])->name('data');
+        // TP No. dropdown on the Property Records table (user, 2026-11-27).
+        Route::get('/tp-numbers', [\App\Http\Controllers\PropertySearchController::class, 'tpNumbers'])->name('tp-numbers');
         Route::get('/timeline', [\App\Http\Controllers\PropertySearchController::class, 'timeline'])->name('timeline');
+        Route::get('/timeline-count', [\App\Http\Controllers\PropertySearchController::class, 'timelineCount'])->name('timeline-count');
     });
 
     // Online Legal Search Admin & Feedback
@@ -1525,6 +1660,8 @@ Route::middleware(['auth'])->group(function () {
     Route::prefix('legalsearchreports')->group(function () {
         Route::get('/', [LegalsearchreportsController::class, 'index'])->name('legalsearchreports.index');
         Route::get('/data', [LegalsearchreportsController::class, 'data'])->name('legalsearchreports.data');
+        // Earlier searches of one value, opened under its collapsed row.
+        Route::get('/history', [LegalsearchreportsController::class, 'history'])->name('legalsearchreports.history');
     });
 
     // KANGIS Print Labels
@@ -1547,6 +1684,30 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/api/batch/{id}/print', [KangisPrintLabelController::class, 'getBatchForPrinting'])->name('api.batch.print');
         Route::patch('/api/batch/{id}/print', [KangisPrintLabelController::class, 'markBatchAsPrinted'])->name('api.batch.mark-printed');
         Route::delete('/api/batch/{id}', [KangisPrintLabelController::class, 'deleteBatch'])->name('api.batch.delete');
+    });
+
+    // Survey Print Labels (user, 2026-11-09): cloned from KANGIS; series CO, GKN, LPKN, LPPL, RDKN, MISC KN.
+    Route::prefix('survey-printlabel')->name('survey-printlabel.')->group(function () {
+        Route::get('/', [\App\Http\Controllers\SurveyPrintLabelController::class, 'index'])->name('index');
+        Route::get('/print-template', function () {
+            return view('survey_printlabel.print-file-lab');
+        })->name('print-template');
+        Route::get('/api/prefixes', [\App\Http\Controllers\SurveyPrintLabelController::class, 'getPrefixes'])->name('api.prefixes');
+        Route::get('/api/prefix-next-range', [\App\Http\Controllers\SurveyPrintLabelController::class, 'getNextRangeForPrefix'])->name('api.prefix-next-range');
+        Route::get('/api/registry-batches', [\App\Http\Controllers\SurveyPrintLabelController::class, 'getRegistryBatchNos'])->name('api.registry-batches');
+        Route::get('/api/files', [\App\Http\Controllers\SurveyPrintLabelController::class, 'getAvailableFiles'])->name('api.files');
+        Route::get('/api/rack-label/status', [\App\Http\Controllers\SurveyPrintLabelController::class, 'getRackLabelStatus'])->name('api.rack-label.status');
+        Route::post('/api/batch', [\App\Http\Controllers\SurveyPrintLabelController::class, 'createBatch'])->name('api.batch.store');
+        // Override Shelf/Rack, kept until unticked (CR 10112026 item 3).
+        Route::post('/api/shelf-rack-override', [\App\Http\Controllers\SurveyPrintLabelController::class, 'setShelfRackOverride'])->name('api.shelf-rack-override');
+        Route::get('/api/batches', [\App\Http\Controllers\SurveyPrintLabelController::class, 'getBatches'])->name('api.batches');
+        Route::get('/api/batch-index', [\App\Http\Controllers\SurveyPrintLabelController::class, 'getBatchIndex'])->name('api.batch-index');
+        Route::get('/batch-index/print', [\App\Http\Controllers\SurveyPrintLabelController::class, 'printBatchIndex'])->name('batch-index.print');
+        Route::post('/api/manual-fetch', [\App\Http\Controllers\SurveyPrintLabelController::class, 'fetchManualFiles'])->name('api.manual_fetch');
+        Route::post('/api/batches/backfill-sys-batch-no', [\App\Http\Controllers\SurveyPrintLabelController::class, 'backfillSysBatchNo'])->name('api.batches.backfill');
+        Route::get('/api/batch/{id}/print', [\App\Http\Controllers\SurveyPrintLabelController::class, 'getBatchForPrinting'])->name('api.batch.print');
+        Route::patch('/api/batch/{id}/print', [\App\Http\Controllers\SurveyPrintLabelController::class, 'markBatchAsPrinted'])->name('api.batch.mark-printed');
+        Route::delete('/api/batch/{id}', [\App\Http\Controllers\SurveyPrintLabelController::class, 'deleteBatch'])->name('api.batch.delete');
     });
 
     // SLTR Print Labels
@@ -1602,6 +1763,14 @@ Route::middleware(['auth'])->group(function () {
         Route::delete('/api/batch/{id}', [DcivPrintLabelController::class, 'deleteBatch'])->name('api.batch.delete');
     });
 
+    // Export Generated QR Codes (Land, KANGIS, SLTR, ST Print File Label pages)
+    Route::prefix('printlabel-qr-export/{module}')->name('printlabel-qr-export.')
+        ->where(['module' => 'land|kangis|sltr|st'])
+        ->group(function () {
+            Route::get('/summary', [PrintLabelQrExportController::class, 'summary'])->name('summary');
+            Route::get('/download', [PrintLabelQrExportController::class, 'export'])->name('download');
+        });
+
     // PRS Annual Progress Report (UI prototype — static sample data, no backend yet)
     Route::prefix('prs-report')->name('prs-report.')->group(function () {
         Route::get('/', [App\Http\Controllers\Prs\PrsAnnualReportController::class, 'index'])->name('index');
@@ -1620,4 +1789,40 @@ Route::prefix('valuation-compensations/mobile')->name('valuation-compensations.m
         Route::get('/workers/{projectId}', [App\Http\Controllers\ValuationMobileController::class, 'getProjectWorkers'])->name('workers');
         Route::post('/save', [App\Http\Controllers\ValuationMobileController::class, 'store'])->name('save');
     });
+});
+
+// KLAES REV-M: Bill Master listings (bill_master). UI only for now; the billing workflows come later.
+Route::middleware(['auth', 'XSS'])->prefix('revenue')->name('revenue.')->group(function () {
+    Route::get('/dashboard', [App\Http\Controllers\Revenue\DashboardController::class, 'index'])->name('dashboard');
+    Route::get('/bills', [App\Http\Controllers\Revenue\BillMasterController::class, 'all'])->name('bills.all');
+    Route::get('/bills/{type}', [App\Http\Controllers\Revenue\BillMasterController::class, 'index'])
+        ->where('type', '[a-z_]+')->name('bills.index');
+    // Bill flow: generate (file lookup + preview), view, POS invoice, payment, Paystack return.
+    Route::get('/bills/{type}/lookup', [App\Http\Controllers\Revenue\BillMasterController::class, 'lookup'])->where('type', '[a-z_]+')->name('bills.lookup');
+    Route::post('/bills/{type}/generate', [App\Http\Controllers\Revenue\BillMasterController::class, 'store'])->where('type', '[a-z_]+')->name('bills.store');
+    Route::get('/bill/{ref}', [App\Http\Controllers\Revenue\BillMasterController::class, 'show'])->where('ref', 'BILL-[0-9]{4}-[0-9]+')->name('bills.show');
+    Route::post('/bill/{ref}/generate', [App\Http\Controllers\Revenue\BillMasterController::class, 'generateExisting'])->where('ref', 'BILL-[0-9]{4}-[0-9]+')->name('bills.generate');
+    Route::get('/bill/{ref}/invoice', [App\Http\Controllers\Revenue\BillMasterController::class, 'invoice'])->where('ref', 'BILL-[0-9]{4}-[0-9]+')->name('bills.invoice');
+    Route::post('/bill/{ref}/pay', [App\Http\Controllers\Revenue\BillMasterController::class, 'pay'])->where('ref', 'BILL-[0-9]{4}-[0-9]+')->name('bills.pay');
+    Route::get('/paystack/callback', [App\Http\Controllers\Revenue\BillMasterController::class, 'paystackCallback'])->name('bills.paystack.callback');
+    Route::get('/bill/{ref}/contact', [App\Http\Controllers\Revenue\BillMasterController::class, 'contact'])->where('ref', 'BILL-[0-9]{4}-[0-9]+')->name('bills.contact');
+    Route::post('/bill/{ref}/sms', [App\Http\Controllers\Revenue\BillMasterController::class, 'sendSms'])->where('ref', 'BILL-[0-9]{4}-[0-9]+')->name('bills.sms');
+    // On-the-fly bills (Bill Master page): bill type + Revenue Code lines.
+    Route::get('/on-the-fly/file', [App\Http\Controllers\Revenue\BillMasterController::class, 'fileInfo'])->name('bills.on-the-fly.file');
+    Route::post('/on-the-fly', [App\Http\Controllers\Revenue\BillMasterController::class, 'storeOnTheFly'])->name('bills.on-the-fly.store');
+    // Payment cycles (recurring bills) and reconciliation.
+    Route::get('/cycles', [App\Http\Controllers\Revenue\CycleController::class, 'index'])->name('cycles.index');
+    Route::post('/cycles/{ref}/raise', [App\Http\Controllers\Revenue\CycleController::class, 'raise'])->where('ref', 'BILL-[0-9]{4}-[0-9]+')->name('cycles.raise');
+    Route::post('/cycles/{ref}/remind', [App\Http\Controllers\Revenue\CycleController::class, 'remind'])->where('ref', 'BILL-[0-9]{4}-[0-9]+')->name('cycles.remind');
+    Route::get('/reconciliation', [App\Http\Controllers\Revenue\ReconciliationController::class, 'index'])->name('reconciliation.index');
+    Route::post('/reconciliation/mark', [App\Http\Controllers\Revenue\ReconciliationController::class, 'mark'])->name('reconciliation.mark');
+    Route::post('/reconciliation/verify/{payment}', [App\Http\Controllers\Revenue\ReconciliationController::class, 'verify'])->whereNumber('payment')->name('reconciliation.verify');
+    Route::post('/reconciliation/totals/{ref}', [App\Http\Controllers\Revenue\ReconciliationController::class, 'fixTotals'])->where('ref', 'BILL-[0-9]{4}-[0-9]+')->name('reconciliation.totals');
+    Route::get('/legacy', [App\Http\Controllers\Revenue\BillMasterController::class, 'legacy'])->name('legacy.index');
+    // Receipting: official receipts (RCT-), Original / Duplicate / Triplicate.
+    Route::get('/receipts/awaiting', [App\Http\Controllers\Revenue\ReceiptController::class, 'awaiting'])->name('receipts.awaiting');
+    Route::post('/receipts/issue/{payment}', [App\Http\Controllers\Revenue\ReceiptController::class, 'issue'])->whereNumber('payment')->name('receipts.issue');
+    Route::get('/receipts/{mode}', [App\Http\Controllers\Revenue\ReceiptController::class, 'index'])->where('mode', 'e-receipt|print')->name('receipts.index');
+    Route::get('/receipt/{no}', [App\Http\Controllers\Revenue\ReceiptController::class, 'show'])->where('no', 'RCT-[0-9]{4}-[0-9]+')->name('receipts.show');
+    Route::get('/receipt/{no}/print', [App\Http\Controllers\Revenue\ReceiptController::class, 'print'])->where('no', 'RCT-[0-9]{4}-[0-9]+')->name('receipts.print');
 });

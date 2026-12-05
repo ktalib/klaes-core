@@ -66,6 +66,14 @@ document.addEventListener('DOMContentLoaded', function () {
                     Swal.fire('Success', data.message, 'success');
                 }
                 closeModal();
+                // Opened from a Cadastral file (cd_next, a same-site path): go on to its next card,
+                // the Yes/No form, instead of reloading the list (change request 26-10-2026).
+                // The server returns cd_next when the form was opened from a Cadastral file (cd_case).
+                const cdNext = data.cd_next || new URLSearchParams(window.location.search).get('cd_next');
+                if (cdNext && cdNext.charAt(0) === '/' && cdNext.charAt(1) !== '/') {
+                    window.location.href = cdNext;
+                    return;
+                }
                 window.location.reload();
             })
             .catch((error) => {
@@ -209,7 +217,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     const numberInput = document.getElementById('sr-file-number');
                     const titleInput = document.getElementById('sr-file-title');
 
-                    if (numberInput) numberInput.value = fileNumber;
+                    if (numberInput) {
+                        numberInput.value = fileNumber;
+                        // The form follows the file number (ROFO No = file number, 2026-10-28).
+                        numberInput.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
 
                     if (titleInput && data.record) {
                         const title = data.record.file_name || data.record.FileName || data.record.applicant_name || '';
@@ -263,7 +275,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 // Sync to Step 2 hidden name fields (the actual form fields)
                 const numberInput = document.getElementById('sr-file-number');
                 const titleInput = document.getElementById('sr-file-title');
-                if (numberInput) numberInput.value = fileNumber;
+                if (numberInput) {
+                    numberInput.value = fileNumber;
+                    numberInput.dispatchEvent(new Event('change', { bubbles: true }));
+                }
                 if (titleInput && title) titleInput.value = title;
             }
         });

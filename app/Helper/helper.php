@@ -37,10 +37,35 @@ if (!function_exists('file_storage_path')) {
     function file_storage_path(?string $path = ''): string
     {
         $normalizedPath = trim((string) ($path ?? ''));
-        $storagePath = env('STORAGE_PATH');
 
-        // If STORAGE_PATH is set in .env, use it as the base; otherwise use Laravel's storage_path()
-        $base = $storagePath ? rtrim((string) $storagePath, '\\/') : storage_path();
+        // Resolved once per request. Under Apache on Windows env() can come back
+        // empty part-way through a request (getenv/putenv are not thread-safe),
+        // and re-reading it on every call let one request mix F:\storage and
+        // C:\...\storage paths — which is how scans were saved with an absolute
+        // "F://storage/app/public/..." document_path on 2026-10-07. When every
+        // runtime source is empty, STORAGE_PATH is read from .env itself rather
+        // than silently falling back to the C: drive.
+        static $base = null;
+        if ($base === null) {
+            $storagePath = env('STORAGE_PATH')
+                ?: ($_ENV['STORAGE_PATH'] ?? null)
+                ?: ($_SERVER['STORAGE_PATH'] ?? null)
+                ?: getenv('STORAGE_PATH');
+
+            if (!$storagePath) {
+                $envFile = base_path('.env');
+                if (is_file($envFile)) {
+                    try {
+                        $parsed = \Dotenv\Dotenv::parse((string) file_get_contents($envFile));
+                        $storagePath = $parsed['STORAGE_PATH'] ?? null;
+                    } catch (\Throwable $e) {
+                        $storagePath = null;
+                    }
+                }
+            }
+
+            $base = $storagePath ? rtrim((string) $storagePath, '\\/') : storage_path();
+        }
 
         if ($normalizedPath === '') {
             return $base;
@@ -964,7 +989,7 @@ if (!function_exists('MessageReplace')) {
             if ($notification->module == 'user_create') {
                 $user = User::find($id);
                 $search = ['{company_name}', '{company_email}', '{company_phone_number}', '{company_address}', '{company_currency}', '{new_user_name}', '{app_link}', '{username}', '{password}'];
-                $replace = [$settings['company_name'], $settings['company_email'], $settings['company_phone'], $settings['company_address'], $settings['CURRENCY_SYMBOL'], $user->name, env('APP_URL'), $user->email, $notification['password']];
+                $replace = [$settings['company_name'], $settings['company_email'], $settings['company_phone'], $settings['company_address'], $settings['CURRENCY_SYMBOL'], $user->name, config('app.url'), $user->email, $notification['password']];
             }
             if ($notification->module == 'reminder_create') {
                 $reminder = Reminder::find($id);
@@ -1894,7 +1919,7 @@ if (!function_exists('HomePageSection')) {
                             <div class="row align-items-center">
                                 <div class="col my-1 wow fadeInUp" data-wow-delay="0.4s">
                                     <p class="mb-0 text-white text-opacity-75">
-                                        ' . __('Copyright') . ' ' . date('Y') . ' ' . env('APP_NAME') . '
+                                        ' . __('Copyright') . ' ' . date('Y') . ' ' . config('app.name') . '
                                     </p>
                                 </div>
                                 <div class="col-auto my-1">
@@ -2063,7 +2088,7 @@ if (!function_exists('QrCode2FA')) {
         // generate the QR code, indicating the address
         // of the web application and the user name
         // or email in this case
-        $company = env('APP_NAME');
+        $company = config('app.name');
         if ($user->type != 'super admin') {
             $company = isset(settings()['company_name']) && !empty(settings()['company_name']) ? settings()['company_name'] : $company;
         }

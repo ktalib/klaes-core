@@ -21,6 +21,7 @@ class ChangeOfPurposeApplication extends Model
     public const STATUS_COMMISSIONED = 'commissioned';
 
     protected $fillable = [
+        'previously_decommissioned',
         'source_module',
         // Batch Change of Purpose: how many plots this one file covers. Null or 1
         // is an ordinary single application. See the 2026_09_28_110000 migration.
@@ -85,5 +86,11 @@ class ChangeOfPurposeApplication extends Model
     public function plotCount(): int
     {
         return max(1, (int) ($this->plot_count ?? 1));
+    }
+
+    /** "DISTRICT, LGA" for listings; see App\Support\DistrictLgaLabel. */
+    public function districtLgaLabel(): string
+    {
+        return \App\Support\DistrictLgaLabel::for($this->district, $this->lga, $this->location);
     }
 }

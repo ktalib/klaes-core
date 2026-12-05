@@ -2,6 +2,7 @@
 
 @section('styles')
 <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+<link rel="stylesheet" href="{{ asset('css/record-state-versions.css') }}?v={{ @filemtime(public_path('css/record-state-versions.css')) }}">
 <style>
     /* ── Hide native DT search / length controls ── */
     #op-resettlement-table_wrapper .dataTables_filter,
@@ -160,8 +161,8 @@
             $recordTypeSuffix = $recordType === 'fc' ? ' (FC)' : ($recordType === 'fefr' ? ' (FEFR)' : '');
         }
 
-        $pageTitle = $isChangeOfName 
-            ? 'OSS File Commissioning (Change of Ownership)' . $recordTypeSuffix
+        $pageTitle = $isChangeOfName
+            ? 'Generate FileNos (Change of Ownership)'
             : 'Applications (No Change of Ownership)';
         $pageDescription = $isChangeOfName
             ? 'Land One Stop Shop overview of Change of Ownership Occupancy Permit records' . ($recordType ? ' filtered by ' . strtoupper($recordType) : '') . '.'
@@ -227,17 +228,6 @@
                                 $opBatchOn = url()->current() . '?' . http_build_query(array_merge(request()->except('page'), ['op_batch' => 1]));
                                 $opBatchOff = url()->current() . '?' . http_build_query(request()->except(['page', 'op_batch']));
                             @endphp
-                            <a href="{{ $isOpBatchMode ? $opBatchOff : $opBatchOn }}"
-                                id="btn-op-batch-commissioning"
-                                class="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-semibold shadow-sm transition {{ $isOpBatchMode ? 'bg-amber-600 text-white hover:bg-amber-700' : 'bg-white border border-amber-300 text-amber-700 hover:bg-amber-50' }}"
-                                title="{{ $isOpBatchMode ? 'Back to the full FC listing' : 'Show only files commissioned through the mistaken Batch Mode, grouped by batch' }}">
-                                <i data-lucide="layers" class="w-4 h-4"></i>
-                                View OP Batch
-                                @if($isOpBatchMode)
-                                    <i data-lucide="x" class="w-3.5 h-3.5 opacity-80"></i>
-                                @endif
-                            </a>
-
                             <button type="button" id="btn-file-commissioning"
                                 class="inline-flex items-center gap-2 px-5 py-2 bg-blue-600 text-white rounded-xl text-sm font-semibold shadow-sm hover:bg-blue-700 transition">
                                 <i data-lucide="file-plus-2" class="w-4 h-4"></i>
@@ -254,6 +244,17 @@
                                 <i data-lucide="file-search-2" class="w-4 h-4"></i>
                                 Capture OP for Commissioned File
                             </button>
+
+                            <a href="{{ $isOpBatchMode ? $opBatchOff : $opBatchOn }}"
+                                id="btn-op-batch-commissioning"
+                                class="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-semibold shadow-sm transition {{ $isOpBatchMode ? 'bg-amber-600 text-white hover:bg-amber-700' : 'bg-white border border-amber-300 text-amber-700 hover:bg-amber-50' }}"
+                                title="{{ $isOpBatchMode ? 'Back to the full FC listing' : 'Show only files commissioned through the mistaken Batch Mode, grouped by batch' }}">
+                                <i data-lucide="layers" class="w-4 h-4"></i>
+                                View OP Batch
+                                @if($isOpBatchMode)
+                                    <i data-lucide="x" class="w-3.5 h-3.5 opacity-80"></i>
+                                @endif
+                            </a>
                         @endif
 
                         @if(!isset($recordType) || $recordType === 'fefr')
@@ -266,6 +267,37 @@
                     </div>
                 </div>
             </div>
+
+            {{-- ── FC / FEFR tabs (Generate FileNos) ── --}}
+            @if($isChangeOfName && in_array($recordType ?? null, ['fc', 'fefr'], true))
+                @php
+                    $tabBase = array_merge(request()->only(['source', 'type', 'limit']), ['type' => 'change-of-name']);
+                    $recordTabs = [
+                        'fc' => ['label' => 'File Commissioning (FC)', 'icon' => 'file-plus-2', 'on' => 'border-blue-600 text-blue-700', 'dot' => 'bg-blue-500'],
+                        'fefr' => ['label' => 'Fetch Existing File Record (FEFR)', 'icon' => 'folder-search-2', 'on' => 'border-orange-600 text-orange-700', 'dot' => 'bg-orange-500'],
+                    ];
+                @endphp
+                <nav class="flex flex-wrap gap-1 border-b border-slate-200" role="tablist" aria-label="Generate FileNos">
+                    @foreach($recordTabs as $tabKey => $tab)
+                        @php $tabActive = $recordType === $tabKey; @endphp
+                        <a href="{{ url()->current() . '?' . http_build_query(array_merge($tabBase, ['record_type' => $tabKey])) }}"
+                            role="tab" aria-selected="{{ $tabActive ? 'true' : 'false' }}"
+                            class="inline-flex items-center gap-2 px-4 py-2.5 -mb-px border-b-2 text-sm font-semibold transition {{ $tabActive ? $tab['on'] . ' bg-white rounded-t-lg' : 'border-transparent text-slate-500 hover:text-slate-800 hover:border-slate-300' }}">
+                            <i data-lucide="{{ $tab['icon'] }}" class="w-4 h-4"></i>
+                            {{ $tab['label'] }}
+                            @if($tabActive)
+                                <span class="w-1.5 h-1.5 rounded-full {{ $tab['dot'] }}"></span>
+                            @endif
+                        </a>
+                    @endforeach
+                </nav>
+                @if(session('recordTypeSwitched'))
+                    <div class="flex items-center gap-2 px-4 py-2.5 rounded-xl border border-blue-200 bg-blue-50 text-sm text-blue-800">
+                        <i data-lucide="arrow-right-left" class="w-4 h-4 shrink-0"></i>
+                        <span>{{ session('recordTypeSwitched') }}</span>
+                    </div>
+                @endif
+            @endif
 
             {{-- ── Filter Bar ── --}}
             <div id="op-filter-bar" class="hidden">
@@ -467,7 +499,7 @@
 
             <div class="bg-white rounded-lg shadow-sm border border-gray-200 op-table-card">
                 <div class="op-table-scroll">
-                    <table id="op-resettlement-table" class="w-full table-auto" style="min-width:1600px">
+                    <table id="op-resettlement-table" class="w-full table-auto" style="min-width:1800px">
                         <thead>
                             <tr class="bg-gradient-to-r from-gray-50 to-gray-100 border-b-2 border-gray-200">
                                 @if($isSupperAdmin)
@@ -498,6 +530,8 @@
                                 <th class="px-4 py-3 text-left whitespace-nowrap" style="min-width:110px">Time Commissioned</th>
                                 <th class="px-4 py-3 text-left whitespace-nowrap" style="min-width:120px">Date Commissioned</th>
                                 <th class="px-4 py-3 text-left whitespace-nowrap" style="min-width:150px">Full Commissioned Date</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap" style="min-width:140px">Updated By</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap" style="min-width:150px">Date Updated</th>
                                 <th class="px-4 py-3 text-center whitespace-nowrap" style="min-width:50px">Actions</th>
                             </tr>
                         </thead>
@@ -581,6 +615,8 @@
                                         <td class="px-4 py-2.5" data-order="{{ $group['con_commissioned_sort'] ?? 0 }}">{!! $batchCell($group['time_commissioned']) !!}</td>
                                         <td class="px-4 py-2.5" data-order="{{ $group['con_commissioned_sort'] ?? 0 }}">{!! $batchCell($group['date_commissioned']) !!}</td>
                                         <td class="px-4 py-2.5" data-order="{{ $group['date_created_sort'] ?? 0 }}">{!! $batchCell($group['date_created']) !!}</td>
+                                        <td class="px-4 py-2.5 text-center text-slate-300">—</td>
+                                        <td class="px-4 py-2.5 text-center text-slate-300">—</td>
                                         <td class="px-4 py-2.5 text-center">
                                             <button type="button" onclick="openOpBatchModal('{{ $group['batch_no'] }}')"
                                                     class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold text-blue-700 hover:bg-blue-50 transition">
@@ -591,18 +627,32 @@
                                     </tr>
                                 @empty
                                     <tr>
-                                        <td colspan="{{ $isSupperAdmin ? 20 : 19 }}" class="px-4 py-10 text-center text-slate-500">
+                                        <td colspan="{{ $isSupperAdmin ? 22 : 21 }}" class="px-4 py-10 text-center text-slate-500">
                                             No op_batch records found.
                                         </td>
                                     </tr>
                                 @endforelse
                             @else
+                            @php
+                                // FC / FEFR menu: Print Bill is enabled only once a bill exists.
+                                // Same lookup as billStatus(); chunked for SQL Server's 2100-parameter cap.
+                                $billedRecordIds = [];
+                                if ($isGenerateChangeOfName) {
+                                    collect($records)->pluck('id')->filter()->map(fn ($v) => (int) $v)->unique()->chunk(1000)
+                                        ->each(function ($ids) use (&$billedRecordIds) {
+                                            \App\Models\Billing::where('source', 'OSS_OP_APPLICATION_FEE')
+                                                ->whereIn('source_id', $ids->values()->all())
+                                                ->pluck('source_id')
+                                                ->each(function ($sid) use (&$billedRecordIds) { $billedRecordIds[(int) $sid] = true; });
+                                        });
+                                }
+                            @endphp
                             @forelse($records as $record)
-                                <tr data-record='@json($record)'>
+                                <tr data-record='@json($record)' class="{{ !empty($record['is_crossed_out']) ? 'crossed-out-row' : '' }}">
                                     @if($isSupperAdmin)
                                         <td class="checkbox-col hidden px-4 py-2.5 text-center">
                                             @php
-                                                $isToT = (stripos($record['source'] ?? '', 'Transfer of Title') !== false);
+                                                $isToT = (stripos($record['source'] ?? '', 'Transfer of Title') !== false) && empty($record['is_crossed_out']);
                                             @endphp
                                             @if($isToT)
                                                 <input type="checkbox" class="master-row-checkbox rounded text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer" 
@@ -653,25 +703,21 @@
                                         @endphp
                                         @if($isOP)
                                             <div class="inline-flex flex-col items-start leading-tight gap-1">
-                                                @if($isFC)
-                                                    <span class="inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[9px] font-bold bg-blue-100 text-blue-700 border border-blue-200 whitespace-nowrap">FC Record</span>
-                                                @else
-                                                    <span class="inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[9px] font-bold bg-orange-100 text-orange-700 border border-orange-200 whitespace-nowrap">FEFR Record</span>
-                                                @endif
+                                                {{-- FC Record / FEFR Record badges removed (user, 2026-11-05): the tab says which. --}}
                                                 <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border {{ $badge['classes'] }} whitespace-nowrap">{{ $badge['label'] }}</span>
                                                 
                                                 @if(!$isChangeOfName)
                                                     <span class="text-[11px] font-semibold {{ $subColor }} whitespace-nowrap">{{ $subLabel }}</span>
+                                                @elseif(!empty($record['file_source']))
+                                                    {{-- The file's own Source, coloured as on the Land FC table (App\Support\SourceBadge). --}}
+                                                    <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap"
+                                                        style="{{ \App\Support\SourceBadge::style($record['file_source']) }}">{{ \App\Support\SourceBadge::label($record['file_source']) }}</span>
                                                 @endif
                                             </div>
                                         @else
                                             <div class="inline-flex flex-col items-start leading-tight gap-1">
-                                                @if($isFC)
-                                                    <span class="inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[9px] font-bold bg-blue-100 text-blue-700 border border-blue-200 whitespace-nowrap">FC Record</span>
-                                                @else
-                                                    <span class="inline-flex items-center px-1.5 py-0.5 rounded-[4px] text-[9px] font-bold bg-orange-100 text-orange-700 border border-orange-200 whitespace-nowrap">FEFR Record</span>
-                                                @endif
-                                                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border bg-blue-50 text-blue-700 border-blue-200">
+                                                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold"
+                                                    style="{{ \App\Support\SourceBadge::style($src) }}">
                                                     {{ $src }}
                                                 </span>
                                             </div>
@@ -695,7 +741,18 @@
                                         @endif
                                     </td>
                                     <td class="px-4 py-2.5">
-                                        <div class="font-mono text-xs font-semibold text-blue-600">{{ $record['mls_file_no'] }}</div>
+                                        <div class="font-mono text-xs font-semibold text-blue-600" data-rsv-file-no>{{ $record['mls_file_no'] }}</div>
+                                        @if(count($record['row_versions'] ?? []) > 1)
+                                            {{-- Record State Versions: earlier versions open as copies of this row. --}}
+                                            <div class="rsv-label">
+                                                <button type="button" class="rsv-toggle rsv-row-toggle" aria-expanded="false"
+                                                    data-rsv-version="{{ count($record['row_versions']) }}"
+                                                    data-rsv-versions='@json($record['row_versions'])'
+                                                    title="Show the earlier versions of this record">
+                                                    <i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span>
+                                                </button>
+                                            </div>
+                                        @endif
                                         @if(!empty($record['source_temp_fileno']) && $record['source_temp_fileno'] !== '—')
                                             <button
                                                 type="button"
@@ -711,7 +768,7 @@
                                             </button>
                                         @endif
                                     </td>
-                                    <td class="px-4 py-2.5 text-slate-700">{{ $record['file_title'] }}</td>
+                                    <td class="px-4 py-2.5 text-slate-700" data-rsv-col="file_title">{{ $record['file_title'] }}</td>
                                     <td class="px-4 py-2.5">
                                         @php
                                             $landUseRaw = strtoupper(trim((string) ($record['land_use'] ?? '')));
@@ -729,12 +786,12 @@
                                                 $landUseBadgeClasses = 'bg-amber-50 text-amber-700 border border-amber-200';
                                             }
                                         @endphp
-                                        <span class="inline-block px-2 py-0.5 rounded-md text-xs font-medium {{ $landUseBadgeClasses }}">{{ $record['land_use'] }}</span>
+                                        <span class="inline-block px-2 py-0.5 rounded-md text-xs font-medium {{ $landUseBadgeClasses }}" data-rsv-col="land_use">{{ $record['land_use'] }}</span>
                                     </td>
-                                    <td class="px-4 py-2.5 text-slate-700">{{ $record['tp_no'] }}</td>
-                                    <td class="px-4 py-2.5 text-slate-700">{{ $record['plot_no'] }}</td>
-                                    <td class="px-4 py-2.5 text-slate-700">{{ $record['lga'] }}</td>
-                                    <td class="px-4 py-2.5 text-slate-600 text-xs leading-snug">{{ $record['location'] }}</td>
+                                    <td class="px-4 py-2.5 text-slate-700" data-rsv-col="tp_no">{{ $record['tp_no'] }}</td>
+                                    <td class="px-4 py-2.5 text-slate-700" data-rsv-col="plot_no">{{ $record['plot_no'] }}</td>
+                                    <td class="px-4 py-2.5 text-slate-700" data-rsv-col="lga">{{ $record['lga'] }}</td>
+                                    <td class="px-4 py-2.5 text-slate-600 text-xs leading-snug" data-rsv-col="location">{{ $record['location'] }}</td>
                                     {{-- Coordinates come from file_indexings; a file that was never pinned
                                          reads as an em-dash, which is normal rather than an error. --}}
                                     <td class="px-4 py-2.5 font-mono text-[11px] {{ ($record['latitude'] ?? '—') === '—' ? 'text-slate-300' : 'text-slate-700' }}">{{ $record['latitude'] ?? '—' }}</td>
@@ -763,7 +820,14 @@
                                     <td class="px-4 py-2.5 font-mono text-xs text-slate-600" data-order="{{ $record['con_commissioned_sort'] ?? 0 }}">{{ $record['time_commissioned'] }}</td>
                                     <td class="px-4 py-2.5 font-mono text-xs text-slate-600" data-order="{{ $record['con_commissioned_sort'] ?? 0 }}">{{ $record['date_commissioned'] }}</td>
                                     <td class="px-4 py-2.5 font-mono text-xs text-slate-600" data-order="{{ $record['date_created_sort'] ?? 0 }}">{{ $record['date_created'] }}</td>
-                                    <td class="px-4 py-2.5 text-center">
+                                    <td class="px-4 py-2.5 text-slate-700 whitespace-nowrap" data-record-updated-by>{{ $record['record_updated_by'] ?: '—' }}</td>
+                                    <td class="px-4 py-2.5 font-mono text-xs text-slate-600 whitespace-nowrap" data-record-updated-at>
+                                        {{ !empty($record['record_updated_at']) ? \Carbon\Carbon::parse($record['record_updated_at'])->format('Y-m-d h:i A') : '—' }}
+                                    </td>
+                                    <td class="px-4 py-2.5 text-center" data-rsv-actions>
+                                        @if(!empty($record['is_crossed_out']))
+                                        <span class="text-slate-300">&mdash;</span>
+                                        @else
                                         <div class="inline-block" x-data="{ open: false }" x-on:keydown.escape.window="open = false">
                                             <button type="button" x-ref="trigger"
                                                 @click="if(open){ open=false; } else { $nextTick(()=>{ let r=$refs.trigger.getBoundingClientRect(); let dd=$refs.dropdown; dd.style.visibility='hidden'; dd.style.display='flex'; let dh=dd.offsetHeight; dd.style.display=''; dd.style.visibility=''; let spaceBelow=window.innerHeight-r.bottom; if(spaceBelow < dh+8){ dd.style.top=(r.top - dh - 4)+'px'; } else { dd.style.top=(r.bottom+4)+'px'; } dd.style.left=Math.max(8, r.right - dd.offsetWidth)+'px'; open=true; setTimeout(()=>{ if(window.lucide) window.lucide.createIcons(); },10); }); }"
@@ -779,22 +843,36 @@
                                                     $canUpdateOp = $isSupperAdmin || auth()->id() == 101524;
                                                 @endphp
                                                 @if($isGenerateChangeOfName)
-                                                <!-- OSS - Generate FileNos (Change of Ownership) -->
+                                                <!-- OSS - Generate FileNos (Change of Ownership): FC / FEFR -->
                                                 <button type="button" class="inline-flex items-center gap-2">
                                                     <i class="fas fa-eye w-3.5 h-3.5 text-blue-500"></i> View Record
                                                 </button>
+                                                @if($canUpdateOp)
+                                                <a href="{{ url('lands-one-stop-shop/applications/op-resettlement/' . ($record['id'] ?: 'pra-' . $record['pra_id']) . '/capture-edit') }}"
+                                                   class="inline-flex items-center gap-2 text-sm font-medium text-gray-700 hover:text-blue-600 hover:bg-blue-50 rounded-lg px-3 py-1.5 transition-all">
+                                                    <i class="fas fa-file-pen w-3.5 h-3.5 text-indigo-500"></i> Update OP
+                                                </a>
+                                                @else
+                                                {{-- Update OP replaces Edit Record; officers without it keep Edit Record so they can still edit --}}
                                                 <button type="button" onclick="openOpEditModal(this)" class="inline-flex items-center gap-2">
                                                     <i class="fas fa-pen w-3.5 h-3.5 text-amber-500"></i> Edit Record
+                                                </button>
+                                                @endif
+                                                <button type="button" onclick="openCommissioningSheetForOP(this)" class="inline-flex items-center gap-2">
+                                                    <i class="fas fa-file-text w-3.5 h-3.5 text-violet-500"></i> Print Commissioning Sheet
                                                 </button>
                                                 <button type="button" onclick="openBillModalForOP(this)" class="inline-flex items-center gap-2">
                                                     <i class="fas fa-receipt w-3.5 h-3.5 text-slate-500"></i> Bill
                                                 </button>
+                                                @if(!empty($billedRecordIds[(int) ($record['id'] ?? 0)]))
                                                 <button type="button" onclick="printBillForOP(this)" class="inline-flex items-center gap-2">
                                                     <i class="fas fa-print w-3.5 h-3.5 text-indigo-500"></i> Print Bill
                                                 </button>
-                                                <button type="button" onclick="openCommissioningSheetForOP(this)" class="inline-flex items-center gap-2">
-                                                    <i class="fas fa-file-text w-3.5 h-3.5 text-violet-500"></i> Commissioning Sheet
+                                                @else
+                                                <button type="button" disabled title="Generate the bill first" class="inline-flex items-center gap-2 opacity-50 cursor-not-allowed">
+                                                    <i class="fas fa-print w-3.5 h-3.5 text-slate-400"></i> Print Bill
                                                 </button>
+                                                @endif
                                                 @if(!empty($record['pra_id']))
                                                 {{-- FC / FEFR is a change of ownership: always the Change of Ownership list --}}
                                                 <button type="button"
@@ -802,12 +880,6 @@
                                                     class="inline-flex items-center gap-2">
                                                     <i class="fas fa-paper-plane w-3.5 h-3.5 text-sky-500"></i> Send to OSS Applications
                                                 </button>
-                                                @endif
-                                                @if($canUpdateOp)
-                                                <a href="{{ url('lands-one-stop-shop/applications/op-resettlement/' . ($record['id'] ?: 'pra-' . $record['pra_id']) . '/capture-edit') }}"
-                                                   class="inline-flex items-center gap-2 text-sm font-medium text-gray-700 hover:text-blue-600 hover:bg-blue-50 rounded-lg px-3 py-1.5 transition-all">
-                                                    <i class="fas fa-file-pen w-3.5 h-3.5 text-indigo-500"></i> Update OP
-                                                </a>
                                                 @endif
                                                 @if($isSupperAdmin && !empty($record['mls_file_no']) && $record['mls_file_no'] !== '—')
                                                 <button type="button" onclick="moveCommissioningRegistry(event, '{{ addslashes($record['mls_file_no']) }}', 'MLS')" class="inline-flex items-center gap-2">
@@ -906,6 +978,7 @@
                                                 @endif
                                             </div>
                                         </div>
+                                        @endif
                                     </td>
                                 </tr>
                             @empty
@@ -1500,7 +1573,7 @@
                             <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
                                 <div>
                                     <label class="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">OP Serial No <span class="text-red-500">*</span></label>
-                                    <input id="opEditOpSerialNumber" type="text" required pattern="[1-9][0-9]*" maxlength="100" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700" placeholder="Enter OP serial number">
+                                    <input id="opEditOpSerialNumber" type="text" required pattern="[1-9][0-9]*|0[0-9]{5}" maxlength="100" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700" placeholder="Enter OP serial number">
                                 </div>
                                 <div>
                                     <label class="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">Instrument Type</label>
@@ -1619,6 +1692,7 @@
 @section('footer-scripts')
 {{-- Leaflet behind a google.maps facade — the View Map modal is the only map here. --}}
 @include('partials.maps_scripts')
+<script src="{{ asset('js/record-state-history.js') }}?v={{ @filemtime(public_path('js/record-state-history.js')) }}"></script>
 <script>
     // ── Table "View Map" modal ────────────────────────────────────────────────
     let ossMapModalMap = null;
@@ -1687,7 +1761,7 @@
     });
 </script>
 <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
-<script src="{{ asset('js/global-fileno-modal.js') }}"></script>
+<script src="{{ asset('js/global-fileno-modal.js') }}?v={{ @filemtime(public_path('js/global-fileno-modal.js')) }}"></script>
 <script>window.OP_SEND_TO_OSS_URL = @json(route('lands-one-stop-shop.applications.send-to-oss-applications'));</script>
 <script src="{{ asset('js/send-to-oss-applications.js') }}?v={{ @filemtime(public_path('js/send-to-oss-applications.js')) }}"></script>
 <script>
@@ -1702,6 +1776,7 @@
 <script src="{{ asset('js/instruments-capture.js') }}?v={{ time() }}"></script>
 
 @include('components.commissioning-registry-move')
+@include('components.commission-kind-choice', ['here' => 'oss', 'openHere' => 'openCommissionModalForOP'])
 <script>
     // This list is server-rendered and paginated, so a full reload is the refresh.
     window.reloadAfterRegistryMove = function () { window.location.reload(); };
@@ -1711,14 +1786,19 @@
         // ── File Number Commissioning button ──
         const commissioningBtn = document.getElementById('btn-file-commissioning');
         if (commissioningBtn) {
+            // Asks "Commission Land File" or "Commission OSS File" first (user, 2026-11-19).
             commissioningBtn.addEventListener('click', function () {
-                openCommissionModalForOP();
+                window.askCommissionKind();
             });
         }
 
         var snColumnIndex = {{ $isSupperAdmin ? 1 : 0 }};
-        var actionsColumnIndex = {{ $isSupperAdmin ? 18 : 17 }};
-        var sortColumnIndex = {{ $isSupperAdmin ? 17 : 16 }};
+        // Newest fully commissioned first (Kunle, 2026-11-14: files finished two days ago
+        // were showing above today's). These were one column short after Passport,
+        // Latitude, Longitude and Map were added, so the default sort sat on Date
+        // Commissioned and "not sortable" sat on Full Commissioned Date, not Actions.
+        var actionsColumnIndex = {{ $isSupperAdmin ? 21 : 20 }};
+        var sortColumnIndex = {{ $isSupperAdmin ? 18 : 17 }};
 
         // ── DataTable initialisation ──
         const table = $('#op-resettlement-table').DataTable({
@@ -1820,22 +1900,21 @@
             return true;
         });
 
-        // ── Global search – server-side with debounce ──
-        var _opSearchTimer = null;
+        // ── Global search – server-side, runs on Enter only ──
+        // Searching on every keystroke reloaded the page mid-typing.
         if (searchInput) {
-            searchInput.addEventListener('input', function () {
-                clearTimeout(_opSearchTimer);
-                var val = this.value;
-                _opSearchTimer = setTimeout(function () {
-                    var url = new URL(window.location.href);
-                    if (val) {
-                        url.searchParams.set('search', val);
-                    } else {
-                        url.searchParams.delete('search');
-                    }
-                    url.searchParams.delete('page');
-                    window.location.href = url.toString();
-                }, 600);
+            searchInput.addEventListener('keydown', function (e) {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                var val = this.value.trim();
+                var url = new URL(window.location.href);
+                if (val) {
+                    url.searchParams.set('search', val);
+                } else {
+                    url.searchParams.delete('search');
+                }
+                url.searchParams.delete('page');
+                window.location.href = url.toString();
             });
         }
 
@@ -1962,6 +2041,7 @@
                     if (found) return;
                     try {
                         const rec = JSON.parse(tr.getAttribute('data-record') || '{}');
+                        if (rec.is_crossed_out) return;
                         first = first || rec;
                         const keys = [rec.file_no, rec.mls_file_no, rec.source_temp_fileno]
                             .map(v => (v || '').toString().trim().toUpperCase());
@@ -2330,7 +2410,7 @@
         const dt = $('#op-resettlement-table').DataTable();
         // Passport travels as Yes/No — an image is meaningless in a CSV or a PDF table,
         // but whether the file HAS a photograph on record is worth exporting.
-        const headers = ['S/N','Customer Type','Source','Passport','MLPP File No','Temp FileNo','File Title','Land Use','TP No','Plot No','LGA','Location','Latitude','Longitude','Commissioned By','Time Commissioned','Date Commissioned','Full Commissioned Date'];
+        const headers = ['S/N','Customer Type','Source','Passport','MLPP File No','Temp FileNo','File Title','Land Use','TP No','Plot No','LGA','Location','Latitude','Longitude','Commissioned By','Time Commissioned','Date Commissioned','Full Commissioned Date','Updated By','Date Updated'];
         const escape = (v) => '"' + String(v).replace(/"/g, '""') + '"';
         const norm = (v) => String(v == null ? '' : v).trim();
 
@@ -2339,6 +2419,7 @@
             const tr = this.node();
             let rec = null;
             try { rec = JSON.parse(tr.getAttribute('data-record') || '{}'); } catch (_) { rec = {}; }
+            if (rec.is_crossed_out) return;
 
             const row = [
                 norm(rec.sn),
@@ -2359,6 +2440,8 @@
                 norm(rec.time_commissioned),
                 norm(rec.date_commissioned),
                 norm(rec.date_created),
+                norm(rec.record_updated_by),
+                rec.record_updated_at ? new Date(rec.record_updated_at).toLocaleString() : '',
             ].map(escape);
             lines.push(row.join(','));
         });
@@ -2383,7 +2466,7 @@
         const dt = $('#op-resettlement-table').DataTable();
         // Passport travels as Yes/No — an image is meaningless in a CSV or a PDF table,
         // but whether the file HAS a photograph on record is worth exporting.
-        const headers = ['S/N','Customer Type','Source','Passport','MLPP File No','Temp FileNo','File Title','Land Use','TP No','Plot No','LGA','Location','Latitude','Longitude','Commissioned By','Time Commissioned','Date Commissioned','Full Commissioned Date'];
+        const headers = ['S/N','Customer Type','Source','Passport','MLPP File No','Temp FileNo','File Title','Land Use','TP No','Plot No','LGA','Location','Latitude','Longitude','Commissioned By','Time Commissioned','Date Commissioned','Full Commissioned Date','Updated By','Date Updated'];
         const norm = (v) => String(v == null ? '' : v).trim();
 
         let tHead = '<tr>' + headers.map(h => `<th>${h}</th>`).join('') + '</tr>';
@@ -2392,6 +2475,7 @@
             const trNode = this.node();
             let rec = null;
             try { rec = JSON.parse(trNode.getAttribute('data-record') || '{}'); } catch (_) { rec = {}; }
+            if (rec.is_crossed_out) return;
 
             const cols = [
                 norm(rec.sn),
@@ -2411,7 +2495,9 @@
                 norm(rec.commissioned_by),
                 norm(rec.time_commissioned),
                 norm(rec.date_commissioned),
-                norm(rec.date_created)
+                norm(rec.date_created),
+                norm(rec.record_updated_by),
+                rec.record_updated_at ? new Date(rec.record_updated_at).toLocaleString() : ''
             ];
 
             let tr = '<tr>';
@@ -2793,6 +2879,7 @@
                 // on Direct Allocation or Resettlement radios.
                 component.defaultAllocationType = '';
                 component.requireOpSource = true;
+                component.lossOfDocument = false;
                 component.subSource = @json($isChangeOfName ? 'OP Change of Ownership' : '');
                 component.hideBatchMode = false; // Batch Mode re-enabled
                 if (mode === 'new' && preselectedFileNo) {
@@ -3742,7 +3829,7 @@
     // serial typed here is saved onto the OP record itself, with the match.
 
     function opSerialValid(v) {
-        return /^[1-9][0-9]*$/.test(String(v == null ? '' : v).trim());
+        return /^(?:[1-9][0-9]*|(?!0{6})0[0-9]{5})$/.test(String(v == null ? '' : v).trim());
     }
 
     // Same clean-up as the server's suggestOpSerial(): 0109 -> 109, 1O63 -> 1063,
@@ -3778,6 +3865,20 @@
                 var needed = key === 'op_serial_number' ? !opSerialValid(existing) : !existing;
                 if (!needed) return '<p class="text-xs text-slate-600 mt-2"><b>' + label + ':</b> ' + opSerialEsc(existing) + '</p>';
                 var entered = (o.entered || {})[key] || '';
+                // TP No is picked from the TP list (Public Layout Plans), with Other for one not listed (user, 2026-11-05).
+                if (key === 'tp_no') {
+                    var tid = 'opDetail' + i + '_tp_no';
+                    return '<label for="' + tid + '" class="block text-xs font-semibold text-slate-700 mt-3">' + label + ' <span class="text-red-500">*</span></label>'
+                        + '<div class="op-detail-tp mt-1" data-pra-id="' + opSerialEsc(o.pra_id) + '">'
+                        + '<select id="' + tid + '" class="op-detail-tp-select w-full" style="width:100%;">'
+                        + '<option value="">Select TP No</option>'
+                        + (entered ? '<option value="' + opSerialEsc(entered) + '" selected>' + opSerialEsc(entered) + '</option>' : '')
+                        + '</select>'
+                        + '<input type="text" class="op-detail-tp-other hidden mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" maxlength="100" placeholder="Type the TP No, e.g. TP/KN/215M" aria-label="TP No (not in the list)">'
+                        + '</div>'
+                        + '<p class="text-[11px] text-slate-500 mt-1">Search the TP list. Pick Other only if the layout is not listed.</p>'
+                        + ((o.errors || {})[key] && entered ? '<p class="text-xs text-red-600">' + opSerialEsc(o.errors[key]) + '</p>' : '');
+                }
                 var value = key === 'op_serial_number' ? (o.suggested || opSerialSuggest(o.current)) : entered;
                 var hint = key === 'regNo' ? 'Serial/Page/Volume, for example 12/34/56.'
                     : key === 'op_serial_number' ? 'Digits only, with no leading zero. Check the paper OP.' : '';
@@ -3785,7 +3886,7 @@
                 return '<label for="' + id + '" class="block text-xs font-semibold text-slate-700 mt-3">' + label + ' <span class="text-red-500">*</span></label>'
                     + '<input required type="' + type + '" id="' + id + '" data-pra-id="' + opSerialEsc(o.pra_id) + '" data-field="' + key + '"'
                     + (type === 'time' ? ' step="1"' : '')
-                    + (key === 'op_serial_number' ? ' inputmode="numeric" pattern="[1-9][0-9]*" maxlength="100"' : '')
+                    + (key === 'op_serial_number' ? ' inputmode="numeric" pattern="[1-9][0-9]*|0[0-9]{5}" maxlength="100"' : '')
                     + (key === 'regNo' ? ' pattern="[1-9][0-9]*/[1-9][0-9]*/[1-9][0-9]*" maxlength="50" placeholder="12/34/56"' : '')
                     + (key === 'tp_no' ? ' maxlength="100"' : '')
                     + ' class="op-detail-input mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" value="' + opSerialEsc(value) + '">'
@@ -3812,11 +3913,59 @@
             allowOutsideClick: false,
             focusConfirm: false,
             didOpen: function () {
-                var first = Swal.getPopup().querySelector('.op-detail-input');
+                var popup = Swal.getPopup();
+                var first = popup.querySelector('.op-detail-input');
                 if (first) first.focus();
+                // TP No: a search box over the TP list, its own list kept inside this card so it opens on top.
+                var searchUrl = (window.InstrumentCaptureConfig && window.InstrumentCaptureConfig.urls && window.InstrumentCaptureConfig.urls.tpLookupSearch)
+                    || '{{ route('instruments.tpLookups.search') }}';
+                popup.querySelectorAll('.op-detail-tp').forEach(function (box) {
+                    var sel = box.querySelector('select'), other = box.querySelector('.op-detail-tp-other');
+                    var toggle = function () {
+                        var isOther = sel.value === '__other__';
+                        other.classList.toggle('hidden', !isOther);
+                        if (isOther) other.focus();
+                    };
+                    if (window.jQuery && jQuery.fn.select2) {
+                        jQuery(sel).select2({
+                            width: '100%', placeholder: 'Type to search TP No', allowClear: true, dropdownParent: jQuery(popup),
+                            minimumInputLength: 1,
+                            language: { inputTooShort: function () { return 'Type part of the TP No, e.g. 215 or DKD'; } },
+                            ajax: { url: searchUrl, dataType: 'json', delay: 250, data: function (p) { return { q: p.term || '' }; },
+                                // Exactly one Other, last, whatever the endpoint sends (user, 2026-11-05).
+                                processResults: function (d) {
+                                    var rows = ((d && d.results) || []).filter(function (r) {
+                                        return r.id !== '__other__' && !/^others?$/i.test(String(r.text || '').trim());
+                                    });
+                                    rows.push({ id: '__other__', text: 'Other (specify)' });
+                                    return { results: rows };
+                                }, cache: true }
+                        }).on('select2:select select2:clear', toggle);
+                    }
+                    sel.addEventListener('change', toggle);
+                    other.addEventListener('input', function () { other.value = other.value.toUpperCase(); });
+                });
             },
             preConfirm: function () {
                 var out = {};
+                // TP No first: picked, or typed under Other, and in the right shape for an OP.
+                var tpBoxes = Swal.getPopup().querySelectorAll('.op-detail-tp');
+                for (var t = 0; t < tpBoxes.length; t++) {
+                    var box = tpBoxes[t], sel = box.querySelector('select'), other = box.querySelector('.op-detail-tp-other');
+                    var tp = sel.value === '__other__' ? other.value.trim() : String(sel.value || '').trim();
+                    if (!tp) {
+                        (sel.value === '__other__' ? other : sel).focus();
+                        Swal.showValidationMessage(sel.value === '__other__' ? 'Type the TP No.' : 'Select the TP No.');
+                        return false;
+                    }
+                    var tpProblem = window.KlaesTpNo && window.KlaesTpNo.problem ? window.KlaesTpNo.problem(tp) : '';
+                    if (tpProblem) {
+                        Swal.showValidationMessage(tpProblem);
+                        return false;
+                    }
+                    out[box.dataset.praId] = out[box.dataset.praId] || {};
+                    out[box.dataset.praId].tp_no = tp;
+                }
                 var inputs = Swal.getPopup().querySelectorAll('.op-detail-input');
                 for (var i = 0; i < inputs.length; i++) {
                     var input = inputs[i];
@@ -6468,7 +6617,7 @@
         // Application date & address for land recommendation record
         var appDate = (data.created_at || '').toString().substring(0, 10);
         document.getElementById('rec_application_date').value   = appDate || '';
-        document.getElementById('rec_applicant_address').value  = data.address || data.residential_address || data.correspondence_address || '';
+        document.getElementById('rec_applicant_address').value  = data.residential_address || data.address || data.correspondence_address || '';
 
         // Perm Sec section auto-fill (mirrors the main fields)
         document.getElementById('rec_ps_plot').value        = data.plot_no || '';

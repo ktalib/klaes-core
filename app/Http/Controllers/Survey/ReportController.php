@@ -7,55 +7,32 @@ use App\Models\Survey\SurveyBeneficiary;
 use App\Models\Survey\SurveyCaseTree;
 use App\Models\Survey\SurveyCompCase;
 use App\Models\Survey\SurveyExamination;
-use App\Models\Survey\SurveyGknRecord;
 use App\Models\Survey\SurveyLpkn;
 use App\Models\Survey\SurveyOpRecord;
 use App\Models\Survey\SurveyPlotAllocation;
 use App\Models\Survey\SurveyProject;
+use App\Services\Survey\SurveySettings;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Filterable reports. Every figure is queried; nothing is hard-coded.
  *
- * Monetary and Land-for-Land totals come from disjoint sets of cases, because a
+ * Monetary Compensation and Land to Land totals come from disjoint sets of cases, because a
  * project's scheme is exclusive — so they are never double counted.
  */
 class ReportController extends Controller
 {
-    /** Cross-module summary. */
+    /**
+     * Cross-module summary: KPIs, charts and their tables (SurveyReportData). Every
+     * figure is queried; nothing is hard-coded.
+     */
     public function index(Request $r)
     {
         [$from, $to] = $this->range($r);
+        $data = app(\App\Services\SurveyReportData::class)->build($from, $to);
 
-        $within = fn ($q) => $q->whereBetween('created_at', [$from, $to]);
-
-        $summary = [
-            'compensation' => [
-                'cases'         => SurveyCompCase::where($within)->count(),
-                'beneficiaries' => SurveyBeneficiary::where($within)->count(),
-                'cash'          => (float) SurveyCaseTree::where($within)->sum('line_total'),
-            ],
-            'gkn' => [
-                'records'    => SurveyGknRecord::where($within)->count(),
-                'in_transit' => SurveyGknRecord::where('status', 'Pending')->count(),
-            ],
-            'examination' => [
-                'queued'   => SurveyExamination::whereIn('status', ['Queued', 'In Review'])->count(),
-                'passed'   => SurveyExamination::where('status', 'Passed')->where($within)->count(),
-                'returned' => SurveyExamination::where('status', 'Returned')->where($within)->count(),
-            ],
-            'plots' => [
-                'rows'  => SurveyPlotAllocation::where($within)->count(),
-                'lpkn'  => SurveyLpkn::where($within)->count(),
-            ],
-            'op' => [
-                'issued' => SurveyOpRecord::where('status', 'Issued')->where($within)->count(),
-                'queue'  => SurveyOpRecord::where('status', '!=', 'Issued')->count(),
-            ],
-        ];
-
-        return view('survey_module.reports', compact('summary', 'from', 'to'));
+        return view('survey_module.reports', $data + compact('from', 'to'));
     }
 
     /** Compensation report, filterable by scheme, status and date. */
@@ -84,12 +61,17 @@ class ReportController extends Controller
             ->whereDoesntHave('plots')->sum('num_plots');
         $totalPlots = $plotRows + $declared;
 
+        // Each land split by its own project's sharing ratio (CR 30102026 item 11), as plotSplit() does.
+        $farmerPlots = SurveyCompCase::whereIn('id', $landIds)->with('project:id,farmer_share_pct')->withCount('plots')
+            ->get(['id', 'survey_project_id', 'num_plots'])
+            ->sum(fn ($c) => SurveySettings::splitPlots($c->plots_count ?: (int) $c->num_plots, $c->project?->farmer_share_pct)['farmer']);
+
         $totals = [
             'cases'         => $ids->count(),
             'monetary_cash' => (float) SurveyCaseTree::whereIn('survey_comp_case_id', $monetaryIds)->sum('line_total'),
             'plots'         => $totalPlots,
-            'plots_farmer'  => (int) floor($totalPlots / 2),
-            'plots_govt'    => (int) ceil($totalPlots / 2),
+            'plots_farmer'  => (int) $farmerPlots,
+            'plots_govt'    => $totalPlots - (int) $farmerPlots,
             'beneficiaries' => SurveyBeneficiary::whereIn('survey_comp_case_id', $ids)->count(),
         ];
 
@@ -112,42 +94,56 @@ class ReportController extends Controller
     public function gkn(Request $r)
     {
         [$from, $to] = $this->range($r);
+        $db = DB::connection('sqlsrv');
+        $type = array_key_exists($r->query('type'), \App\Http\Controllers\Survey\GknApplicationController::TYPES) ? $r->query('type') : null;
 
-        $q = SurveyGknRecord::query()
-            ->whereBetween('created_at', [$from, $to])
-            ->when($r->query('status'), fn ($w, $v) => $w->where('status', $v))
-            ->when($r->query('land_use'), fn ($w, $v) => $w->where('land_use', $v));
+        // Application files (GKN Applications): every indexed or commissioned file, all time.
+        $files = function (?string $t) use ($db) {
+            $likes = $t ? \App\Http\Controllers\Survey\GknApplicationController::TYPES[$t]['like']
+                        : collect(\App\Http\Controllers\Survey\GknApplicationController::TYPES)->pluck('like')->flatten()->all();
 
-        $ids = (clone $q)->pluck('id');
+            return $db->table('file_indexings')->whereNotNull('file_number')
+                ->where(fn ($w) => $w->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                ->where(function ($w) use ($likes) { foreach ($likes as $l) $w->orWhere('file_number', 'like', $l); });
+        };
+        $byType = [];
+        foreach (\App\Http\Controllers\Survey\GknApplicationController::TYPES as $k => $t) {
+            $byType[$k] = ['label' => $t['label'], 'files' => $files($k)->count(),
+                           'commissioned' => $files($k)->where('source', \App\Http\Controllers\Survey\GknApplicationController::COMMISSIONED_SOURCE)->count()];
+        }
+        $byLandUse = $files($type)->selectRaw("COALESCE(NULLIF(LTRIM(RTRIM(land_use_type)), ''), 'Not recorded') AS land_use, COUNT(*) AS total")
+            ->groupByRaw("COALESCE(NULLIF(LTRIM(RTRIM(land_use_type)), ''), 'Not recorded')")->orderByDesc('total')->get();
+
+        // Survey work on those files in the period: Survey's own instructions and what came of them.
+        $its = \App\Models\Survey\SurveyIts::query()->whereNotNull('its_number')->whereBetween('issued_at', [$from, $to])
+            ->when($type, fn ($q) => $q->where('file_type', $type));
+        $itsIds = (clone $its)->pluck('id');
+        $reports = \App\Models\Survey\SurveySurveyorReport::whereIn('survey_its_id', $itsIds)->get(['survey_its_id', 'report_ref', 'status'])->keyBy('survey_its_id');
+        $beacons = $db->table('survey_its_coordinates')->whereNull('deleted_at')->whereIn('survey_its_id', $itsIds->all() ?: [0])
+            ->selectRaw('survey_its_id, COUNT(*) n')->groupBy('survey_its_id')->pluck('n', 'survey_its_id');
 
         $totals = [
-            'records' => $ids->count(),
-            'area'    => (float) SurveyGknRecord::whereIn('id', $ids)->sum('area_ha'),
-            'mapped'  => SurveyGknRecord::whereIn('id', $ids)
-                            ->whereNotNull('coordinates')->where('coordinates', '!=', '')->count(),
+            'files'     => $files($type)->count(),
+            'its'       => $itsIds->count(),
+            'reports'   => $reports->where('status', \App\Models\Survey\SurveySurveyorReport::SUBMITTED)->count(),
+            'completed' => (clone $its)->where('status', \App\Models\Survey\SurveyIts::COMPLETED)->count(),
+            'beacons'   => (int) $beacons->sum(),
+            'readings'  => $db->table('survey_its_observations')->whereNull('deleted_at')->whereIn('survey_its_id', $itsIds->all() ?: [0])->count(),
         ];
 
-        $byLandUse = SurveyGknRecord::query()
-            ->select('land_use', DB::raw('COUNT(*) as total'), DB::raw('SUM(area_ha) as area'))
-            ->whereIn('id', $ids)
-            ->whereNotNull('land_use')
-            ->groupBy('land_use')
-            ->orderByDesc('total')
-            ->get();
-
         return view('survey_module.gkn.reports', [
-            'rows'      => $q->orderByDesc('id')->paginate(20)->withQueryString(),
+            'rows'      => $its->orderByDesc('issued_at')->paginate(20)->withQueryString(),
+            'reports'   => $reports,
+            'beacons'   => $beacons,
             'totals'    => $totals,
+            'byType'    => $byType,
             'byLandUse' => $byLandUse,
+            'type'      => $type,
             'from'      => $from,
             'to'        => $to,
         ]);
     }
 
-    /**
-     * Report window. Defaults to the current calendar year, which is what the
-     * prototype's filters showed.
-     */
     private function range(Request $r): array
     {
         $from = $r->query('from') ? \Carbon\Carbon::parse($r->query('from'))->startOfDay()

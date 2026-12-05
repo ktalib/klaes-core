@@ -165,6 +165,11 @@ class DeedsApplicationController extends Controller
             ? ConsentApplication::with('user')->whereIn('id', $consentIds)->get()->keyBy('id')
             : collect();
         $registered = $this->registeredInInstrument($full);
+        // Registration particulars, shown under Consent Type once an instrument is registered on the consent.
+        $registrations = $consentIds ? app(\App\Services\DeedsRegistrationLookup::class)->forConsentIds($consentIds) : [];
+        // ST Assignments are registered unit by unit (user, 2026-11-02).
+        $stUnitFiles = $page->where('kind', 'st')->flatMap(fn ($k) => collect($k->row->st_units ?? [])->pluck('unit_fileno'))->filter()->values()->all();
+        $stRegs = $stUnitFiles ? app(\App\Services\DeedsRegistrationLookup::class)->forStUnits($stUnitFiles) : [];
 
         $assignRoles = collect(explode(',', (string) (auth()->user()->assign_role ?? '')))->map(fn ($r) => trim($r))->filter();
         $isSupperAdmin = $assignRoles->contains(fn ($r) => strcasecmp($r, 'Supper Admin') === 0);
@@ -173,8 +178,27 @@ class DeedsApplicationController extends Controller
         $sn = $start;
         foreach ($page as $key) {
             $sn++;
+            $stRegistration = null;
             if ($key->kind === 'st') {
                 $application = $key->row;
+                // Each unit's registration number, for the row's Reg line and the View Units list.
+                $units = collect($application->st_units ?? [])->map(function ($u) use ($stRegs) {
+                    $reg = $stRegs[strtoupper(trim((string) ($u['unit_fileno'] ?? '')))] ?? null;
+
+                    return $u + ['registration_number' => $reg?->registration_number, 'reg_date' => \App\Services\DeedsRegistrationLookup::regDate($reg)];
+                });
+                $application->setAttribute('st_units', $units->values()->toArray());
+                $registeredUnits = $units->filter(fn ($u) => !empty($u['registration_number']));
+                if ($registeredUnits->isNotEmpty()) {
+                    $stRegistration = [
+                        'count'   => $registeredUnits->count(),
+                        'total'   => $units->count(),
+                        'numbers' => $registeredUnits->map(fn ($u) => ($u['unit_fileno'] ?: 'Unit ' . $u['unit_number']) . ': ' . $u['registration_number'] . ($u['reg_date'] ? ' (' . $u['reg_date'] . ')' : ''))->values()->all(),
+                        'single'  => $registeredUnits->count() === 1 ? $registeredUnits->first()['registration_number'] : null,
+                        // Units registered on one day show it on the row; otherwise each date is in the tooltip.
+                        'single_date' => $registeredUnits->pluck('reg_date')->unique()->count() === 1 ? $registeredUnits->first()['reg_date'] : null,
+                    ];
+                }
             } else {
                 $application = $full->get($key->id);
                 if (!$application) {
@@ -189,6 +213,8 @@ class DeedsApplicationController extends Controller
                 'application' => $application,
                 'sn' => $sn,
                 'isSupperAdmin' => $isSupperAdmin,
+                'registration' => $key->kind === 'st' ? null : ($registrations[$application->id] ?? null),
+                'stRegistration' => $stRegistration,
             ])->render();
 
             $cells = array_map('trim', explode('<!--cell-->', $html));
@@ -326,19 +352,34 @@ class DeedsApplicationController extends Controller
                 ->groupBy('main_application_id')
             : collect();
 
-        return $stMemos->map(function ($memo) use ($buyersByMother, $subsByMother) {
+        // A buyer whose ST number is not linked to it takes the unit file number of the mother's
+        // sub-application for the same unit (user, 2026-11-16: unit file numbers show on the units).
+        $unitKey = fn ($unit) => ltrim(strtoupper(trim((string) $unit)), '0');
+        $subFilesByMother = [];
+        foreach (DB::connection('sqlsrv')->table('subapplications')
+            ->leftJoin('st_file_numbers', 'subapplications.id', '=', 'st_file_numbers.subapplication_id')
+            ->whereIn('subapplications.main_application_id', $motherIds)
+            ->get(['subapplications.main_application_id', 'subapplications.unit_number',
+                   'st_file_numbers.fileno as st_fileno', 'subapplications.fileno as sub_fileno']) as $sub) {
+            $fileno = $sub->st_fileno ?: $sub->sub_fileno;
+            if ($fileno && stripos($fileno, 'ST-') === 0 && $unitKey($sub->unit_number) !== '') {
+                $subFilesByMother[$sub->main_application_id][$unitKey($sub->unit_number)] = $fileno;
+            }
+        }
+
+        return $stMemos->map(function ($memo) use ($buyersByMother, $subsByMother, $subFilesByMother, $unitKey) {
             $party1 = strtoupper($memo->corporate_name ?: trim("{$memo->applicant_title} {$memo->first_name} {$memo->surname}"));
 
             $unitsData = collect($buyersByMother->get($memo->mother_id, []))->map(fn ($buyer) => [
                 'unit_number' => $buyer->unit_no,
                 'party2_name' => strtoupper(trim("{$buyer->buyer_title} {$buyer->buyer_name}")),
-                'unit_fileno' => $buyer->unit_fileno,
+                'unit_fileno' => $buyer->unit_fileno ?: ($subFilesByMother[$memo->mother_id][$unitKey($buyer->unit_no)] ?? null),
             ]);
             if ($unitsData->isEmpty()) {
                 $unitsData = collect($subsByMother->get($memo->mother_id, []))->map(fn ($sub) => [
                     'unit_number' => $sub->unit_number,
                     'party2_name' => strtoupper($sub->corporate_name ?: trim("{$sub->applicant_title} {$sub->first_name} {$sub->surname}")),
-                    'unit_fileno' => $sub->unit_fileno,
+                    'unit_fileno' => $sub->unit_fileno ?: ($subFilesByMother[$memo->mother_id][$unitKey($sub->unit_number)] ?? null),
                 ]);
             }
 

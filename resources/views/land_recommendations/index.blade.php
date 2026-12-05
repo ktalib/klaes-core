@@ -1,6 +1,11 @@
 @extends('layouts.app')
 
 @section('content')
+@php
+    // Inline edit (Edit mode switch) on every table on this page, for users with
+    // edit on Letter of Grant (RofO); the save route enforces the same permission.
+    $recCanInlineEdit = \App\Support\InlineEdit::canEdit();
+@endphp
 <div class="flex-1 overflow-auto bg-slate-50/60">
     @include('admin.header')
     <div class="py-12 bg-slate-50 min-h-screen">
@@ -23,7 +28,9 @@
                              OSS tab of the Land page these two differ. --}}
                         <input type="hidden" name="type" value="{{ $pageType ?? (!empty($isOssView) ? 'OSS' : 'ROFO') }}">
                         <input type="hidden" name="tab" value="{{ $tab ?? 'not_printed' }}">
-                        
+                        {{-- Marks a search typed here, so the controller may move to the tab holding the file. --}}
+                        <input type="hidden" name="searched" value="1">
+
                         {{-- The per-user filter is gone: the register is shown whole, so
                              a recommendation captured by a colleague is on the list like
                              any other. --}}
@@ -97,23 +104,30 @@
                     </div>
                 </div>
 
-                <!-- Approved / Total Ground Rent -->
-                <div class="p-6 rounded-3xl shadow-sm hover:shadow-md transition-all group overflow-hidden relative text-white bg-gradient-to-br from-blue-600 to-blue-800 border-none">
+                {{-- Ground Rent: rate x plot size over the approved recommendations, the
+                     same card as the Land RofO page. The approved count rides in the footer. --}}
+                <div class="p-6 rounded-3xl shadow-sm hover:shadow-md transition-all group overflow-hidden relative text-white bg-gradient-to-br from-red-600 to-red-800 border-none">
                     <div class="absolute -right-4 -bottom-4 opacity-10 group-hover:scale-110 transition-transform duration-500">
-                        <i data-lucide="check-circle" class="h-32 w-32 text-white"></i>
+                        <i data-lucide="coins" class="h-32 w-32 text-white"></i>
                     </div>
                     <div class="flex items-center gap-4 relative z-10">
                         <div class="p-3 bg-white/20 text-white rounded-2xl border border-white/30 shadow-sm backdrop-blur-md">
-                            <i data-lucide="check-circle" class="h-6 w-6"></i>
+                            <i data-lucide="coins" class="h-6 w-6"></i>
                         </div>
                         <div>
-                            <p class="text-[10px] font-black text-blue-100 uppercase tracking-widest">Approved Applications</p>
-                            <h3 class="text-2xl font-black tracking-tight text-white">{{ number_format($stats['approved']) }}</h3>
+                            <p class="text-[10px] font-black text-red-100 uppercase tracking-widest">Ground Rent</p>
+                            <h3 class="text-2xl font-black tracking-tight text-white">
+                                @if ($stats['total_ground_rent'] === null)
+                                    ₦ &mdash;
+                                @else
+                                    ₦{{ number_format($stats['total_ground_rent'], 2) }}
+                                @endif
+                            </h3>
                         </div>
                     </div>
-                    <div class="mt-4 pt-4 border-t border-white/10 flex items-center justify-between text-[10px] font-bold text-blue-100 uppercase tracking-widest">
-                        <span>Total Rent Value</span>
-                        <span class="px-2 py-0.5 bg-white/20 text-white rounded-lg border border-white/20">₦{{ number_format($stats['total_ground_rent']) }}</span>
+                    <div class="mt-4 pt-4 border-t border-white/10 flex items-center justify-between text-[10px] font-bold text-red-100 uppercase tracking-widest">
+                        <span>Rate &times; Plot Size</span>
+                        <span class="px-2 py-0.5 bg-white/20 text-white rounded-lg border border-white/20">{{ number_format($stats['approved']) }} Approved</span>
                     </div>
                 </div>
             </div>
@@ -197,7 +211,7 @@
                             <tr class="bg-slate-50 border-b border-slate-200 text-[10px] font-black text-slate-500 uppercase tracking-widest">
                                 <th class="px-4 py-4 text-center w-10"></th>
                                 <th class="px-4 py-4 text-center whitespace-nowrap">S/N</th>
-                                <th class="px-6 py-4 whitespace-nowrap">Mother File No</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Grand Mother/Mother FileNo</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Batch Ref</th>
                                 <th class="px-6 py-4 text-center whitespace-nowrap">Children</th>
                                 <th class="px-6 py-4 text-center whitespace-nowrap">Approved</th>
@@ -261,7 +275,7 @@
                                         <span class="text-[10px] font-bold text-slate-400">&mdash;</span>
                                     @endif
                                 </td>
-                                <td class="px-6 py-4 text-slate-600 whitespace-nowrap">
+                                <td class="px-6 py-4 text-slate-600 whitespace-nowrap uppercase">
                                     @if($creator)
                                         {{-- Opens the shared profile card (js/user-profile-card.js). --}}
                                         <span class="upc-trigger" data-user-card data-user-id="{{ $creator->id }}"
@@ -313,7 +327,7 @@
                                                  x-transition:leave-start="opacity-100 scale-100"
                                                  x-transition:leave-end="opacity-0 scale-95"
                                                  :style="menuStyle"
-                                                 class="w-64 rounded-xl shadow-2xl bg-white ring-1 ring-black ring-opacity-5 overflow-hidden"
+                                                 class="lr-action-menu w-72 rounded-xl shadow-2xl bg-white ring-1 ring-black ring-opacity-5 overflow-hidden"
                                                  style="display: none;">
                                                 <div class="py-1 text-left">
                                                     {{-- Every item in this menu is laid out the same way: a fixed
@@ -345,23 +359,62 @@
                                                              mother's grant, so the letter is printed once for the
                                                              mother and signed on paper, and that sheet is what gets
                                                              scanned in. --}}
-                                                        <button type="button" @click="open = false"
-                                                            onclick="uploadMotherRecommendation(@js($b->rofo_batch_id), @js($b->mother_file_no), {{ (int) $total }}, {{ $batchDoc ? 'true' : 'false' }})"
-                                                            class="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-bold text-violet-700 hover:bg-violet-50 transition">
-                                                            <i data-lucide="upload" class="h-4 w-4 shrink-0"></i>
-                                                            <span class="flex-1 leading-tight">{{ $batchDoc ? 'Replace mother recommendation' : 'Upload mother recommendation' }}</span>
-                                                        </button>
+                                                        {{-- The Brief Recommendation is that letter, one step at a time:
+                                                             download the memo for the mother, then upload the signed copy.
+                                                             Download closes once a signed copy is on file (Reset reopens
+                                                             it); Upload opens once the brief has been downloaded. --}}
+                                                        @php $briefDownloaded = !empty($b->brief_downloaded_at); @endphp
+                                                        <div class="px-4 pt-1.5 pb-0.5 text-[10px] font-black uppercase tracking-wider text-slate-400 truncate" title="Mother file {{ $b->mother_file_no }}">
+                                                            Brief Recommendation (mother)
+                                                        </div>
+                                                        @if($batchDoc)
+                                                            <span title="The signed brief Recommendation is already uploaded. Use Reset upload to start again."
+                                                                class="flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-300 cursor-not-allowed">
+                                                                <i data-lucide="file-text" class="h-4 w-4 shrink-0 text-slate-200"></i>
+                                                                <span class="flex-1 leading-tight italic">
+                                                                    Download brief
+                                                                    <span class="block text-[10px] font-medium not-italic text-emerald-600">Signed copy already uploaded</span>
+                                                                </span>
+                                                            </span>
+                                                        @else
+                                                            <button type="button" @click="open = false"
+                                                                onclick="openBatchBrief(@js($b->rofo_batch_id), @js($b->mother_file_no), {{ (int) $total }}, false, {{ $briefDownloaded ? 'true' : 'false' }})"
+                                                                class="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-bold text-sky-700 hover:bg-sky-50 transition">
+                                                                <i data-lucide="file-text" class="h-4 w-4 shrink-0"></i>
+                                                                <span class="flex-1 leading-tight">Download brief</span>
+                                                            </button>
+                                                        @endif
+
+                                                        @if($batchDoc || $briefDownloaded)
+                                                            <button type="button" @click="open = false"
+                                                                onclick="uploadMotherRecommendation(@js($b->rofo_batch_id), @js($b->mother_file_no), {{ (int) $total }}, {{ $batchDoc ? 'true' : 'false' }})"
+                                                                class="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-bold text-violet-700 hover:bg-violet-50 transition">
+                                                                <i data-lucide="upload" class="h-4 w-4 shrink-0"></i>
+                                                                <span class="flex-1 leading-tight">{{ $batchDoc ? 'Replace signed copy' : 'Upload signed copy' }}</span>
+                                                            </button>
+                                                        @else
+                                                            <span title="Download the Brief Recommendation (mother) first, then upload the signed copy."
+                                                                class="flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-300 cursor-not-allowed">
+                                                                <i data-lucide="upload" class="h-4 w-4 shrink-0 text-slate-200"></i>
+                                                                <span class="flex-1 leading-tight italic">
+                                                                    Upload signed copy
+                                                                    <span class="block text-[10px] font-medium not-italic text-amber-600">Download the brief first</span>
+                                                                </span>
+                                                            </span>
+                                                        @endif
 
                                                         @if($batchDoc)
                                                             {{-- Opens the preview card rather than a new tab: the sheet
                                                                  means nothing on its own, and everything that follows
                                                                  from reading it — Replace, Reset — is on the card. --}}
                                                             <button type="button" @click="open = false"
-                                                                onclick="viewMotherRecommendation(@js($b->rofo_batch_id), @js($b->mother_file_no), @js($batchDoc->summary()), @js($batchDoc->mime_type), {{ (int) $total }})"
+                                                                onclick="viewMotherRecommendation(@js($b->rofo_batch_id), @js($b->mother_file_no), @js($batchDoc->summary()), @js($batchDoc->mime_type), {{ (int) $total }}, @js($batchDoc->uploadedByLabel()))"
                                                                 class="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-bold text-emerald-700 hover:bg-emerald-50 transition">
                                                                 <i data-lucide="image" class="h-4 w-4 shrink-0"></i>
-                                                                <span class="flex-1 leading-tight">View mother recommendation</span>
-                                                                <span class="shrink-0 text-[10px] font-medium text-slate-400">{{ $batchDoc->summary() }}</span>
+                                                                <span class="flex-1 leading-tight">
+                                                                    View signed copy
+                                                                    <span class="block text-[10px] font-medium text-slate-400 truncate">{{ $batchDoc->summary() }}</span>
+                                                                </span>
                                                             </button>
 
                                                             {{-- Replace corrects a wrong scan; this is for a scan that
@@ -380,7 +433,7 @@
                                                                  makes the menu change shape under the officer. --}}
                                                             <span class="flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-300 cursor-not-allowed">
                                                                 <i data-lucide="image" class="h-4 w-4 shrink-0 text-slate-200"></i>
-                                                                <span class="flex-1 leading-tight italic">View (nothing uploaded)</span>
+                                                                <span class="flex-1 leading-tight italic">View signed copy (none yet)</span>
                                                             </span>
                                                         @endif
 
@@ -404,14 +457,30 @@
                                                                      a bug, and the officer would go looking for it. The
                                                                      server refuses this too (motherRecommendationGate),
                                                                      because the same approval runs from the main list. --}}
-                                                                <span title="Upload the mother recommendation first — these children inherit it"
+                                                                <span title="Upload the signed brief Recommendation (mother) first — these children inherit it"
                                                                     class="flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-300 cursor-not-allowed">
                                                                     <i data-lucide="check-circle" class="h-4 w-4 shrink-0 text-slate-200"></i>
                                                                     <span class="flex-1 leading-tight">
                                                                         Approve all (<span data-approve-all-count="{{ $b->rofo_batch_id }}">{{ $pending }}</span>)
-                                                                        <span class="block text-[10px] font-medium not-italic text-amber-600">Upload the recommendation first</span>
+                                                                        <span class="block text-[10px] font-medium not-italic text-amber-600">Upload the signed brief (mother) first</span>
                                                                     </span>
                                                                 </span>
+                                                                {{-- Hidden for now (2026-10-10): set $showBatchOverride to true to
+                                                                     bring "Approve all with override" back. The server still
+                                                                     accepts the override; only this menu entry is off. --}}
+                                                                @php $showBatchOverride = false; @endphp
+                                                                @if($showBatchOverride && auth()->user()?->assign_role === 'Supper Admin')
+                                                                    @canDo('Letter of Grant (RofO)', 'approve')
+                                                                    {{-- The pending ids are fetched by approveWholeBatchOverride(),
+                                                                         the same way Approve all fetches them. --}}
+                                                                    <button type="button" @click="open = false"
+                                                                        onclick='approveWholeBatchOverride(@json($b->rofo_batch_id), @json($b->mother_file_no))'
+                                                                        class="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-bold text-amber-700 hover:bg-amber-50 transition">
+                                                                        <i data-lucide="shield-alert" class="h-4 w-4 shrink-0"></i>
+                                                                        <span class="flex-1 leading-tight">Approve all with override</span>
+                                                                    </button>
+                                                                    @endcanDo
+                                                                @endif
                                                             @endif
                                                         @endif
                                                     @elseif($pending > 0)
@@ -492,6 +561,8 @@
                         @endphp
                         <span class="text-slate-400 normal-case tracking-normal font-medium">· {{ $tabLabel }}</span>
                     </h3>
+                    {{-- Filled by InlineBatchEdit.toggleHtml() once the script loads. --}}
+                    <div data-ibe-toggle-slot class="ml-auto"></div>
                     @if(empty($isOssView))
                     @canDo('Letter of Grant (RofO)', 'approve')
                     <div id="batch-toolbar" class="hidden items-center gap-3">
@@ -529,6 +600,8 @@
                                 <th class="px-6 py-4 text-center whitespace-nowrap">Status</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Created By</th>
                                 <th class="px-6 py-4 whitespace-nowrap">Date Generated</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Updated By</th>
+                                <th class="px-6 py-4 whitespace-nowrap">Date Updated</th>
                                 <th class="px-6 py-4 whitespace-nowrap text-blue-600">Application Date</th>
                                 <th class="px-6 py-4 whitespace-nowrap text-green-600">Date Printed</th>
                                 {{-- The OSS tab inside Land is intentionally read-only.  The
@@ -556,12 +629,17 @@
                                 // cell: the EXTANT badge in the File Number cell is drawn long before the
                                 // menu is, and both have to read the same answer.
                                 $subTpl       = (bool) $rec->use_subdivision_template;
+                                // A single record captured under an Application Type with a mother file
+                                // (Regrant, Merger, Reinstatement, ...) inherits the mother's signed Brief
+                                // Recommendation the same way, under the same per-record key. It still
+                                // prints its own letter, so $subTpl (which swaps Print for View) stays apart.
+                                $briefRec     = $subTpl || $rec->isDerivedSingleRecord();
                                 // Several letters, not one: a merged file inherits a recommendation from
                                 // each of the files it was merged from. $subTplDoc stays as the FIRST of
                                 // them so every existing test for "is there a letter" still reads true.
-                                $subTplDocs   = $subTpl ? collect(($subdivisionTemplateDocs ?? collect())[$rec->id] ?? []) : collect();
+                                $subTplDocs   = $briefRec ? collect(($subdivisionTemplateDocs ?? collect())[$rec->id] ?? []) : collect();
                                 $subTplDoc    = $subTplDocs->first();
-                                $subTplKey    = $subTpl ? \App\Models\LandRecommendationBatchDocument::subdivisionTemplateKey((int) $rec->id) : null;
+                                $subTplKey    = $briefRec ? \App\Models\LandRecommendationBatchDocument::subdivisionTemplateKey((int) $rec->id) : null;
                                 $subTplMother = trim((string) $rec->old_file_number);
                             @endphp
 
@@ -579,8 +657,20 @@
                                 </td>
                                 @endif
                                 <td class="px-4 py-2 text-center text-slate-500 whitespace-nowrap">{{ ($recommendations->currentPage() - 1) * $recommendations->perPage() + $loop->iteration }}</td>
-                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap">
-                                    <div>{{ $rec->file_number }}</div>
+                                <td class="px-4 py-2 font-mono font-bold text-slate-900 whitespace-nowrap" data-record-state-cell>
+                                    <div data-rsv-file-no>{{ $rec->file_number }}</div>
+                                    @php $recordVersion = (int) ($recordVersionCounts[$rec->id] ?? 1); @endphp
+                                    @if($recordVersion > 1)
+                                        <div class="rsv-label">
+                                            <button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"
+                                                data-rsv-entity="land_recommendation" data-rsv-id="{{ $rec->id }}"
+                                                data-rsv-version="{{ $recordVersion }}"
+                                                data-rsv-url="{{ route('land-recommendations.record-versions', $rec->id) }}"
+                                                title="Show the earlier versions of this record">
+                                                <i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span>
+                                            </button>
+                                        </div>
+                                    @endif
                                     {{-- The recommendation's own Serial No., which exists only once it has
                                          been printed. land_rofo_serial_no is deliberately not shown here:
                                          it is the RofO's security paper code, not a recommendation serial. --}}
@@ -600,14 +690,14 @@
                                          is an ordinary Land row in every other respect, deliberately, so
                                          that it stays on the page whose actions can work it. Amber while
                                          the letter is still missing, because approval is held until it. --}}
-                                    @if($rec->is_existing_recommendation || $subTpl)
+                                    @if(empty($isOssView) && ($rec->is_existing_recommendation || $briefRec))
                                         @php
                                             // Two routes to the same fact: this file's recommendation exists as a
                                             // document rather than as something KLAES prints. The OP-holder Match
                                             // keeps the file's OWN approved letter; Use Subdivision Template makes
                                             // it a subdivision child, which inherits the MOTHER's. Either way the
                                             // badge says whether that document is in hand yet.
-                                            $hasLetter = $subTpl
+                                            $hasLetter = $briefRec
                                                 ? (bool) $subTplDoc
                                                 : isset(($approvedLetters ?? collect())[$rec->id]);
                                         @endphp
@@ -616,37 +706,47 @@
                                               title="{{ $subTpl
                                                     ? ($hasLetter
                                                         ? 'This file prints as a subdivision child. It inherits the recommendation granted to ' . ($subTplMother !== '' ? $subTplMother : 'its mother file') . ' — the uploaded scan is its letter, and none is printed from KLAES.'
-                                                        : 'This file prints as a subdivision child. Upload the mother recommendation it inherits.')
+                                                        : 'This file prints as a subdivision child. Upload the signed brief Recommendation (mother) it inherits.')
+                                                    : ($briefRec
+                                                    ? ($hasLetter
+                                                        ? 'This ' . $rec->application_type . ' inherits the signed Brief Recommendation of mother file ' . $subTplMother . '.'
+                                                        : 'This ' . $rec->application_type . ' inherits the Brief Recommendation of mother file ' . $subTplMother . '. Download it, sign it, then upload the signed copy before approval.')
                                                     : ($hasLetter
-                                                        ? 'This file\'s Occupancy Permit was matched. It keeps the recommendation approved on paper — the uploaded scan is its letter, and none is printed from KLAES.'
-                                                        : 'This file\'s Occupancy Permit was matched. Upload the already-approved recommendation before it can be approved.') }}">
+                                                        ? 'This file\'s Occupancy Permit was matched. The recommendation approved on paper is uploaded against it.'
+                                                        : 'This file\'s Occupancy Permit was matched. Upload the already-approved recommendation before it can be approved.')) }}">
                                             <i data-lucide="{{ $hasLetter ? 'file-check-2' : 'upload' }}" class="h-3 w-3"></i>
-                                            {{ $hasLetter ? 'MOTHER RECOMMENDATION' : 'MOTHER RECOMMENDATION PENDING' }}
+                                            @if($briefRec && !$subTpl)
+                                                {{ $hasLetter ? 'BRIEF RECOMMENDATION (MOTHER)' : 'BRIEF RECOMMENDATION (MOTHER) PENDING' }}
+                                            @else
+                                                {{ $hasLetter ? 'BRIEF RECOMMENDATION (MOTHER)' : 'BRIEF RECOMMENDATION (MOTHER) PENDING' }}
+                                            @endif
                                         </span>
                                     @endif
                                 </td>
+                                @php $ie = fn ($f) => \App\Support\InlineEdit::attrs($rec, $f, $recCanInlineEdit); @endphp
                                 <td class="px-4 py-2 text-slate-700 whitespace-nowrap uppercase font-bold text-blue-900">
-                                    <div>{{ $rec->applicant_name }}</div>
+                                    {{-- Not editable from the table, even in Edit mode (user, 2026-11-09). --}}
+                                    <div data-rsv-col="applicant_name">{{ $rec->applicant_name }}</div>
                                     @if(trim((string) $rec->applicant_phone) !== '')
                                         <button type="button" data-applicant-phone-action
                                                 data-phone="{{ $rec->applicant_phone }}"
                                                 data-applicant-name="{{ $rec->applicant_name }}"
                                                 data-file-number="{{ $rec->file_number }}"
                                                 class="mt-1 inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold normal-case text-emerald-700 transition hover:border-emerald-600 hover:bg-emerald-600 hover:text-white">
-                                            <i data-lucide="phone" class="h-3 w-3"></i><span>{{ $rec->applicant_phone }}</span>
+                                            <i data-lucide="phone" class="h-3 w-3"></i><span data-rsv-col="applicant_phone">{{ $rec->applicant_phone }}</span>
                                         </button>
                                     @endif
                                 </td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->landuse_purpose }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase">{{ $rec->display_location }}</td>
-                                <td class="px-4 py-2 text-blue-600 whitespace-nowrap font-medium italic">{{ $rec->resolved_applicant_address ?? $rec->applicant_address ?? 'N/A' }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->plot_number }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->layout_plan_no }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->term }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap">₦{{ number_format($rec->ground_rent, 2) }}</td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">{{ $rec->development_period_label }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap">₦{{ number_format($rec->preparation_fees, 2) }}</td>
-                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap">₦{{ number_format($rec->development_value, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="land_use_purpose"{{ $ie('land_use_purpose') }}>{{ $rec->landuse_purpose }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="location"{{ $ie('location') }}>{{ $rec->display_location }}</td>
+                                <td class="px-4 py-2 text-blue-600 whitespace-nowrap font-medium italic uppercase" data-rsv-col="applicant_address"{{ $ie('applicant_address') }}>{{ $rec->resolved_applicant_address ?? $rec->applicant_address ?? 'N/A' }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="plot_number"{{ $ie('plot_number') }}>{{ $rec->plot_number }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-rsv-col="layout_plan_no"{{ $ie('layout_plan_no') }}>{{ $rec->layout_plan_no }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap" data-rsv-col="term"{{ $ie('term') }}>{{ $rec->term }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="ground_rent" data-rsv-format="money"{{ $ie('ground_rent') }}>₦{{ number_format($rec->ground_rent, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase" data-display="label" data-rsv-col="development_period"{{ $ie('development_period') }}>{{ $rec->development_period_label }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="preparation_fees" data-rsv-format="money"{{ $ie('preparation_fees') }}>₦{{ number_format($rec->preparation_fees, 2) }}</td>
+                                <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_value" data-rsv-format="money"{{ $ie('development_value') }}>₦{{ number_format($rec->development_value, 2) }}</td>
                                 {{-- <td class="px-4 py-2 text-slate-600 text-right whitespace-nowrap">{{$rec->development_charge}}</td> --}}
                                 <td class="px-4 py-2 text-center whitespace-nowrap">
                                     @if(!empty($isOssView))
@@ -663,7 +763,7 @@
                                         </span>
                                     @endif
                                 </td>
-                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap">
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap uppercase">
                                     @if($rec->creator)
                                         <span class="upc-trigger" data-user-card data-user-id="{{ $rec->creator->id }}"
                                             title="{{ __('View profile') }}">{{ $rec->creator->name }}</span>
@@ -674,6 +774,16 @@
                                 <td class="px-4 py-2 text-slate-500 text-xs whitespace-nowrap">
                                     {{ $rec->created_at ? $rec->created_at->format('Y-m-d h:i A') : 'N/A' }}
                                 </td>
+                                @php
+                                    $latestEdit = $recordLatestEdits[$rec->id] ?? null;
+                                    $hasRowUpdate = $rec->updated_at && (!$rec->created_at || $rec->updated_at->gt($rec->created_at));
+                                    $updatedBy = $latestEdit['by'] ?? ($hasRowUpdate ? optional($rec->updater)->name : null);
+                                    $updatedAt = $latestEdit['at'] ?? ($hasRowUpdate ? $rec->updated_at : null);
+                                @endphp
+                                <td class="px-4 py-2 text-slate-600 whitespace-nowrap" data-record-updated-by>{{ $updatedBy ?: '—' }}</td>
+                                <td class="px-4 py-2 text-slate-500 text-xs whitespace-nowrap" data-record-updated-at>
+                                    {{ $updatedAt ? \Carbon\Carbon::parse($updatedAt)->format('Y-m-d h:i A') : '—' }}
+                                </td>
                                 <td class="px-4 py-2 text-blue-600 whitespace-nowrap font-bold italic">{{ $rec->application_date ? $rec->application_date->format('Y-m-d') : ($rec->created_at ? $rec->created_at->format('Y-m-d') : 'N/A') }}</td>
                                 @php $printedAt = $printDates[strtoupper(trim((string) $rec->file_number))] ?? null; @endphp
                                 <td class="px-4 py-2 text-xs whitespace-nowrap {{ $printedAt ? 'text-green-700 font-semibold' : 'text-slate-400 italic' }}">
@@ -681,7 +791,7 @@
                                 </td>
                                 @if(empty($ossTab))
                                     @if(empty($isOssView))
-                                    <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap">
+                                    <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap" data-rsv-actions>
                                         <div x-data="{ 
                                             open: false,
                                             menuStyle: {},
@@ -725,7 +835,7 @@
                                                  x-transition:leave-start="opacity-100 scale-100"
                                                  x-transition:leave-end="opacity-0 scale-95"
                                                  :style="menuStyle"
-                                                 class="whitespace-nowrap text-left rounded-xl shadow-2xl bg-white ring-1 ring-black ring-opacity-5 overflow-hidden"
+                                                 class="lr-action-menu w-72 text-left rounded-xl shadow-2xl bg-white ring-1 ring-black ring-opacity-5 overflow-hidden"
                                                  style="display: none;">
                                                 <div class="py-1">
                                                                                                         @canDo('Letter of Grant (RofO)', 'edit')
@@ -737,31 +847,74 @@
 
                                                     <div class="border-t border-slate-100 my-1"></div>
 
-                                                    @if($subTpl)
-                                                        {{-- One entry per letter already held. A file merged from several parents
-                                                             inherits one from each, so these stack; Replace re-scans that one
-                                                             letter, and the Upload entry below adds the next. --}}
-                                                        @foreach($subTplDocs as $i => $doc)
-                                                        {{-- Opens the preview card, the same one the batch menu and the
-                                                             approved-recommendation entry open: Replace and Reset sit on the
-                                                             card itself, so the menu needs no separate entry for either. --}}
+                                                    @if($briefRec)
+                                                        {{-- Brief Recommendation for the mother file, one step at a time:
+                                                             download the memo (Word), sign it on paper, then upload the
+                                                             signed copy, which approval waits for. Download closes once a
+                                                             signed copy is on file; Upload opens once the brief is downloaded. --}}
+                                                        @php $briefDownloaded = !empty($rec->brief_rec_downloaded_at); @endphp
+                                                        <div class="px-4 pt-1.5 pb-0.5 text-[10px] font-black uppercase tracking-wider text-slate-400 truncate" title="Mother file {{ $subTplMother }}">
+                                                            Brief Recommendation (mother)
+                                                        </div>
+                                                        @if($subTplDocs->count())
+                                                            <span title="The signed brief Recommendation is already uploaded."
+                                                                  class="flex items-center px-4 py-2.5 text-sm text-slate-300 cursor-not-allowed gap-2 italic">
+                                                                <i data-lucide="file-text" class="h-4 w-4 text-slate-200"></i>
+                                                                <span class="flex-1 leading-tight">
+                                                                    Download brief
+                                                                    <span class="block text-[10px] font-medium not-italic text-emerald-600">Signed copy already uploaded</span>
+                                                                </span>
+                                                            </span>
+                                                        @else
+                                                            <button type="button"
+                                                                    onclick="openRecordBrief(@js($subTplMother), @js($subTplKey), @js($rec->file_number), false, {{ $briefDownloaded ? 'true' : 'false' }})"
+                                                                    class="flex w-full items-center px-4 py-2.5 text-sm text-sky-700 hover:bg-sky-50 transition gap-2 font-bold">
+                                                                <i data-lucide="file-text" class="h-4 w-4"></i>
+                                                                <span class="flex-1 leading-tight">
+                                                                    Download brief
+                                                                    <span class="block text-[10px] font-medium text-slate-500 truncate">Mother file {{ $subTplMother }}</span>
+                                                                </span>
+                                                            </button>
+                                                        @endif
+
+                                                        {{-- A file merged from several parents inherits a brief from each, so
+                                                             once one is on file Upload adds the next rather than replacing it. --}}
+                                                        @if($subTplDocs->count() || $briefDownloaded)
+                                                            <button type="button"
+                                                                    onclick="uploadMotherRecommendation(@js($subTplKey), @js($subTplMother), 1, false, {{ $subTplDocs->count() ? 'true' : 'false' }})"
+                                                                    class="flex w-full items-center px-4 py-2.5 text-sm {{ $subTplDocs->count() ? 'text-slate-700 hover:bg-slate-50' : 'text-violet-700 hover:bg-violet-50' }} transition gap-2 font-bold">
+                                                                <i data-lucide="upload" class="h-4 w-4"></i>
+                                                                {{ $subTplDocs->count() ? 'Upload another signed copy' : 'Upload signed copy' }}
+                                                            </button>
+                                                        @else
+                                                            <span title="Download the Brief Recommendation (mother) first, then upload the signed copy."
+                                                                  class="flex items-center px-4 py-2.5 text-sm text-slate-300 cursor-not-allowed gap-2 italic">
+                                                                <i data-lucide="upload" class="h-4 w-4 text-slate-200"></i>
+                                                                <span class="flex-1 leading-tight">
+                                                                    Upload signed copy
+                                                                    <span class="block text-[10px] font-medium not-italic text-amber-600">Download the brief first</span>
+                                                                </span>
+                                                            </span>
+                                                        @endif
+
+                                                        {{-- One View per signed brief held. Opens the preview card, where
+                                                             Replace and Reset sit. --}}
+                                                        @forelse($subTplDocs as $i => $doc)
                                                         <button type="button"
-                                                                onclick="viewSubdivisionMother(@js($doc->rofo_batch_id), @js($rec->file_number), @js($subTplMother), @js($doc->summary()), @js($doc->mime_type), {{ $i + 1 }}, {{ $subTplDocs->count() }})"
+                                                                onclick="viewSubdivisionMother(@js($doc->rofo_batch_id), @js($rec->file_number), @js($subTplMother), @js($doc->summary()), @js($doc->mime_type), {{ $i + 1 }}, {{ $subTplDocs->count() }}, @js($doc->uploadedByLabel()))"
                                                                 class="flex w-full items-center px-4 py-2.5 text-sm text-emerald-700 hover:bg-emerald-50 transition gap-2 font-bold">
                                                             <i data-lucide="file-check-2" class="h-4 w-4"></i>
                                                             <span class="flex-1 leading-tight">
-                                                                View mother recommendation{{ $subTplDocs->count() > 1 ? ' ' . ($i + 1) : '' }}
-                                                                <span class="block text-[10px] font-medium not-italic text-slate-500">{{ $doc->original_name }}</span>
+                                                                View signed copy{{ $subTplDocs->count() > 1 ? ' ' . ($i + 1) : '' }}
+                                                                <span class="block text-[10px] font-medium not-italic text-slate-500 truncate" title="{{ $doc->original_name }}">{{ $doc->original_name }}</span>
                                                             </span>
                                                         </button>
-                                                        @endforeach
-
-                                                        <button type="button"
-                                                                onclick="uploadMotherRecommendation(@js($subTplKey), @js($subTplMother), 1, false, {{ $subTplDocs->count() ? 'true' : 'false' }})"
-                                                                class="flex w-full items-center px-4 py-2.5 text-sm {{ $subTplDocs->count() ? 'text-slate-700 hover:bg-slate-50' : 'text-violet-700 hover:bg-violet-50' }} transition gap-2 font-bold">
-                                                            <i data-lucide="upload" class="h-4 w-4"></i>
-                                                            {{ $subTplDocs->count() ? 'Upload another mother recommendation' : 'Upload mother recommendation' }}
-                                                        </button>
+                                                        @empty
+                                                        <span class="flex items-center px-4 py-2.5 text-sm text-slate-300 cursor-not-allowed gap-2 italic">
+                                                            <i data-lucide="file-check-2" class="h-4 w-4 text-slate-200"></i>
+                                                            View signed copy (none yet)
+                                                        </span>
+                                                        @endforelse
 
                                                         <div class="border-t border-slate-100 my-1"></div>
                                                     @endif
@@ -775,6 +928,8 @@
                                                         $letterMissing = $needsLetter && !$letter;
                                                     @endphp
 
+                                                    {{-- Only while the record stands for its paper letter. A No save clears the flag (2026-11-10)
+                                                         and the record takes the regular menu; the uploaded letter stays on file. --}}
                                                     @if($needsLetter)
                                                         <button type="button"
                                                                 onclick="uploadApprovedRecommendation({{ (int) $rec->id }}, @js($rec->file_number), {{ $letter ? 'true' : 'false' }})"
@@ -799,19 +954,29 @@
                                                     @endif
 
                                                     <!-- Approval Action -->
-                                                    @if($rec->status === \App\Models\LandRecommendation::STATUS_PENDING && $subTpl && !$subTplDoc)
-                                                        {{-- Same hold for a Use Subdivision Template record: it inherits the
-                                                             mother's letter, so approving before that scan is up approves a
-                                                             recommendation with nothing behind it. motherRecommendationGate
-                                                             refuses it server-side as well. --}}
-                                                        <span title="Upload the mother recommendation this file inherits first."
+                                                    @if($rec->status === \App\Models\LandRecommendation::STATUS_PENDING && $briefRec && !$subTplDoc)
+                                                        {{-- Same hold for a Use Subdivision Template record or a single
+                                                             derived record: it inherits the mother's signed brief, so
+                                                             approving before that scan is up approves a recommendation with
+                                                             nothing behind it. motherRecommendationGate refuses it
+                                                             server-side as well, short of a Supper Admin override. --}}
+                                                        <span title="Upload the signed Brief Recommendation this file inherits first."
                                                               class="flex items-center px-4 py-2.5 text-sm text-slate-300 cursor-not-allowed gap-2 italic">
                                                             <i data-lucide="check-circle" class="h-4 w-4 text-slate-200"></i>
                                                             <span class="flex-1 leading-tight">
                                                                 Approve
-                                                                <span class="block text-[10px] font-medium not-italic text-violet-600">Upload the mother recommendation first</span>
+                                                                <span class="block text-[10px] font-medium not-italic text-violet-600">Upload the signed brief (mother) first</span>
                                                             </span>
                                                         </span>
+                                                        @if(auth()->user()?->assign_role === 'Supper Admin')
+                                                            @canDo('Letter of Grant (RofO)', 'approve')
+                                                            <button type="button"
+                                                                    onclick="BriefRec.overrideApprove([{{ (int) $rec->id }}], @js('The signed Brief Recommendation for mother file ' . $subTplMother . ' has not been uploaded for ' . $rec->file_number . '.'), @js(url('land-recommendations/' . (int) $rec->id . '/approve')), true)"
+                                                                    class="flex w-full items-center px-4 py-2.5 text-sm text-amber-700 hover:bg-amber-50 transition gap-2 font-bold">
+                                                                <i data-lucide="shield-alert" class="h-4 w-4"></i> Approve with override
+                                                            </button>
+                                                            @endcanDo
+                                                        @endif
                                                     @elseif($rec->status === \App\Models\LandRecommendation::STATUS_PENDING && $letterMissing)
                                                         {{-- Held shut on purpose: approving now would approve a
                                                              recommendation with nothing behind it. The server
@@ -862,12 +1027,12 @@
                                                              table as usual once this record is approved. --}}
                                                         @if($subTplDoc)
                                                         <button type="button"
-                                                                onclick="viewSubdivisionMother(@js($subTplDoc->rofo_batch_id), @js($rec->file_number), @js($subTplMother), @js($subTplDoc->summary()), @js($subTplDoc->mime_type), 1, {{ $subTplDocs->count() }})"
+                                                                onclick="viewSubdivisionMother(@js($subTplDoc->rofo_batch_id), @js($rec->file_number), @js($subTplMother), @js($subTplDoc->summary()), @js($subTplDoc->mime_type), 1, {{ $subTplDocs->count() }}, @js($subTplDoc->uploadedByLabel()))"
                                                                 class="flex w-full items-center px-4 py-2.5 text-sm text-emerald-700 hover:bg-emerald-50 transition gap-2 font-bold">
                                                             <i data-lucide="file-check-2" class="h-4 w-4"></i>
                                                             <span class="flex-1 leading-tight">
                                                                 View recommendation
-                                                                <span class="block text-[10px] font-medium text-slate-500">Inherited from {{ $subTplMother !== '' ? $subTplMother : 'the mother file' }}</span>
+                                                                <span class="block text-[10px] font-medium text-slate-500 truncate">Inherited from {{ $subTplMother !== '' ? $subTplMother : 'the mother file' }}</span>
                                                             </span>
                                                         </button>
                                                         @else
@@ -876,7 +1041,7 @@
                                                             <i data-lucide="printer" class="h-4 w-4 text-slate-200"></i>
                                                             <span class="flex-1 leading-tight">
                                                                 Print
-                                                                <span class="block text-[10px] font-medium not-italic text-violet-600">Upload the mother recommendation first</span>
+                                                                <span class="block text-[10px] font-medium not-italic text-violet-600">Upload the signed brief (mother) first</span>
                                                             </span>
                                                         </span>
                                                         @endif
@@ -979,7 +1144,7 @@
                                         </div>
                                     </td>
                                 @else
-                                    <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap overflow-visible">
+                                    <td class="px-4 py-2 text-right sticky right-0 bg-white shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.05)] border-l border-slate-100 z-10 whitespace-nowrap overflow-visible" data-rsv-actions>
                                         <div x-data="{ 
                                             open: false,
                                             menuStyle: {},
@@ -1129,7 +1294,7 @@
                 <i data-lucide="file-check-2" class="h-5 w-5 text-violet-700"></i>
             </div>
             <div class="min-w-0 flex-1">
-                <h3 id="recDocModalTitle" class="text-sm font-black text-slate-900 truncate">Recommendation</h3>
+                <h3 class="text-sm font-black text-slate-900 truncate"><span id="recDocModalTitle">Recommendation</span> <span id="recDocModalUploader" class="hidden font-semibold text-violet-700"></span></h3>
                 <p id="recDocModalSub" class="text-[11px] font-semibold text-slate-500 truncate"></p>
             </div>
             <span id="recDocModalMeta" class="hidden shrink-0 px-2.5 py-1 rounded-full bg-slate-100 text-[10px] font-black uppercase tracking-wider text-slate-500"></span>
@@ -1185,8 +1350,54 @@
     </div>
 </div>
 
+{{-- Brief Recommendation for a mother file (public/js/brief-recommendation.js): download the
+     memo from a row or batch menu, sign it, then upload it through the mother-recommendation
+     upload. The file number selector is for the re-instatement memo's revoked title. --}}
+@include('components.global-fileno-modal')
 @push('scripts')
+<link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet"/>
+<script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+<script src="{{ asset('js/global-fileno-modal.js') }}"></script>
+<script src="{{ asset('js/brief-recommendation.js') }}?v={{ filemtime(public_path('js/brief-recommendation.js')) }}"></script>
+<script>
+    BriefRec.configure({
+        detailsUrl: @js(route('land-recommendations.brief.details')),
+        downloadedUrl: @js(route('land-recommendations.brief.downloaded')),
+        csrf: @js(csrf_token())
+    });
+
+    // A single derived / Use Subdivision Template record. Step 2 is the mother-recommendation
+    // upload against the record's own key; a record that already holds one adds another
+    // (a merged file inherits one from each parent), exactly as the menu entry below it does.
+    function openRecordBrief(motherFileNo, key, fileNumber, hasUpload, downloaded) {
+        BriefRec.open({
+            motherFileNo: motherFileNo,
+            subject: 'for ' + fileNumber,
+            uploadKey: key,
+            hasUpload: false,
+            downloaded: !!downloaded,
+            onUpload: function () { uploadMotherRecommendation(key, motherFileNo, 1, false, !!hasUpload); }
+        });
+    }
+
+    // A mother-file batch: one brief for the mother, inherited by every child.
+    function openBatchBrief(batchId, motherFileNo, childCount, hasUpload, downloaded) {
+        BriefRec.open({
+            motherFileNo: motherFileNo,
+            subject: childCount + ' ' + (childCount === 1 ? 'child' : 'children') + ' in this batch',
+            uploadKey: batchId,
+            hasUpload: !!hasUpload,
+            downloaded: !!downloaded,
+            onUpload: function () { uploadMotherRecommendation(batchId, motherFileNo, childCount, !!hasUpload); }
+        });
+    }
+</script>
+@endpush
+
+@push('scripts')
+<script src="{{ asset('js/record-state-history.js') }}?v={{ @filemtime(public_path('js/record-state-history.js')) }}"></script>
 <script src="{{ asset('js/master-delete.js') }}"></script>
+<script src="{{ asset('js/inline-batch-edit.js') }}?v={{ filemtime(public_path('js/inline-batch-edit.js')) }}"></script>
 <script>
     /**
      * Master Delete for a land recommendation — the record AND the RofO it became.
@@ -1235,6 +1446,30 @@
 
     var CHILDREN_URL = @json(url('land-recommendations/batch'));
 
+    // Inline edit on every table on this page ($recCanInlineEdit is set at the top).
+    var REC_INLINE_EDIT = @json($recCanInlineEdit);
+    InlineBatchEdit.init({
+        url: @json(url('land-recommendations/__ID__/inline-update')),
+        csrf: @json(csrf_token()),
+        canEdit: REC_INLINE_EDIT,
+        lookups: @json($recCanInlineEdit ? \App\Support\InlineEdit::lookups() : [])
+    });
+    document.querySelectorAll('[data-ibe-toggle-slot]').forEach(function (el) { el.innerHTML = InlineBatchEdit.toggleHtml(); });
+
+    // Attributes that make a batch child's cell editable (empty when editing is off).
+    // c.edit carries the raw values from InlineEdit::rowValues().
+    function recInlineAttrs(c, field) {
+        if (!REC_INLINE_EDIT) return '';
+        var kinds = { land_use_purpose: 'land_use_purpose', location: 'location', ground_rent: 'money', survey_fees: 'money',
+                      development_value: 'money', preparation_fees: 'money', development_charge: 'charge' };
+        var raw = (c.edit || {})[field];
+        if (field === 'land_use_purpose' || field === 'location') {
+            try { raw = JSON.parse(raw || '{}'); } catch (e) { raw = {}; }
+        }
+        return InlineBatchEdit.attrs(c.id, field, kinds[field] || 'text', raw,
+            { printed: c.print_count, locationText: field === 'location' ? c.location : null });
+    }
+
     function statusPill(value, okValue, okLabel, pendingLabel) {
         var ok = String(value || '').toLowerCase() === okValue;
         return '<span class="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold '
@@ -1279,7 +1514,7 @@
     // (approvedLetterGate). The server still refuses either way — this only saves
     // the officer a refused round trip and says which of the two it is.
     function childApprovalBlock(data, c) {
-        if (!data.mother_satisfied) return 'Upload the mother recommendation first — this child inherits it';
+        if (!data.mother_satisfied) return 'Upload the signed brief Recommendation (mother) first — this child inherits it';
         if (c.needs_letter && !c.letter_uploaded) return 'Upload this file’s own approved recommendation first';
         return null;
     }
@@ -1559,15 +1794,34 @@
                         + '</td>'
                     : '')
                 + '<td class="px-4 py-2.5 text-center text-[11px] font-bold text-slate-400">' + c.seq + '</td>'
-                + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900">' + escHtml(c.file_number) + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-700"><div>' + escHtml(c.applicant_name) + '</div>'
+                + '<td class="px-4 py-2.5 font-mono text-xs font-bold text-slate-900" data-record-state-cell><div data-rsv-file-no>' + escHtml(c.file_number) + '</div>'
+                + (c.version > 1
+                    ? '<div class="rsv-label"><button type="button" class="rsv-toggle rsv-history-toggle" aria-expanded="false"'
+                        + ' data-rsv-entity="land_recommendation" data-rsv-id="' + escHtml(c.id) + '" data-rsv-version="' + escHtml(c.version) + '"'
+                        + ' data-rsv-url="' + escHtml(c.versions_url) + '" title="Show the earlier versions of this record">'
+                        + '<i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span></button></div>'
+                    : '')
+                + '</td>'
+                // Name and plot no. edit in place (double-click); the name is the
+                // inner div so the phone button beside it is untouched.
+                + '<td class="px-4 py-2.5 text-xs text-slate-700"><div class="uppercase" data-rsv-col="applicant_name"' + recInlineAttrs(c, 'applicant_name') + '>' + escHtml(c.applicant_name) + '</div>'
                 + (window.applicantPhoneActionButtonHtml ? window.applicantPhoneActionButtonHtml(c.applicant_phone, c.applicant_name, c.file_number) : '') + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-600">' + escHtml(c.plot_number) + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-600">' + escHtml(c.location) + '</td>'
-                + '<td class="px-4 py-2.5 text-xs text-slate-600">' + escHtml(c.purpose) + '</td>'
+                // Same columns, same order, as the main Application Records table.
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="land_use_purpose"' + recInlineAttrs(c, 'land_use_purpose') + '>' + escHtml(c.purpose || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="location"' + recInlineAttrs(c, 'location') + '>' + escHtml(c.display_location || c.location || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-blue-600 italic uppercase whitespace-nowrap" data-rsv-col="applicant_address"' + recInlineAttrs(c, 'applicant_address') + '>' + escHtml(c.applicant_address || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="plot_number"' + recInlineAttrs(c, 'plot_number') + '>' + escHtml(c.plot_number || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-rsv-col="layout_plan_no"' + recInlineAttrs(c, 'layout_plan_no') + '>' + escHtml(c.layout_plan_no || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap" data-rsv-col="term"' + recInlineAttrs(c, 'term') + '>' + escHtml(c.term || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="ground_rent" data-rsv-format="money"' + recInlineAttrs(c, 'ground_rent') + '>' + escHtml(c.ground_rent) + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 uppercase whitespace-nowrap" data-display="label" data-rsv-col="development_period"' + recInlineAttrs(c, 'development_period') + '>' + escHtml(c.development_period || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="preparation_fees" data-rsv-format="money"' + recInlineAttrs(c, 'preparation_fees') + '>' + escHtml(c.preparation_fees) + '</td>'
+                + '<td class="px-4 py-2.5 text-xs text-slate-600 text-right whitespace-nowrap" data-rsv-col="development_value" data-rsv-format="money"' + recInlineAttrs(c, 'development_value') + '>' + escHtml(c.development_value) + '</td>'
                 + '<td class="px-4 py-2.5 text-center">' + statusPill(c.status, 'approved', 'Approved', 'Pending') + '</td>'
                 + '<td class="px-4 py-2.5 text-center">' + statusPill(c.rofo_status, 'generated', 'Generated', 'Pending') + '</td>'
-                + '<td class="px-4 py-2.5 text-right whitespace-nowrap">'
+                + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-by>' + escHtml(c.updated_by || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-xs whitespace-nowrap" data-record-updated-at>' + escHtml(c.updated_at_display || '—') + '</td>'
+                + '<td class="px-4 py-2.5 text-right whitespace-nowrap" data-rsv-actions>'
                 +   '<a href="' + c.edit_url + '" class="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold text-blue-700 hover:bg-blue-50 rounded">Edit</a>'
                 +   approveAction(c)
                 +   childAction(c)
@@ -1582,14 +1836,15 @@
             +   'All ' + data.count + ' children of this batch'
             +   (data.is_subdivision
                     ? (doc
-                        ? '<span class="ml-2 normal-case tracking-normal font-bold text-emerald-700">· mother recommendation uploaded '
+                        ? '<span class="ml-2 normal-case tracking-normal font-bold text-emerald-700">· signed brief Recommendation (mother) uploaded '
                             + escHtml(doc.uploaded_at || '') + ' (' + escHtml(doc.summary || '') + ')</span>'
-                        : '<span class="ml-2 normal-case tracking-normal font-bold text-amber-600">· no mother recommendation uploaded yet — approval is held until it is on file</span>')
+                        : '<span class="ml-2 normal-case tracking-normal font-bold text-amber-600">· no signed brief Recommendation (mother) uploaded yet — approval is held until it is on file</span>')
                     : '')
             +   (selectable
                     ? '<span class="ml-2 normal-case tracking-normal font-medium text-slate-500">· approve one at a time, or tick the files that are ready</span>'
                     : '')
             +   '</p>'
+            + InlineBatchEdit.toggleHtml()
             {{-- Only where there is something to tick. Emitting it regardless left a
                  hidden bar that nothing could ever open, since syncToolbar() shows
                  it on a ticked box and there are no boxes. --}}
@@ -1603,7 +1858,7 @@
                     : '')
             + '</div>'
             + '<div class="overflow-x-auto rounded-lg border border-violet-200 bg-white">'
-            + '<table class="w-full text-left border-collapse min-w-[880px]">'
+            + '<table class="w-full text-left border-collapse" style="min-width:2000px">'
             + '<thead><tr class="bg-violet-50 text-[10px] font-black text-violet-800 uppercase tracking-widest">'
             +   (selectable
                     ? '<th class="px-3 py-2.5 text-center w-10">'
@@ -1613,15 +1868,25 @@
             +   '<th class="px-4 py-2.5 text-center w-10">#</th>'
             +   '<th class="px-4 py-2.5">File Number</th>'
             +   '<th class="px-4 py-2.5">Applicant</th>'
-            +   '<th class="px-4 py-2.5">Plot No</th>'
+            +   '<th class="px-4 py-2.5 whitespace-nowrap">Landuse/Purpose Clause</th>'
             +   '<th class="px-4 py-2.5">Location</th>'
-            +   '<th class="px-4 py-2.5">Purpose</th>'
+            +   '<th class="px-4 py-2.5 whitespace-nowrap">Applicant Address</th>'
+            +   '<th class="px-4 py-2.5 whitespace-nowrap">Plot No</th>'
+            +   '<th class="px-4 py-2.5 whitespace-nowrap">Layout Plan</th>'
+            +   '<th class="px-4 py-2.5">Term</th>'
+            +   '<th class="px-4 py-2.5 text-right whitespace-nowrap">Ground Rent</th>'
+            +   '<th class="px-4 py-2.5 whitespace-nowrap">Dev. Period</th>'
+            +   '<th class="px-4 py-2.5 text-right whitespace-nowrap">Prep. Fees</th>'
+            +   '<th class="px-4 py-2.5 text-right whitespace-nowrap">Dev. Value</th>'
             +   '<th class="px-4 py-2.5 text-center">Status</th>'
             +   '<th class="px-4 py-2.5 text-center">RofO</th>'
+            +   '<th class="px-4 py-2.5 whitespace-nowrap">Updated By</th>'
+            +   '<th class="px-4 py-2.5 whitespace-nowrap">Date Updated</th>'
             +   '<th class="px-4 py-2.5 text-right">Actions</th>'
             + '</tr></thead><tbody>' + rows + '</tbody></table></div></div>';
 
         wireBatchChildren(cell, data);
+        InlineBatchEdit.decorate(cell);
     }
 
     // Listeners are attached after every render rather than delegated, because the
@@ -1686,7 +1951,8 @@
                     data.mother_file_no || '',
                     (data.document && data.document.summary) || '',
                     (data.document && data.document.mime_type) || '',
-                    data.count
+                    data.count,
+                    (data.document && data.document.uploaded_by) || ''
                 );
             });
         });
@@ -1737,13 +2003,14 @@
     // fetched first — the same endpoint the main list's batch row uses.
     // Opening the batch's letter. Reachable from the batch menu and from any child
     // row, because one document answers for the whole batch.
-    function viewMotherRecommendation(batchId, motherFileNo, summary, mime, childCount) {
+    function viewMotherRecommendation(batchId, motherFileNo, summary, mime, childCount, uploadedBy) {
         var base = CHILDREN_URL + '/' + encodeURIComponent(batchId) + '/document';
 
         openRecDocModal({
-            title:    'Mother recommendation',
+            title:    'Signed brief Recommendation (mother)',
             subtitle: (motherFileNo ? motherFileNo + ' · ' : '') + batchId
                         + (childCount ? ' · inherited by all ' + childCount + ' children' : ''),
+            uploadedBy: uploadedBy,
             meta:     summary,
             mime:     mime,
             url:      base,
@@ -1759,13 +2026,14 @@
     // thing: a scanned sheet that stands in for a printed recommendation. The
     // batch version is not reused directly because its subtitle counts children
     // and names the batch id, neither of which means anything for a lone record.
-    function viewSubdivisionMother(key, fileNumber, motherFileNo, summary, mime, position, total) {
+    function viewSubdivisionMother(key, fileNumber, motherFileNo, summary, mime, position, total, uploadedBy) {
         var base = CHILDREN_URL + '/' + encodeURIComponent(key) + '/document';
 
         openRecDocModal({
-            title:    total > 1 ? ('Mother recommendation ' + position + ' of ' + total) : 'Mother recommendation',
+            title:    total > 1 ? ('Signed brief Recommendation (mother) ' + position + ' of ' + total) : 'Signed brief Recommendation (mother)',
             subtitle: (fileNumber ? fileNumber + ' · ' : '')
                         + (motherFileNo ? 'inherited from ' + motherFileNo : 'inherited from the mother file'),
+            uploadedBy: uploadedBy,
             meta:     summary,
             mime:     mime,
             url:      base,
@@ -1813,6 +2081,10 @@
 
         document.getElementById('recDocModalTitle').textContent = opts.title || 'Recommendation';
         document.getElementById('recDocModalSub').textContent   = opts.subtitle || '';
+        // The mother letters say who filed them; the other cards pass nothing and it stays hidden.
+        var uploader = document.getElementById('recDocModalUploader');
+        uploader.textContent = opts.uploadedBy ? '· ' + opts.uploadedBy : '';
+        uploader.classList.toggle('hidden', !opts.uploadedBy);
         document.getElementById('recDocModalOpen').href         = recDoc.viewUrl;
         document.getElementById('recDocModalErrorLink').href    = recDoc.viewUrl;
 
@@ -1977,14 +2249,18 @@
     // addAnother: a merged file inherits a recommendation from each of the files
     // it was merged from, so an upload against a record that already holds one is
     // an addition, not a replacement. The server allocates the next slot.
+    // Signature check on the signed brief upload. Off for now: it read unsigned PDFs
+    // as signed (2026-10-12). See didOpen in uploadMotherRecommendation().
+    var SIGNATURE_CHECK_ENABLED = false;
+
     function uploadMotherRecommendation(batchId, motherFileNo, childCount, alreadyUploaded, addAnother) {
         var label = motherFileNo ? ('<b>' + escHtml(motherFileNo) + '</b>') : 'this batch';
 
         Swal.fire({
             title: alreadyUploaded
-                ? 'Replace mother recommendation'
-                : (addAnother ? 'Add another mother recommendation' : 'Upload mother recommendation'),
-            html: '<p class="text-sm text-slate-600">Scan or photograph the signed recommendation for ' + label + '.</p>'
+                ? 'Replace signed brief Recommendation (mother)'
+                : (addAnother ? 'Add another signed brief Recommendation (mother)' : 'Upload signed brief Recommendation (mother)'),
+            html: '<p class="text-sm text-slate-600">Scan or photograph the signed Brief Recommendation for ' + label + '.</p>'
                 // A Use Subdivision Template record is a batch of one, and
                 // "all 1 children" is not a sentence.
                 + (childCount === 1
@@ -1995,11 +2271,49 @@
                     : '')
                 + '<input type="file" id="mother-rec-file" accept="image/*,application/pdf" '
                 + 'class="mt-4 block w-full text-sm text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-lg '
-                + 'file:border-0 file:text-sm file:font-bold file:bg-violet-50 file:text-violet-700 hover:file:bg-violet-100">',
+                + 'file:border-0 file:text-sm file:font-bold file:bg-violet-50 file:text-violet-700 hover:file:bg-violet-100">'
+                // Signature check result, filled in as soon as a file is chosen.
+                + '<div id="mother-rec-sig" class="hidden mt-3 rounded-lg border px-3 py-2 text-xs font-semibold text-left"></div>'
+                + '<label id="mother-rec-sig-anyway" class="hidden mt-2 items-center gap-2 text-xs font-bold text-amber-800 text-left cursor-pointer">'
+                + '<input type="checkbox" id="mother-rec-sig-ok" class="h-4 w-4"> Upload anyway — I have checked it is signed</label>',
             focusConfirm: false,
             showCancelButton: true,
             confirmButtonText: alreadyUploaded ? 'Replace' : 'Upload',
             confirmButtonColor: '#7c3aed',
+            // Ink check on the chosen file (BriefRec.checkSignature): a signed brief
+            // shows handwriting in its signature area. A warning, not a refusal —
+            // the officer can confirm and upload anyway, and the result is saved.
+            //
+            // DISABLED (2026-10-12): it passed unsigned PDFs as signed. Set
+            // SIGNATURE_CHECK_ENABLED to true to bring it back once it is fixed; while
+            // off, nothing is checked and no signature_check is sent with the upload.
+            didOpen: function () {
+                if (!SIGNATURE_CHECK_ENABLED) return;
+                var input = document.getElementById('mother-rec-file');
+                var box = document.getElementById('mother-rec-sig');
+                var anyway = document.getElementById('mother-rec-sig-anyway');
+                input.addEventListener('change', function () {
+                    var file = input.files && input.files[0];
+                    window.__motherRecSig = null;
+                    anyway.classList.add('hidden'); anyway.classList.remove('flex');
+                    document.getElementById('mother-rec-sig-ok').checked = false;
+                    if (!file || !window.BriefRec) { box.classList.add('hidden'); return; }
+                    box.className = 'mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-left text-slate-600';
+                    box.textContent = 'Checking for a signature…';
+                    var pending = BriefRec.checkSignature(file).then(function (res) {
+                        if (input.files[0] !== file) return res;   // a newer file was chosen
+                        var tone = res.status === 'detected'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                            : (res.status === 'not_detected' ? 'border-amber-300 bg-amber-50 text-amber-800' : 'border-slate-200 bg-slate-50 text-slate-600');
+                        box.className = 'mt-3 rounded-lg border px-3 py-2 text-xs font-semibold text-left ' + tone;
+                        box.textContent = (res.status === 'detected' ? '✓ ' : (res.status === 'not_detected' ? '⚠ ' : '')) + res.message
+                            + (res.status === 'not_detected' ? ' Make sure you are uploading the SIGNED copy.' : '');
+                        if (res.status === 'not_detected') { anyway.classList.remove('hidden'); anyway.classList.add('flex'); }
+                        return res;
+                    });
+                    window.__motherRecSig = { file: file, pending: pending };
+                });
+            },
             preConfirm: function () {
                 var input = document.getElementById('mother-rec-file');
                 var file = input && input.files ? input.files[0] : null;
@@ -2015,10 +2329,24 @@
                     return false;
                 }
 
+                var sig = window.__motherRecSig && window.__motherRecSig.file === file
+                    ? window.__motherRecSig.pending
+                    : Promise.resolve({ status: 'unchecked', marks: null });
+
+                return sig.then(function (check) {
+                if (check.status === 'not_detected' && !document.getElementById('mother-rec-sig-ok').checked) {
+                    Swal.showValidationMessage('No signature was detected. Upload the signed copy, or tick "Upload anyway" if it is signed.');
+                    return false;
+                }
+
                 var body = new FormData();
                 body.append('document', file);
                 body.append('_token', '{{ csrf_token() }}');
                 if (addAnother) body.append('add_another', '1');
+                if (SIGNATURE_CHECK_ENABLED) {
+                    body.append('signature_check', check.status);
+                    if (check.marks != null) body.append('signature_marks', String(check.marks));
+                }
 
                 Swal.showLoading();
 
@@ -2042,6 +2370,7 @@
                         Swal.showValidationMessage(err.message || 'Network error during the upload.');
                         return false;
                     });
+                });
             }
         }).then(function (result) {
             if (!result.isConfirmed || !result.value) return;
@@ -2176,6 +2505,34 @@
             });
     }
 
+    // Supper Admin: approve a batch whose mother has no signed Brief Recommendation
+    // on file yet. Same pending ids as Approve all; the reason is asked for and
+    // recorded by BriefRec.overrideApprove().
+    function approveWholeBatchOverride(batchId, motherFileNo) {
+        fetch(CHILDREN_URL + '/' + encodeURIComponent(batchId) + '/children', {
+            credentials: 'same-origin',
+            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                if (!data.success) throw new Error(data.message || 'Could not load the batch.');
+                var ids = data.children
+                    .filter(function (c) { return String(c.status).toLowerCase() !== 'approved'; })
+                    .map(function (c) { return c.id; });
+                if (!ids.length) {
+                    Swal.fire({ icon: 'info', title: 'Nothing to approve', text: 'Every recommendation in this batch is already approved.' });
+                    return;
+                }
+                BriefRec.overrideApprove(ids,
+                    'The signed Brief Recommendation for mother file ' + motherFileNo + ' has not been uploaded. '
+                    + ids.length + ' pending recommendation(s) in this batch inherit it.',
+                    '{{ route('land-recommendations.batch-approve') }}');
+            })
+            .catch(function (err) {
+                Swal.fire({ icon: 'error', title: 'Error', text: err.message || 'Network error.' });
+            });
+    }
+
     // Approve every still-pending child of a batch in one call. Reuses the same
     // endpoint the row checkboxes use, so approval behaves identically either way.
     function approveBatch(batchId, ids) {
@@ -2203,6 +2560,10 @@
             })
             .then(function (res) { return res.json(); })
             .then(function (data) {
+                if (!data.success && data.can_override) {
+                    BriefRec.overrideApprove(ids, data.message, '{{ route('land-recommendations.batch-approve') }}');
+                    return;
+                }
                 if (!data.success) throw new Error(data.message || 'Approval failed.');
                 Swal.fire({
                     icon: 'success', title: 'Batch approved',
@@ -2253,6 +2614,20 @@
                     title: 'Error',
                     text: @json(session('error')),
                     confirmButtonColor: '#dc2626',
+                });
+            }
+        @endif
+
+        @if(session('search_tab_moved'))
+            if (typeof Swal !== 'undefined') {
+                Swal.fire({
+                    toast: true,
+                    position: 'top-end',
+                    icon: 'info',
+                    title: @json(session('search_tab_moved')),
+                    showConfirmButton: false,
+                    timer: 4000,
+                    timerProgressBar: true,
                 });
             }
         @endif
@@ -2319,6 +2694,11 @@
                 // the files still waiting on their mother recommendation.
                 .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, data })))
                 .then(res => {
+                    // A Supper Admin may override a missing signed brief: hand over
+                    // to the override prompt rather than reporting a failure.
+                    if (!res.ok && res.data.can_override) {
+                        return { override: true, message: res.data.message };
+                    }
                     if (!res.ok || !res.data.success) {
                         throw new Error(res.data.message || 'The approval failed.');
                     }
@@ -2327,6 +2707,10 @@
                 .catch(err => { Swal.showValidationMessage(err.message || 'Request failed.'); return false; });
             }
         }).then(result => {
+            if (result.isConfirmed && result.value && result.value.override) {
+                BriefRec.overrideApprove(ids, result.value.message, `{{ url('land-recommendations/batch-approve') }}`);
+                return;
+            }
             if (result.isConfirmed) {
                 Swal.fire('Approved!', `${result.value?.approved ?? ids.length} record(s) approved successfully.`, 'success')
                 .then(() => window.location.reload());
@@ -2361,6 +2745,11 @@
                     .catch(() => ({}))
                     .then(data => ({ ok: response.ok, data })))
                 .then(res => {
+                    // A Supper Admin may override a missing signed brief: hand over
+                    // to the override prompt rather than reporting a failure.
+                    if (!res.ok && res.data.can_override) {
+                        return { override: true, message: res.data.message };
+                    }
                     if (!res.ok || !res.data.success) {
                         throw new Error(res.data.message || 'The approval failed.');
                     }
@@ -2375,6 +2764,10 @@
             }
         }).then((result) => {
             if (!result.isConfirmed || !result.value) return;
+            if (result.value.override) {
+                BriefRec.overrideApprove([id], result.value.message, `{{ url('land-recommendations') }}/${id}/approve`, true);
+                return;
+            }
 
             Swal.fire('Approved!', 'Document has been approved successfully.', 'success')
                 .then(() => window.location.reload());
@@ -2560,7 +2953,15 @@
 @endpush
 
 @push('styles')
+<link rel="stylesheet" href="{{ asset('css/record-state-versions.css') }}?v={{ @filemtime(public_path('css/record-state-versions.css')) }}">
 <style>
+    /* Row action menu: fixed width with wrapping, every item left-aligned
+       (a <button> centres its text by default), long file names truncated. */
+    .lr-action-menu a,
+    .lr-action-menu button,
+    .lr-action-menu > div > span { text-align: left; white-space: normal; }
+    .lr-action-menu .flex-1 { min-width: 0; }
+    .lr-action-menu i, .lr-action-menu svg { flex-shrink: 0; }
     .oss-label {
         margin-top: 3.5mm;
         font-size: 3.2mm;

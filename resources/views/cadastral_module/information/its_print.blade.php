@@ -107,6 +107,12 @@
             <td class="label">Scope</td>
             <td class="value" colspan="3">{{ $job->job_scope ?: '—' }}</td>
         </tr>
+        <tr>
+            <td class="label">Survey Type</td>
+            <td class="value">{{ $job->survey_type ?: '—' }}</td>
+            <td class="label">Beacon Nos.</td>
+            <td class="value">{{ implode(', ', app(\App\Services\Survey\ItsBeacons::class)->forCadastralJob($job->id)) ?: '—' }}</td>
+        </tr>
     </table>
 
     <p>Sir/Madam,</p>
@@ -145,13 +151,8 @@
         Survey Job {{ $job->job_number }} · Instruction {{ $job->its_number }} ·
         Printed {{ now()->format('d M Y H:i') }}
 
-        @if (app(\App\Services\Cadastral\CadastralSettings::class)->jobNumberFormat()['is_placeholder'])
-            <div class="caveat-print">
-                Note for internal use: the job-number format is a KLAES placeholder pending
-                confirmation of the SURCON pattern.
-            </div>
-        @endif
     </div>
+    @include('partials._klaes_print_logo')
 </div>
 </body>
 </html>

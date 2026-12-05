@@ -36,9 +36,8 @@ $(document).ready(function () {
 
                 // Populate application-specific fields
                 if (data.application) {
-                    if ($('#betterment-land-size').length) {
-                        $('#betterment-land-size').val(parseFloat(data.application.plot_size || 1200).toLocaleString('en-US'));
-                    }
+                    // #betterment-land-size is the ST JSI's Recommended Site Measurement, filled by
+                    // application-details-fetcher.js (user, 2026-11-20); never the plot size.
                     if ($('#betterment-units-count').length) {
                         $('#betterment-units-count').val(parseInt(data.application.NoOfUnits || 1));
                     }
@@ -56,9 +55,7 @@ $(document).ready(function () {
                     .then(response => response.json())
                     .then(data => {
                         if (data.success && data.application) {
-                            if ($('#betterment-land-size').length) {
-                                $('#betterment-land-size').val(parseFloat(data.application.plot_size || 1200).toLocaleString('en-US'));
-                            }
+                            // Land size: see application-details-fetcher.js (Recommended Site Measurement).
                             if ($('#betterment-units-count').length) {
                                 $('#betterment-units-count').val(parseInt(data.application.NoOfUnits || 1));
                             }

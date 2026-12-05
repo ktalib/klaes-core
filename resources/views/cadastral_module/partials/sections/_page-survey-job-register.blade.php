@@ -3,16 +3,22 @@
 
 <div class="page-header">
     <div>
-        <strong>{{ $job->job_number }}</strong> · {{ $job->file_number }}
+        <strong>{{ $job->job_number }}</strong> · {{ $job->file_number ?: 'No file attached yet' }}
         <span class="status-badge {{ $job->status_badge }}"><span class="dot"></span>{{ $job->status }}</span>
+        @if ($job->field_jacket_no)
+            · Field jacket <strong>{{ $job->field_jacket_no }}</strong>
+            @if ($job->cadastral_case_id)
+                (<a href="{{ route('cadastral-dept.cases.show', $job->cadastral_case_id) }}">open the file</a>)
+            @endif
+        @endif
     </div>
     <div style="display:flex;gap:8px;">
         @if ($job->hasInstruction())
-            @canDo('Cad - Records', 'print')
+            @cadCan('print', 'ad_information')
                 <a href="{{ route('cadastral-module.survey-jobs.its.print', $job) }}" target="_blank" class="btn btn-outline btn-sm">
                     <i class="fas fa-print"></i> Print the Instruction
                 </a>
-            @endcanDo
+            @endcadCan
         @endif
         <a href="{{ route('cadastral-module.survey-jobs.index') }}" class="btn btn-outline btn-sm">
             <i class="fas fa-arrow-left"></i> Back to the register
@@ -20,16 +26,27 @@
     </div>
 </div>
 
-@if ($formatUnconfirmed)
-    <div class="caveat">
-        <i class="fas fa-triangle-exclamation"></i>
-        <div>
-            <strong>{{ $job->job_number }} uses the unconfirmed placeholder format.</strong>
-            Confirm the SURCON pattern with the Surveyor-General's office before this goes out.
-        </div>
-    </div>
-@endif
 
+@if (! $job->file_number)
+    {{-- Not attached yet: its scope only. The file (with its location) and the surveyor are attached
+         by AD Cad Info at Assign to Surveyor (I to S) (transcript, 2026-10-16). --}}
+    <form method="POST" action="{{ route('cadastral-module.survey-jobs.update', $job) }}" class="form-container">
+        @csrf @method('PUT')
+        <div class="card-header">
+            <strong>Job Details</strong>
+            <span class="helper-text" style="margin:0;">Not attached yet. The file, its location and the surveyor are attached at Assign to Surveyor (I to S).</span>
+        </div>
+        <div class="form-body">
+            <div class="form-group">
+                <label>Job Scope</label>
+                <textarea name="job_scope" rows="3" maxlength="8000">{{ old('job_scope', $job->job_scope) }}</textarea>
+            </div>
+        </div>
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary"><i data-lucide="save"></i> Save Job</button>
+        </div>
+    </form>
+@else
 @include('cadastral_module.partials._wizard')
 
 @php
@@ -70,7 +87,10 @@
             <div class="form-grid">
                 <div class="form-group">
                     <label>Surveyor</label>
-                    <select name="cadastral_surveyor_id">
+                    @if ($job->field_jacket_no)
+                        <input type="hidden" name="cadastral_surveyor_id" value="{{ $job->cadastral_surveyor_id }}" />
+                    @endif
+                    <select name="cadastral_surveyor_id" @disabled($job->field_jacket_no)>
                         <option value="">— unassigned —</option>
                         @foreach ($surveyors as $surveyor)
                             <option value="{{ $surveyor->id }}" @selected(old('cadastral_surveyor_id', $job->cadastral_surveyor_id)==$surveyor->id)>
@@ -79,7 +99,13 @@
                             </option>
                         @endforeach
                     </select>
-                    <div class="helper-text">The name and firm are copied onto the job when you save, so the instruction keeps reading as issued.</div>
+                    <div class="helper-text">
+                        @if ($job->field_jacket_no)
+                            Locked to field jacket {{ $job->field_jacket_no }}. Reassign the surveyor on the jacket, with the reason.
+                        @else
+                            The name and firm are copied onto the job when you save, so the instruction keeps reading as issued.
+                        @endif
+                    </div>
                 </div>
                 <div class="form-group">
                     <label>Index Card ID</label>
@@ -129,6 +155,8 @@
         <button type="submit" class="btn btn-primary" data-wizard-submit><i data-lucide="save"></i> Save Job</button>
     </div>
 </form>
+@include('cadastral_module.partials._job_survey_details')
+@endif
 
 {{-- The Instruction to Surveyor --}}
 <div class="form-container" style="margin-top:22px;">
@@ -154,6 +182,21 @@
             <div style="padding:12px 0;white-space:pre-wrap;">{{ $job->its_instructions }}</div>
             <div class="helper-text">
                 An issued instruction is not edited. If it is wrong, cancel the job and register a new one.
+            </div>
+        </div>
+    @elseif (! $job->file_number)
+        <div class="form-body">
+            <div class="caveat">
+                <i class="fas fa-circle-info"></i>
+                <div>The instruction is issued at Assign to Surveyor (I to S), once the job is attached to a file and a surveyor.</div>
+            </div>
+        </div>
+    @elseif ($job->field_jacket_no)
+        <div class="form-body">
+            <div class="caveat">
+                <i class="fas fa-circle-info"></i>
+                <div>This job belongs to field jacket {{ $job->field_jacket_no }}. Its I to S is issued from
+                    @if ($job->cadastral_case_id)<a href="{{ route('cadastral-dept.cases.show', $job->cadastral_case_id) }}">the file's Cadastral Department page</a>@else the file's Cadastral Department page @endif.</div>
             </div>
         </div>
     @else

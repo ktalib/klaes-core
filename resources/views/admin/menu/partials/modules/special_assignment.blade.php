@@ -1,6 +1,10 @@
     <!-- 18. Special Assignment -->
     @php
-        $spaActive      = request()->routeIs('special-assignment.*');
+        // The register opened from here (?view=initiate) counts as this module.
+        $spaCopActive   = request()->is('change-of-purpose') && request()->query('view') === 'initiate';
+        // Its GIS map (2026-12-04): the Digital Map on the Special Assignment area.
+        $spaGisActive   = request()->routeIs('survey-module.tools.digital-map') && request('url') === 'sp';
+        $spaActive      = request()->routeIs('special-assignment.*') || $spaCopActive || $spaGisActive;
         $spaFieldActive = request()->routeIs('special-assignment.field-data');
         $spaBillsActive = (request()->is('programmes/bills') || request()->is('programmes/payments')) && request()->query('url') === 'spa';
         $spaNoticeActive = request()->routeIs('special-assignment.notice');
@@ -26,6 +30,12 @@
       </div>
 
       <div class="pl-4 mt-1 space-y-0.5 {{ $spaActive ? '' : 'hidden' }}" data-content="special-assignment">
+
+        <!-- Dashboard: the workflow at a glance (anyone who can open the module) -->
+        <a href="{{ route('special-assignment.dashboard') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('special-assignment.dashboard') ? 'active' : '' }}">
+          <i data-lucide="layout-dashboard" class="h-4 w-4 text-[rgb(186,191,12)]"></i>
+          <span>Dashboard</span>
+        </a>
 
         <!-- a. Land Records -->
         @if($hasRole('Special Assignment - Land Records') || $hasRole('Supper Admin'))
@@ -102,6 +112,12 @@
         </div>
         @endif
 
+        <!-- Change of Purpose: the Parcel Update register, Initiate Change tab only -->
+        <a href="{{ route('change-of-purpose.index', ['view' => 'initiate']) }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $spaCopActive ? 'active' : '' }}">
+          <i data-lucide="repeat" class="h-4 w-4 text-[rgb(186,191,12)]"></i>
+          <span>Change of Purpose</span>
+        </a>
+
         <!-- e. Memo -->
         @if($hasRole('Special Assignment - Notice') || $hasRole('Supper Admin'))
         <a href="{{ route('special-assignment.memo') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('special-assignment.memo') ? 'active' : '' }}">
@@ -109,6 +125,21 @@
           <span>Memo</span>
         </a>
         @endif
+
+        <!-- f. Contravention Sheet (the certificate) -->
+        @if($hasRole('Special Assignment - Certificate') || $hasRole('Supper Admin'))
+        <a href="{{ route('special-assignment.certificate') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('special-assignment.certificate') ? 'active' : '' }}">
+          <i data-lucide="file-badge" class="h-4 w-4 text-[rgb(186,191,12)]"></i>
+          <span>Contravention Sheet</span>
+        </a>
+        @endif
+
+        {{-- GIS (user, 2026-12-04: "Add GIS here for SP ... only plots categorized by land use type, different colors"):
+             everyone with a Special Assignment module (GisAreas 'sp'). --}}
+        <a href="{{ route('survey-module.tools.digital-map') }}?url=sp" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $spaGisActive ? 'active' : '' }}">
+          <i data-lucide="map" class="h-4 w-4 text-[rgb(186,191,12)]"></i>
+          <span>GIS</span>
+        </a>
 
         <!-- g. Other Departments (collapsible) -->
         @if($hasRole('Special Assignment - Other Departments') || $hasRole('Supper Admin'))
@@ -126,21 +157,13 @@
           </a>
           <a href="{{ route('special-assignment.other-departments') }}#physical-planning" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
             <i data-lucide="drafting-compass" class="h-3.5 w-3.5 text-[rgb(186,191,12)]"></i>
-            <span>Physical Planning/KAMMA</span>
+            <span>KAMMA/Physical Planning</span>
           </a>
           <a href="{{ route('special-assignment.other-departments') }}#survey" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
             <i data-lucide="scan-line" class="h-3.5 w-3.5 text-[rgb(186,191,12)]"></i>
             <span>Survey</span>
           </a>
         </div>
-        @endif
-
-        <!-- h. Certificate -->
-        @if($hasRole('Special Assignment - Certificate') || $hasRole('Supper Admin'))
-        <a href="{{ route('special-assignment.certificate') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('special-assignment.certificate') ? 'active' : '' }}">
-          <i data-lucide="file-badge" class="h-4 w-4 text-[rgb(186,191,12)]"></i>
-          <span>Change of Purpose Sheet</span>
-        </a>
         @endif
 
         <!-- i. Report -->

@@ -335,6 +335,35 @@ document.addEventListener('DOMContentLoaded', function () {
             dupConfirmed = false;
         };
 
+        // The duplicate check is a server round trip (1–2 s on the officers' links).
+        // Without visible feedback the first click looks dead and gets clicked again,
+        // which is the "Create/Update needs two clicks" report (CR 22102026 #29).
+        let dupCheckPending = false;
+        const submitBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+        function setSubmitBusy(label) {
+            if (!submitBtn) return;
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = '<i class="animate-spin mr-2"></i> ' + label;
+        }
+        function resetSubmitBtn() {
+            if (!submitBtn) return;
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = submitBtnHtml;
+        }
+
+        // First in line and for both forms: on a batch a server refusal costs the rows
+        // keyed so far. The server holds the same rule (APPLICATION_DATE_RULE).
+        form.addEventListener('submit', function (e) {
+            const dateInput = document.getElementById('application_date');
+            const value = dateInput ? dateInput.value.trim() : '';
+            const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+            if (value === '' || (/^\d{4}-\d{2}-\d{2}$/.test(value) && value >= '1900-01-01' && value <= today)) return;
+
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            Swal.fire({ icon: 'warning', title: 'Check the Application Date', text: 'That is not a real date. The year must be four digits and not in the future.' });
+        }, true);
+
         form.addEventListener('submit', function (e) {
             // A Plot Subdivision batch has no single file number, land use or
             // applicant — each child row carries its own, and the batch endpoint
@@ -371,23 +400,38 @@ document.addEventListener('DOMContentLoaded', function () {
             // exempt (the server skips its guard for the same reason).
             if (!dupConfirmed && !window._reissuanceMode) {
                 e.preventDefault();
+                if (dupCheckPending) return; // a repeat click while the check is still out
+                dupCheckPending = true;
+                setSubmitBusy('Checking...');
                 checkDuplicateFileNo(fileNoInput.value).then(dup => {
+                    dupCheckPending = false;
                     if (dup) {
-                        // Blocked: the save never started, so the button must come back.
-                        if (submitBtn) submitBtn.disabled = false;
+                        resetSubmitBtn();
                         blockDuplicate(dup);
                         return;
                     }
                     dupConfirmed = true; // nothing to confirm — let the next submit through
-                    form.requestSubmit ? form.requestSubmit() : form.submit();
+                    // A later turn, not here. An edit with its file number unchanged skips
+                    // the server, so this runs while the click's own submit event is still
+                    // being dispatched, and the browser silently ignores requestSubmit()
+                    // then. That was the Update button needing a second click.
+                    setTimeout(function () {
+                        // The button comes back here; a submit that goes through sets
+                        // it busy again below, in the same breath.
+                        resetSubmitBtn();
+                        form.requestSubmit ? form.requestSubmit() : form.submit();
+                    }, 0);
                 });
                 return;
             }
 
-            if (submitBtn) {
-                submitBtn.disabled = true;
-                submitBtn.innerHTML = '<i class="animate-spin mr-2"></i> Processing...';
-            }
+            // Later listeners (Old File Number, batch checks) may still stop this
+            // submit, so decide after they have all run; a blocked save must leave
+            // the button usable rather than stuck on "Processing".
+            setTimeout(function () {
+                if (e.defaultPrevented) resetSubmitBtn();
+                else setSubmitBusy('Processing...');
+            }, 0);
         });
     }
 

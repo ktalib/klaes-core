@@ -7,6 +7,9 @@ use App\Models\FileIndexing;
 use App\Services\AuditService;
 use App\Services\IndexedFilesFilterOptions;
 use App\Services\IndexingDuplicateService;
+use App\Services\RecordVersions\IndexingVersionHistory;
+use App\Services\TemporaryFileConditionService;
+use App\Services\TemporaryFileNumberResolver;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -19,6 +22,14 @@ use Illuminate\Support\Facades\Log;
 
 class IndexedFileTableController extends Controller
 {
+    /**
+     * Folders (under storage/app/public) that View Files also reads for a registry, besides EDMS/UPLOAD/<registry>.
+     * KANGIS: Blind Scan's KANGIS_Registry_Raw (user 2026-11-25, "check these paths too for kangis files").
+     */
+    private const EDMS_EXTRA_ROOTS = [
+        'KANGIS_Registry' => ['EDMS/BLIND_SCAN/KANGIS_Registry_Raw'],
+    ];
+
     // Typed confirmation + audit entry for Master Delete, shared with the
     // Recommendation / RofO master deletes so all of them read the same.
     use ExecutesMasterDelete;
@@ -53,7 +64,8 @@ class IndexedFileTableController extends Controller
 
             if ($registry !== '') {
                 if (strtoupper($registry) === 'KANGIS') {
-                    $baseQuery->whereIn('registry', ['KANGIS', 'KANGIS Registry']);
+                    // general_registry too: KN files saved with no registry value still belong here.
+                    $baseQuery->where(fn ($q) => $q->whereIn('registry', ['KANGIS', 'KANGIS Registry'])->orWhere('general_registry', 'KANGIS Registry'));
                 } else {
                     $baseQuery->where('registry', $registry);
                 }
@@ -114,7 +126,7 @@ class IndexedFileTableController extends Controller
         $perPage = max(1, min($perPage, 100));
         $page = max(1, (int) $request->input('page', 1));
         $registry = $request->input('registry');
-        $query = $this->buildListQuery($request);
+        $query = $this->buildListQuery($request, true);
 
         $paginator = $query->paginate($perPage, ['*'], 'page', $page);
 
@@ -143,7 +155,7 @@ class IndexedFileTableController extends Controller
 
         $items = $query->limit(self::EXPORT_LIMIT)->get();
 
-        $creatorIds = $items->pluck('created_by')
+        $creatorIds = $items->flatMap(fn ($item) => [$item->created_by, $item->updated_by])
             ->map(fn ($value) => trim((string) $value))
             ->filter(fn ($value) => $value !== '' && ctype_digit($value) && (int) $value > 0)
             ->unique()->values();
@@ -168,6 +180,7 @@ class IndexedFileTableController extends Controller
             if ($fileNo === '' || $fileNo === '-') {
                 $fileNo = (string) $item->temp_file_no;
             }
+            $wasUpdated = $this->wasUpdatedAfterCreation($item->created_at, $item->updated_at);
 
             return [
                 'sn' => $i + 1,
@@ -181,12 +194,18 @@ class IndexedFileTableController extends Controller
                 'lga' => $dash($item->lga),
                 'shelf_location' => $dash($this->resolveShelfLocation($item, $shelfLookup)),
                 'indexed_by' => $this->resolveCreatorName($item->created_by, $creators),
+                'updated_by' => $wasUpdated
+                    ? $this->resolveUpdaterName($item->updated_by, $creators)
+                    : '-',
+                'updated_at' => $wasUpdated
+                    ? \Carbon\Carbon::parse($item->updated_at)->format('Y-m-d H:i:s')
+                    : '-',
                 'indexed_at' => $item->created_at ? \Carbon\Carbon::parse($item->created_at)->format('Y-m-d') : '-',
             ];
         })->all();
 
         $headings = ['S/N', 'File No', 'File Name', 'Gen. Registry', 'Plot No', 'TP No', 'Land Use',
-            'District', 'LGA', 'Shelf/Rack', 'Indexed By', 'Indexed Date'];
+            'District', 'LGA', 'Shelf/Rack', 'Indexed By', 'Updated By', 'Updated Date', 'Indexed Date'];
         $filename = 'indexed-files-' . now()->format('Y-m-d_His') . '.csv';
 
         return response()->streamDownload(function () use ($headings, $data) {
@@ -207,7 +226,7 @@ class IndexedFileTableController extends Controller
      * The listing query - search box, registry, Advanced Search filters, own-files
      * scope and sort - shared by the table and its export so both see the same rows.
      */
-    private function buildListQuery(Request $request)
+    private function buildListQuery(Request $request, bool $withCrossedOut = false)
     {
         $search = $this->normalizeSearch($request->input('search'));
         $direction = strtolower($request->input('direction', 'desc')) === 'asc' ? 'asc' : 'desc';
@@ -242,8 +261,10 @@ class IndexedFileTableController extends Controller
         $sortColumn = $sortMap[$sortInput] ?? 'file_indexings.created_at';
 
         $query = FileIndexing::on('sqlsrv')
+            ->when($withCrossedOut, fn ($q) => $q->withoutGlobalScope('not_deleted'))
             ->select([
                 'file_indexings.id',
+                'file_indexings.deleted_numbers',
                 'file_indexings.tracking_id',
                 'file_indexings.shelf_location',
                 'file_indexings.registry',
@@ -257,6 +278,7 @@ class IndexedFileTableController extends Controller
                 'file_indexings.gender_source',
                 'file_indexings.plot_number',
                 'file_indexings.created_at',
+                'file_indexings.updated_at',
                 'file_indexings.tp_no',
                 'file_indexings.lpkn_no',
                 'file_indexings.land_use_type',
@@ -265,6 +287,7 @@ class IndexedFileTableController extends Controller
                 'file_indexings.general_registry',
                 'file_indexings.physical_registry',
                 'file_indexings.created_by',
+                'file_indexings.updated_by',
                 'file_indexings.batch_generated',
                 'file_indexings.last_batch_id',
                 'file_indexings.location',
@@ -298,7 +321,8 @@ class IndexedFileTableController extends Controller
 
             // Treat 'KANGIS' as covering both 'KANGIS' and 'KANGIS Registry'
             if ($registryUpper === 'KANGIS') {
-                $query->whereIn('file_indexings.registry', ['KANGIS', 'KANGIS Registry']);
+                // general_registry too: KN files saved with no registry value still belong here.
+                $query->where(fn ($q) => $q->whereIn('file_indexings.registry', ['KANGIS', 'KANGIS Registry'])->orWhere('file_indexings.general_registry', 'KANGIS Registry'));
                 $query->addSelect(DB::raw("(SELECT TOP 1 LTRIM(RTRIM(file_number)) FROM file_indexing_links WHERE file_indexing_id = file_indexings.id AND file_number IS NOT NULL AND LTRIM(RTRIM(file_number)) <> '' ORDER BY id ASC) as related_file_no"));
             } else {
                 $query->where('file_indexings.registry', $registry);
@@ -309,6 +333,7 @@ class IndexedFileTableController extends Controller
             $like = '%' . $this->escapeLikePattern($search) . '%';
             $query->where(function ($q) use ($like) {
                 $q->where('file_indexings.file_number', 'like', $like)
+                    ->orWhere('file_indexings.deleted_numbers', 'like', $like)
                     ->orWhere('file_indexings.temp_file_no', 'like', $like)
                     ->orWhere('file_indexings.file_title', 'like', $like)
                     ->orWhere('file_indexings.tracking_id', 'like', $like)
@@ -350,7 +375,8 @@ class IndexedFileTableController extends Controller
 
     private function listResponse($paginator, $registry): JsonResponse
     {
-        $items = Collection::make($paginator->items());
+        $items = Collection::make($paginator->items())
+            ->each(fn ($item) => \App\Services\FileNumber\CrossedOutFiles::restoreNumbers($item));
 
         $indexedIds = $items->pluck('id')->map(function ($value) {
             return is_numeric($value) ? (int) $value : null;
@@ -447,20 +473,23 @@ class IndexedFileTableController extends Controller
 
         // Pre-compute which file_numbers are flagged as duplicates (present in
         // duplicate_fileno), so the UI can enable the "Duplicate Call-up" action.
+        // A temporary file "X(T)" in the register counts for its main file X.
         $duplicateSet = $fileNumbers->isEmpty()
             ? collect()
             : DB::connection('sqlsrv')
                 ->table('duplicate_fileno')
-                ->whereIn('file_number', $fileNumbers)
+                ->whereIn('file_number', $fileNumbers
+                    ->flatMap(fn ($n) => array_merge([$n], TemporaryFileNumberResolver::tempForms((string) $n)))
+                    ->unique()->values())
                 ->distinct()
                 ->pluck('file_number')
-                ->map(fn ($v) => trim((string) $v))
+                ->map(fn ($v) => trim((string) (TemporaryFileConditionService::mainNumber((string) $v) ?? $v)))
                 ->flip();
 
         // created_by holds a typed display name on most rows but a users.id on ~2,500 of
         // them, so the Indexed By column has to resolve the numeric ones or it prints a
         // bare "50553". Only the ids on this page are looked up.
-        $creatorIds = $items->pluck('created_by')
+        $creatorIds = $items->flatMap(fn ($item) => [$item->created_by, $item->updated_by])
             ->map(fn ($value) => trim((string) $value))
             ->filter(fn ($value) => $value !== '' && ctype_digit($value) && (int) $value > 0)
             ->unique()
@@ -481,10 +510,35 @@ class IndexedFileTableController extends Controller
                 })
                 ->filter();
 
-        $data = $items->map(function ($item) use ($scanningCounts, $pageTypingCounts, $workflowScanningCounts, $workflowTypingCounts, $creators, $groupingFallbacks, $relatedFileCounts, $edmsFolderMap, $duplicateSet, $shelfLookup, $oldKangisLookup) {
+        $kangisLinks = $this->kangisContainerLinks($items);
+
+        $versionCounts = app(IndexingVersionHistory::class)->counts($indexedIds->all());
+
+        // Land Block Indexing: the files held in each block (one entry per holder / plot),
+        // listed under the File No when the row's Block button is opened (user, 2026-11-16).
+        // indexing_type is not in the list query's columns, so it is checked here.
+        $pageIds = $items->pluck('id')->map(fn ($v) => (int) $v)->filter()->values()->all();
+        $blockFiles = $pageIds
+            ? DB::connection('sqlsrv')->table('file_indexing_links as l')
+                ->join('file_indexings as fi', 'fi.id', '=', 'l.file_indexing_id')
+                ->whereIn('l.file_indexing_id', $pageIds)
+                ->where('fi.indexing_type', 'Block')
+                ->where('l.indexing_type', 'Block')->where('l.mfile', 1)->whereNull('l.deleted_at')
+                ->orderBy('l.id')
+                ->get(['l.file_indexing_id', 'l.file_number', 'l.file_title', 'l.plot_number', 'l.district', 'l.lga', 'l.location'])
+                ->groupBy('file_indexing_id')
+            : collect();
+
+        // KANGIS Block Indexing: a land file holding several KANGIS files, and each of those
+        // KANGIS files, get the same Block button listing the land file + every KANGIS file
+        // (user, 2026-11-17). Only the block land files touched by this page are looked up.
+        $kangisBlocks = $this->kangisBlocksForPage($items, $pageIds, $blockFiles);
+
+        $data = $items->map(function ($item) use ($scanningCounts, $pageTypingCounts, $workflowScanningCounts, $workflowTypingCounts, $creators, $groupingFallbacks, $relatedFileCounts, $edmsFolderMap, $duplicateSet, $shelfLookup, $oldKangisLookup, $kangisLinks, $versionCounts, $blockFiles, $kangisBlocks) {
             $scanned = (int) ($scanningCounts->get($item->id) ?? 0);
             $typed = (int) ($pageTypingCounts->get($item->id) ?? 0);
             $hasRelatedFilesFromLinks = (int) ($relatedFileCounts->get($item->id) ?? 0) > 0;
+            $kangisContainers = $kangisLinks[strtoupper(trim((string) $item->file_number))] ?? [];
 
             // Check if there are related files in the JSON column
             $jsonRelated = null;
@@ -493,7 +547,7 @@ class IndexedFileTableController extends Controller
             }
             $hasRelatedFilesFromJson = !empty($jsonRelated) && is_array($jsonRelated);
 
-            $hasRelatedFiles = $hasRelatedFilesFromLinks || $hasRelatedFilesFromJson;
+            $hasRelatedFiles = $hasRelatedFilesFromLinks || $hasRelatedFilesFromJson || $kangisContainers;
 
             $relatedFileDisplay = '-';
             if ($hasRelatedFilesFromJson && count($jsonRelated) > 0) {
@@ -502,9 +556,11 @@ class IndexedFileTableController extends Controller
                     $relatedFileDisplay .= ' (+' . (count($jsonRelated) - 1) . ')';
                 }
             } elseif ($hasRelatedFilesFromLinks) {
-                // We don't have the first link number easily here without another query or mapping, 
+                // We don't have the first link number easily here without another query or mapping,
                 // so we'll let the JS handle the 'View' button or show a generic count.
                 $relatedFileDisplay = 'Linked Records';
+            } elseif ($kangisContainers) {
+                $relatedFileDisplay = $kangisContainers[0] . (count($kangisContainers) > 1 ? ' (+' . (count($kangisContainers) - 1) . ')' : '');
             }
 
             $status = 'Indexed';
@@ -517,6 +573,7 @@ class IndexedFileTableController extends Controller
             $indexedAt = $item->created_at instanceof Carbon
                 ? $item->created_at
                 : Carbon::parse($item->created_at);
+            $wasUpdated = $this->wasUpdatedAfterCreation($item->created_at, $item->updated_at);
 
             // Use display file number with fallback to temp file number
             $displayFileNo = $item->file_number;
@@ -538,6 +595,7 @@ class IndexedFileTableController extends Controller
 
             $rowData = [
                 'id' => (int) $item->id,
+                'is_crossed_out' => \App\Services\FileNumber\CrossedOutFiles::isCrossedOut($item),
                 'tracking_id' => $item->tracking_id ?? '-',
                 'shelf_location' => $shelfLocation ?? '-',
                 'registry' => $item->registry ?: 1,
@@ -556,6 +614,12 @@ class IndexedFileTableController extends Controller
                 'indexed_at' => $indexedAt ? $indexedAt->format('Y-m-d H:i') : null,
                 'indexed_date' => $indexedAt ? $indexedAt->toDateString() : null,
                 'indexed_by' => $this->resolveCreatorName($item->created_by, $creators),
+                'updated_by' => $wasUpdated
+                    ? $this->resolveUpdaterName($item->updated_by, $creators)
+                    : '-',
+                'updated_at' => $wasUpdated
+                    ? Carbon::parse($item->updated_at)->format('Y-m-d H:i:s')
+                    : '-',
                 'tp_no' => $item->tp_no ?? '-',
                 'lpkn_no' => $item->lpkn_no ?? '-',
                 'land_use_type' => $item->land_use_type ?? '-',
@@ -609,6 +673,40 @@ class IndexedFileTableController extends Controller
             $rowData['dciv_fileno'] = $item->dciv_fileno ?? null;
             $rowData['dciv_reason'] = $item->dciv_reason ?? null;
 
+            // Record State Versions: which version of the file this row is (1 = never edited).
+            $rowData['version'] = $versionCounts[(int) $item->id] ?? 1;
+
+            // Land Block Indexing: each file in the block, in property order. An older block entry
+            // saved the word "Other" (or nothing) as its district; it shows the district picked or
+            // typed under Other on the file itself. Location is District + LGA only - never the
+            // plot (user, 2026-11-17).
+            $rowData['block_files'] = collect($blockFiles->get((int) $item->id, []))->map(function ($l) use ($item) {
+                $district = trim((string) $l->district);
+                if ($district === '' || strcasecmp($district, 'Other') === 0) {
+                    $own = trim((string) ($item->district ?? ''));
+                    $district = strcasecmp($own, 'Other') === 0 ? '' : $own;
+                }
+                $lga = trim((string) ($l->lga ?: ($item->lga ?? '')));
+
+                return [
+                    'file_number' => $l->file_number,
+                    'holder'      => $l->file_title,
+                    'plot_number' => $l->plot_number,
+                    'district'    => $district !== '' ? $district : null,
+                    'lga'         => $lga !== '' ? $lga : null,
+                    'location'    => implode(', ', array_filter([$district, $lga], fn ($v) => $v !== '')) ?: null,
+                ];
+            })->values()->all();
+            $rowData['block_type'] = $rowData['block_files'] ? 'land' : null;
+            $rowData['block_land_file'] = null;
+
+            $kangisBlock = $kangisBlocks[(int) $item->id] ?? null;
+            if (!$rowData['block_files'] && $kangisBlock) {
+                $rowData['block_files'] = $kangisBlock['files'];
+                $rowData['block_type'] = 'kangis';
+                $rowData['block_land_file'] = $kangisBlock['land_file'];
+            }
+
             return $rowData;
         });
 
@@ -622,6 +720,131 @@ class IndexedFileTableController extends Controller
                 'last_page' => $paginator->lastPage(),
             ],
         ]);
+    }
+
+    /**
+     * GET indexed-files/api/versions/{id} - Record State Versions for one file, oldest
+     * first. Each version is a full list row built by listResponse() from the file as
+     * that snapshot recorded it, so the table draws it with the same cells as the live
+     * row. Read from file_snapshots (see IndexingVersionHistory).
+     */
+    /**
+     * KANGIS Block groups for the rows on this page, keyed by file_indexings id.
+     *
+     * A row belongs to a KANGIS block when it is a land file marked allow_multiple_kangis,
+     * or a KANGIS Registry record whose Related File No is such a land file. Each distinct
+     * block land file is resolved once through BlockTrackingGroup (same list as the
+     * block's tracking sheet). Land Block rows are skipped: they keep their own list.
+     *
+     * @return array<int, array{land_file:string, files:array}>
+     */
+    private function kangisBlocksForPage($items, array $pageIds, $landBlockFiles): array
+    {
+        if (!$pageIds) {
+            return [];
+        }
+
+        try {
+            $conn = DB::connection('sqlsrv');
+            $rows = $conn->table('file_indexings')->whereIn('id', $pageIds)
+                ->get(['id', 'file_number', 'general_registry', 'related_fileno', 'allow_multiple_kangis']);
+
+            $key = fn ($v) => \App\Services\FileIndexing\KangisBlockIndexing::key($v);
+            $landFor = [];      // row id => land file key
+            $kangisLands = [];  // land key => true, KANGIS rows to check
+            foreach ($rows as $row) {
+                if ($landBlockFiles->has((int) $row->id)) {
+                    continue;
+                }
+                if ((int) ($row->allow_multiple_kangis ?? 0) === 1
+                    && !\App\Services\FileIndexing\KangisBlockIndexing::isKangisRegistry($row->general_registry)) {
+                    $landFor[(int) $row->id] = $key($row->file_number);
+                } elseif (\App\Services\FileIndexing\KangisBlockIndexing::isKangisRegistry($row->general_registry)) {
+                    foreach (\App\Services\FileIndexing\KangisBlockIndexing::landFilesFrom($row->related_fileno) as $land) {
+                        $kangisLands[$key($land)][] = (int) $row->id;
+                    }
+                }
+            }
+
+            // Which of the KANGIS rows' land files are block land files.
+            if ($kangisLands) {
+                $blockLands = $conn->table('file_indexings')
+                    ->where('allow_multiple_kangis', 1)
+                    ->whereIn(DB::raw("REPLACE(REPLACE(UPPER(file_number), ' ', ''), CHAR(9), '')"), array_keys($kangisLands))
+                    ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                    ->pluck('file_number')
+                    ->map($key)->unique()->all();
+                foreach ($blockLands as $land) {
+                    foreach ($kangisLands[$land] ?? [] as $rowId) {
+                        $landFor[$rowId] ??= $land;
+                    }
+                }
+            }
+
+            if (!$landFor) {
+                return [];
+            }
+
+            $group = app(\App\Services\FileIndexing\BlockTrackingGroup::class);
+            $groups = [];
+            foreach (array_unique($landFor) as $land) {
+                $g = $group->forFileNumber($land);
+                if ($g && $g['type'] === 'kangis') {
+                    $groups[$land] = ['land_file' => $g['land_file'], 'files' => $g['files']];
+                }
+            }
+
+            $out = [];
+            foreach ($landFor as $rowId => $land) {
+                if (isset($groups[$land])) {
+                    $out[$rowId] = $groups[$land];
+                }
+            }
+
+            return $out;
+        } catch (\Throwable $e) {
+            report($e);
+            return [];
+        }
+    }
+
+    public function versions(int $id): JsonResponse
+    {
+        try {
+            $current = FileIndexing::on('sqlsrv')->withoutGlobalScope('not_deleted')->find($id);
+            if (!$current) {
+                return response()->json(['success' => false, 'message' => 'Record not found.'], 404);
+            }
+
+            $versions = app(IndexingVersionHistory::class)->versions($id);
+            if (empty($versions)) {
+                return response()->json(['success' => true, 'versions' => []]);
+            }
+
+            $base = $current->getAttributes();
+            $models = collect($versions)->map(function (array $version) use ($base) {
+                return (new FileIndexing())->setConnection('sqlsrv')
+                    ->newFromBuilder(array_merge($base, $version['columns']));
+            });
+
+            $paginator = new \Illuminate\Pagination\LengthAwarePaginator($models->all(), $models->count(), max(1, $models->count()), 1);
+            $rows = $this->listResponse($paginator, null)->getData(true)['data'] ?? [];
+
+            return response()->json([
+                'success' => true,
+                'versions' => collect($versions)->values()->map(fn (array $version, int $i) => [
+                    'version' => $version['version'],
+                    'kind' => $version['kind'],
+                    'by' => $version['by'],
+                    'at' => $version['at'],
+                    'row' => $rows[$i] ?? null,
+                ])->all(),
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('Indexed file versions failed', ['id' => $id, 'error' => $e->getMessage()]);
+
+            return response()->json(['success' => false, 'message' => 'Could not load the versions of this record.'], 500);
+        }
     }
 
     public function viewList(Request $request): JsonResponse
@@ -652,8 +875,10 @@ class IndexedFileTableController extends Controller
         $sortColumn = $sortMap[$sortInput] ?? 'file_indexings.id';
 
         $query = FileIndexing::on('sqlsrv')
+            ->withoutGlobalScope('not_deleted')
             ->select([
                 'file_indexings.id',
+                'file_indexings.deleted_numbers',
                 'file_indexings.registry',
                 'file_indexings.file_number',
                 'file_indexings.file_title',
@@ -676,6 +901,7 @@ class IndexedFileTableController extends Controller
             $like = '%' . $this->escapeLikePattern($search) . '%';
             $query->where(function ($q) use ($like) {
                 $q->where('file_indexings.file_number', 'like', $like)
+                    ->orWhere('file_indexings.deleted_numbers', 'like', $like)
                     ->orWhere('file_indexings.temp_file_no', 'like', $like)
                     ->orWhere('file_indexings.file_title', 'like', $like)
                     ->orWhere('file_indexings.registry', 'like', $like)
@@ -701,7 +927,8 @@ class IndexedFileTableController extends Controller
         }
 
         $paginator = $query->paginate($perPage, ['*'], 'page', $page);
-        $items = Collection::make($paginator->items());
+        $items = Collection::make($paginator->items())
+            ->each(fn ($item) => \App\Services\FileNumber\CrossedOutFiles::restoreNumbers($item));
 
         $indexedIds = $items->pluck('id')->map(function ($value) {
             return is_numeric($value) ? (int) $value : null;
@@ -716,15 +943,18 @@ class IndexedFileTableController extends Controller
                 ->groupBy('file_indexing_id')
                 ->pluck('total', 'file_indexing_id');
 
-        $data = $items->map(function ($item) use ($relatedFileCounts) {
+        $kangisLinks = $this->kangisContainerLinks($items);
+
+        $data = $items->map(function ($item) use ($relatedFileCounts, $kangisLinks) {
             $hasRelatedFilesFromLinks = (int) ($relatedFileCounts->get($item->id) ?? 0) > 0;
+            $kangisContainers = $kangisLinks[strtoupper(trim((string) $item->file_number))] ?? [];
 
             $jsonRelated = null;
             if (!empty($item->related_fileno)) {
                 $jsonRelated = json_decode($item->related_fileno, true);
             }
             $hasRelatedFilesFromJson = !empty($jsonRelated) && is_array($jsonRelated);
-            $hasRelatedFiles = $hasRelatedFilesFromLinks || $hasRelatedFilesFromJson;
+            $hasRelatedFiles = $hasRelatedFilesFromLinks || $hasRelatedFilesFromJson || $kangisContainers;
 
             $relatedFileDisplay = '-';
             if ($hasRelatedFilesFromJson && count($jsonRelated) > 0) {
@@ -734,6 +964,8 @@ class IndexedFileTableController extends Controller
                 }
             } elseif ($hasRelatedFilesFromLinks) {
                 $relatedFileDisplay = 'Linked Records';
+            } elseif ($kangisContainers) {
+                $relatedFileDisplay = $kangisContainers[0] . (count($kangisContainers) > 1 ? ' (+' . (count($kangisContainers) - 1) . ')' : '');
             }
 
             $displayFileNo = $item->file_number;
@@ -747,6 +979,7 @@ class IndexedFileTableController extends Controller
 
             return [
                 'id' => (int) $item->id,
+                'is_crossed_out' => \App\Services\FileNumber\CrossedOutFiles::isCrossedOut($item),
                 'registry' => $item->registry ?? 1,
                 'file_number' => !empty($displayFileNo) ? $displayFileNo : '-',
                 'is_temp_fallback' => $isTempFallback,
@@ -1339,9 +1572,19 @@ class IndexedFileTableController extends Controller
                 $best = $label;
             }
         }
+        if (isset($best['shelf'])) {
+            return $best['shelf'];
+        }
 
-        return $best['shelf'] ?? null;
+        // Last fallback (user, 2026-11-24: some shelf records were deleted, so the shelf map
+        // imported from the CSV workbooks stands in): the rack/shelf that the file number's
+        // series and serial fall in, as File Archive already shows. Shown, never saved.
+        $this->shelfLocator ??= app(\App\Services\ShelfRackLocator::class);
+
+        return $this->shelfLocator->resolve($item->file_number ?? null, $item->registry ?? null);
     }
+
+    private ?\App\Services\ShelfRackLocator $shelfLocator = null;
 
     private function resolveCreatorName($rawCreatedBy, Collection $creators): string
     {
@@ -1361,6 +1604,35 @@ class IndexedFileTableController extends Controller
         }
 
         return $trimmed;
+    }
+
+    private function resolveUpdaterName($rawUpdatedBy, Collection $users): string
+    {
+        if ($rawUpdatedBy === null || trim((string) $rawUpdatedBy) === '') {
+            return '-';
+        }
+
+        return $this->resolveCreatorName($rawUpdatedBy, $users);
+    }
+
+    private function wasUpdatedAfterCreation($createdAt, $updatedAt): bool
+    {
+        if ($updatedAt === null || trim((string) $updatedAt) === '') {
+            return false;
+        }
+
+        if ($createdAt === null || trim((string) $createdAt) === '') {
+            return true;
+        }
+
+        return Carbon::parse($updatedAt)->greaterThan(Carbon::parse($createdAt));
+    }
+
+    private function currentUpdaterName(): string
+    {
+        $user = Auth::user();
+
+        return $user->name ?? $user->email ?? 'System';
     }
 
     /**
@@ -1390,6 +1662,37 @@ class IndexedFileTableController extends Controller
             'sys_batch_no' => $grouping->sys_batch_no,
             'mdc_batch_no' => $grouping->mdc_batch_no,
         ];
+    }
+
+    /**
+     * KANGIS file(s) each land file in $items is kept inside, keyed by the upper-cased
+     * file number — the same lookup Quick Search uses (FileLocationResolver), so a link
+     * stored only on the KANGIS row's related_fileno still counts. A record that is
+     * itself a KANGIS file gets none. Read-only.
+     *
+     * @return array<string, array<int, string>>
+     */
+    private function kangisContainerLinks(Collection $items): array
+    {
+        $numbers = $items
+            ->reject(fn ($item) => stripos((string) ($item->general_registry ?? ''), 'KANGIS') !== false
+                || stripos((string) ($item->physical_registry ?? ''), 'KANGIS') !== false)
+            ->pluck('file_number')
+            ->map(fn ($n) => trim((string) $n))
+            ->filter(fn ($n) => $n !== '' && $n !== '-')
+            ->values()
+            ->all();
+
+        if (!$numbers) {
+            return [];
+        }
+
+        try {
+            return app(\App\Services\FileLocationResolver::class)->kangisContainerNumbers($numbers);
+        } catch (\Throwable $e) {
+            Log::warning('Indexed files: KANGIS container lookup failed', ['error' => $e->getMessage()]);
+            return [];
+        }
     }
 
     public function getRelatedFiles($id): JsonResponse
@@ -1436,7 +1739,7 @@ class IndexedFileTableController extends Controller
             $mainRecord = DB::connection('sqlsrv')
                 ->table('file_indexings')
                 ->where('id', $id)
-                ->select(['file_number', 'related_fileno', 'file_title', 'temp_file_no', 'prop_id', 'parent_prop_id'])
+                ->select(['file_number', 'related_fileno', 'file_title', 'temp_file_no', 'prop_id', 'parent_prop_id', 'general_registry', 'physical_registry'])
                 ->first();
 
             $finalResults = $relatedLinks;
@@ -1493,6 +1796,38 @@ class IndexedFileTableController extends Controller
                             ];
                         }
                     }
+                }
+            }
+
+            // KANGIS file(s) this land file is kept inside, where the link is stored only on
+            // the KANGIS row's related_fileno — the link Quick Search shows. Flagged
+            // is_kangis_container: it cannot be edited or unlinked from this record.
+            if ($mainRecord && trim((string) $mainRecord->file_number) !== '') {
+                $mainKey = strtoupper(trim((string) $mainRecord->file_number));
+                $kangisNumbers = $this->kangisContainerLinks(collect([$mainRecord]))[$mainKey] ?? [];
+                $listed = [];
+                foreach ($finalResults as $r) {
+                    $listed[strtoupper(trim((string) (is_object($r) ? ($r->file_number ?? '') : ($r['file_number'] ?? ''))))] = true;
+                }
+                foreach ($kangisNumbers as $kangisNo) {
+                    if (isset($listed[strtoupper(trim($kangisNo))])) {
+                        continue;
+                    }
+                    $finalResults[] = [
+                        'id' => 'kangis_' . md5($kangisNo),
+                        'file_indexing_id' => $id,
+                        'file_number' => $kangisNo,
+                        'file_title' => null,
+                        'plot_number' => '-',
+                        'tp_no' => '-',
+                        'lpkn_no' => '-',
+                        'location' => '-',
+                        'created_by' => 'System',
+                        'created_at' => null,
+                        'main_file_number' => $mainRecord->file_number,
+                        'main_is_temp_fallback' => false,
+                        'is_kangis_container' => true,
+                    ];
                 }
             }
 
@@ -1553,6 +1888,8 @@ class IndexedFileTableController extends Controller
                 $query->whereIn(DB::raw('UPPER(LTRIM(RTRIM(file_number)))'), $keys)
                     ->orWhereIn(DB::raw('UPPER(LTRIM(RTRIM(temp_file_no)))'), $keys);
             })
+            // Deleted rows first, so a live record always wins over a deleted one.
+            ->orderByRaw('CASE WHEN ISNULL(is_deleted, 0) = 1 THEN 0 ELSE 1 END')
             ->orderBy('id')
             ->get(['file_number', 'temp_file_no', 'file_title', 'location', 'plot_number', 'tp_no', 'lpkn_no', 'prop_id']);
 
@@ -1578,7 +1915,24 @@ class IndexedFileTableController extends Controller
                 continue;
             }
             $src = $map[$fn];
-            foreach (['file_title', 'location', 'plot_number', 'tp_no', 'lpkn_no'] as $field) {
+
+            // The File Title always comes from the related file's own indexed record, so the
+            // popup matches the Indexed Files table (user, 2026-11-17). A different name typed
+            // on the link itself is kept in link_file_title and shown under it.
+            $indexedTitle = trim((string) ($src->file_title ?? ''));
+            if (!$isBlank($indexedTitle)) {
+                $typed = trim((string) ($isObj ? ($r->file_title ?? '') : ($r['file_title'] ?? '')));
+                $linkTitle = (!$isBlank($typed) && strcasecmp($typed, $indexedTitle) !== 0) ? $typed : null;
+                if ($isObj) {
+                    $r->file_title = $indexedTitle;
+                    $r->link_file_title = $linkTitle;
+                } else {
+                    $r['file_title'] = $indexedTitle;
+                    $r['link_file_title'] = $linkTitle;
+                }
+            }
+
+            foreach (['location', 'plot_number', 'tp_no', 'lpkn_no'] as $field) {
                 $current = $isObj ? ($r->$field ?? null) : ($r[$field] ?? null);
                 if ($isBlank($current) && !$isBlank($src->$field ?? null)) {
                     if ($isObj) {
@@ -1731,10 +2085,11 @@ class IndexedFileTableController extends Controller
         }
 
         $linkId = trim((string) ($validated['link_id'] ?? ''));
+        $updatedBy = $this->currentUpdaterName();
 
         try {
             $result = DB::connection('sqlsrv')->transaction(function () use (
-                $conn, $record, $fileId, $target, $targetKey, $linkId, $hasAncestral
+                $conn, $record, $fileId, $target, $targetKey, $linkId, $hasAncestral, $updatedBy
             ) {
                 // ---- 1. Link rows -------------------------------------------------
                 // Scoped to this record and matched on the normalised number, so a
@@ -1777,7 +2132,11 @@ class IndexedFileTableController extends Controller
                     $newRelated = empty($kept) ? null : json_encode(array_values($kept));
                     $conn->table('file_indexings')
                         ->where('id', $fileId)
-                        ->update(['related_fileno' => $newRelated, 'updated_at' => now()]);
+                        ->update([
+                            'related_fileno' => $newRelated,
+                            'updated_by' => $updatedBy,
+                            'updated_at' => now(),
+                        ]);
                 }
 
                 // ---- 3. Property ID linkage --------------------------------------
@@ -1827,7 +2186,11 @@ class IndexedFileTableController extends Controller
                         // Another surviving related file still points at the same parcel.
                         $propIdNote = 'still_justified_by_remaining_related_file';
                     } else {
-                        $clear = ['parent_prop_id' => null, 'updated_at' => now()];
+                        $clear = [
+                            'parent_prop_id' => null,
+                            'updated_by' => $updatedBy,
+                            'updated_at' => now(),
+                        ];
                         if ($hasAncestral) {
                             $clear['ancestral_prop_id'] = null;
                         }
@@ -1938,6 +2301,8 @@ class IndexedFileTableController extends Controller
             $fileIndexing = FileIndexing::on('sqlsrv')->findOrFail($id);
             $fileIndexing->latitude = $validated['latitude'] ?? null;
             $fileIndexing->longitude = $validated['longitude'] ?? null;
+            $fileIndexing->updated_by = $this->currentUpdaterName();
+            $fileIndexing->updated_at = now();
             $fileIndexing->save();
 
             return response()->json([
@@ -1980,6 +2345,7 @@ class IndexedFileTableController extends Controller
                 ->where('id', $fileId)
                 ->update([
                     'is_duplicate' => 1,
+                    'updated_by' => $this->currentUpdaterName(),
                     'updated_at' => now(),
                 ]);
 
@@ -2004,10 +2370,10 @@ class IndexedFileTableController extends Controller
     }
 
     /**
-     * What "Move to Indexing Duplicates" would do to this record: the tables it
-     * deletes from with row counts, the record/transaction tables it leaves alone
-     * (PRA, CofO, file history, file tracker, commissioning register) with their
-     * counts, and anything that blocks the move outright.
+     * What "Move to Indexing Duplicates" would do to this record: every table it
+     * snapshots and deletes from (indexing, file number, PRA, CofO, file history,
+     * file tracking, parties, linked rows) with row counts and a grouped summary,
+     * the commissioning row it leaves alone, and anything that blocks the move.
      *
      * Read-only — the confirmation dialog calls this before the operator commits.
      */
@@ -2051,18 +2417,25 @@ class IndexedFileTableController extends Controller
                 'matched_numbers'   => $preview['matched_numbers'],
                 'blocking'          => $preview['blocking'],
                 'deletions'         => $preview['deletions'],
+                'summary'           => $preview['summary'],
                 'retained'          => $preview['retained'],
                 'transaction_total' => $preview['transaction_total'],
+                'deleted_transaction_total' => $preview['deleted_transaction_total'],
+                'scan_total'        => $preview['scan_total'],
+                'bill_total'        => $preview['bill_total'],
+                'block'             => $preview['block'] ?? null,
             ],
         ]);
     }
 
     /**
-     * Move an indexed file into indexing_duplicates and remove it from the live
-     * tables (file_indexings, fileNumber, customers_staging, entities_staging).
+     * Move an indexed file into indexing_duplicates: snapshot everything attached
+     * to it (indexing, file number, PRA, CofO, FH, file tracking, parties, linked
+     * rows) and remove it from the live tables.
      *
-     * Refused when the file carries scans, page typings, bills or tracking
-     * movements — see IndexingDuplicateService::BLOCKING_REFERENCES.
+     * Scans, page typings, thumbnails and bills go with the file; blind scans and SPAS
+     * applications are unlinked and kept (user, 2026-11-04) — see
+     * IndexingDuplicateService::MOVE_ARCHIVED_REFERENCES / MOVE_DETACHED_REFERENCES.
      */
     public function moveToIndexingDuplicates(Request $request, $id, IndexingDuplicateService $service): JsonResponse
     {
@@ -2076,13 +2449,25 @@ class IndexedFileTableController extends Controller
 
         $reason = trim((string) $request->input('reason', ''));
         $duplicateOf = trim((string) $request->input('duplicate_of', ''));
+        // Block files ticked in the dialog (user, 2026-11-24); absent for a file not in a block.
+        $blockMembers = array_values(array_filter(
+            array_map(fn ($k) => is_scalar($k) ? trim((string) $k) : '', (array) $request->input('block_members', [])),
+            fn ($k) => $k !== ''
+        ));
 
         try {
-            $result = $service->move(
-                $fileId,
-                $reason !== '' ? $reason : null,
-                $duplicateOf !== '' ? $duplicateOf : null
-            );
+            $result = $request->has('block_members')
+                ? $service->moveBlockSelection(
+                    $fileId,
+                    $blockMembers,
+                    $reason !== '' ? $reason : null,
+                    $duplicateOf !== '' ? $duplicateOf : null
+                )
+                : $service->move(
+                    $fileId,
+                    $reason !== '' ? $reason : null,
+                    $duplicateOf !== '' ? $duplicateOf : null
+                );
         } catch (\Throwable $e) {
             Log::error('Failed to move indexed file to indexing duplicates', [
                 'file_indexing_id' => $fileId,
@@ -2124,6 +2509,39 @@ class IndexedFileTableController extends Controller
                     ),
                     'dependencies' => $result['dependencies'],
                 ], 409);
+
+            case 'invalid_selection':
+                return response()->json([
+                    'success' => false,
+                    'message' => $result['message'],
+                ], 422);
+
+            case 'selection':
+                Cache::forget('indexed_files_old_kangis_lookup');
+                $movedCount = count($result['moved']);
+                $message = sprintf(
+                    '%d of the block\'s files moved to indexing duplicates; %d stay in the block.',
+                    $movedCount,
+                    $result['kept']
+                );
+                if ($result['failed']) {
+                    $message .= sprintf(
+                        ' %s could not be moved (%s), so the files after it were not moved either.',
+                        $result['failed']['file_number'],
+                        $result['failed']['message'] ?: $result['failed']['status']
+                    );
+                }
+
+                return response()->json([
+                    'success' => $movedCount > 0,
+                    'message' => $message,
+                    'block' => [
+                        'type' => $result['type'],
+                        'moved' => $result['moved'],
+                        'failed' => $result['failed'],
+                        'kept' => $result['kept'],
+                    ],
+                ], $movedCount > 0 ? 200 : 409);
         }
 
         $counts = $result['counts'];
@@ -2139,8 +2557,12 @@ class IndexedFileTableController extends Controller
                 'customers_staging_deleted' => $counts['customers_staging'],
                 'entities_staging_deleted' => $counts['entities_staging'],
                 'child_rows_deleted' => $counts['child_rows'],
+                'file_number_rows_deleted' => $counts['file_number_rows'],
                 'mls_file_no_retained' => $result['mls_file_no_retained'],
-                'retained_references' => $result['retained_references'],
+                // Grouped counts for the "Moved" summary card.
+                'summary' => $result['summary'],
+                // System temp file no stamped on the archive and its transactions.
+                'temp_file_no' => $result['temp_file_no'],
             ],
         ]);
     }
@@ -2154,10 +2576,11 @@ class IndexedFileTableController extends Controller
      * wrong, not duplicated, and must not resurface on the Indexing Duplicates
      * screen. The audit entry is all that survives.
      *
-     * Three gates, in order: super admin, the file number typed back, and the
-     * service refusing a file that carries scans, page typings, bills or SPAS
-     * applications. The UI hides the entry from non-admins as a courtesy; this is
-     * the gate that counts, because the endpoint is reachable directly.
+     * Two gates, in order: super admin, and the file number typed back. Since
+     * 2026-11-04 (user) scans, page typings, thumbnails and bills no longer block: they
+     * are deleted with the file (full rows in the audit entry); blind scans and SPAS
+     * applications are unlinked. The UI hides the entry from non-admins as a courtesy;
+     * this is the gate that counts, because the endpoint is reachable directly.
      */
     public function masterDelete(Request $request, $id, IndexingDuplicateService $service): JsonResponse
     {
@@ -2271,7 +2694,6 @@ class IndexedFileTableController extends Controller
                 'file_number_rows_deleted'  => $counts['file_number_rows'],
                 'child_rows_deleted'        => $counts['child_rows'],
                 'mls_file_no_retained'      => $result['mls_file_no_retained'],
-                'retained_references'       => $result['retained_references'],
             ],
         ]);
     }
@@ -2345,6 +2767,7 @@ class IndexedFileTableController extends Controller
             $updateData = [
                 'has_temp_file' => 1,
                 'temp_file_no' => $tempFileNo,
+                'updated_by' => $this->currentUpdaterName(),
                 'updated_at' => now(),
             ];
 
@@ -2447,6 +2870,7 @@ class IndexedFileTableController extends Controller
                 ->update([
                     'is_corresponding_file' => 1,
                     'corresponding_fileno'  => $correspondingFileNo,
+                    'updated_by'            => $this->currentUpdaterName(),
                     'updated_at'            => now(),
                 ]);
 
@@ -2487,6 +2911,7 @@ class IndexedFileTableController extends Controller
                 ->update([
                     'is_corresponding_file' => 0,
                     'corresponding_fileno'  => null,
+                    'updated_by'            => $this->currentUpdaterName(),
                     'updated_at'            => now(),
                 ]);
 
@@ -2560,6 +2985,7 @@ class IndexedFileTableController extends Controller
                     'pp_lands_matching'      => 1,
                     'pp_lands_date_matched'  => $now->toDateString(),
                     'pp_lands_time_matched'  => $now->toTimeString(),
+                    'updated_by'             => $this->currentUpdaterName(),
                     'updated_at'             => $now,
                 ]);
 
@@ -2629,6 +3055,7 @@ class IndexedFileTableController extends Controller
                     'pp_lands_matching'      => 0,
                     'pp_lands_date_matched'  => null,
                     'pp_lands_time_matched'  => null,
+                    'updated_by'             => $this->currentUpdaterName(),
                     'updated_at'             => $now,
                 ]);
 
@@ -2753,6 +3180,15 @@ class IndexedFileTableController extends Controller
                 $registryRoots[] = $root;
             }
         }
+        // KANGIS files scanned through Blind Scan sit in BLIND_SCAN/KANGIS_Registry_Raw (user 2026-11-25).
+        foreach (self::EDMS_EXTRA_ROOTS as $extraDirs) {
+            foreach ($extraDirs as $extraDir) {
+                $root = realpath($resolvePath('app/public/' . $extraDir));
+                if ($root && is_dir($root)) {
+                    $registryRoots[] = $root;
+                }
+            }
+        }
 
         $map = [];
         foreach ($fileNumbers as $fn) {
@@ -2828,22 +3264,25 @@ class IndexedFileTableController extends Controller
                     : storage_path($path);
             };
 
-            $baseRoot = realpath($resolveStoragePath('app/public/EDMS/UPLOAD/' . $registryFolder));
-            if (!$baseRoot) {
-                return response()->json(['success' => true, 'has_files' => false, 'files' => [], 'file_number' => $fileNumber]);
-            }
-
-            $folderPath = $baseRoot . DIRECTORY_SEPARATOR . $fileNumber;
-            $realFolder = realpath($folderPath);
-
-            // Security: prevent path traversal
-            if (!$realFolder || strncmp($realFolder, $baseRoot, strlen($baseRoot)) !== 0) {
-                return response()->json(['success' => true, 'has_files' => false, 'files' => [], 'file_number' => $fileNumber]);
-            }
-
+            // The registry's EDMS upload folder, plus any extra folders for it (KANGIS: the Blind Scan folder).
             $storagePublicRoot = realpath($resolveStoragePath('app/public'));
             $files = [];
-            $this->scanEdmsFolder($realFolder, $baseRoot, $storagePublicRoot, $files);
+            $dirs = array_merge(['EDMS/UPLOAD/' . $registryFolder], self::EDMS_EXTRA_ROOTS[$registryFolder] ?? []);
+            foreach ($dirs as $dir) {
+                $baseRoot = realpath($resolveStoragePath('app/public/' . $dir));
+                if (!$baseRoot) {
+                    continue;
+                }
+
+                $realFolder = realpath($baseRoot . DIRECTORY_SEPARATOR . $fileNumber);
+
+                // Security: prevent path traversal
+                if (!$realFolder || strncmp($realFolder, $baseRoot, strlen($baseRoot)) !== 0) {
+                    continue;
+                }
+
+                $this->scanEdmsFolder($realFolder, $baseRoot, $storagePublicRoot, $files);
+            }
 
             return response()->json([
                 'success' => true,
@@ -2932,6 +3371,7 @@ class IndexedFileTableController extends Controller
                 ->where('id', $fileId)
                 ->update([
                     'kangis_fileno_placeholder' => $placeholder,
+                    'updated_by' => $this->currentUpdaterName(),
                     'updated_at' => now(),
                 ]);
 

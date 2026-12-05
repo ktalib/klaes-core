@@ -11,6 +11,18 @@
     var copStep = 1;
     var selectedFileRecord = null;
     var commissionRecordId = null; // ID of the record currently being commissioned
+    var copCurrentPurpose = '';    // the selected file's purpose, from applicant-details
+
+    function copSamePurpose(a, b) {
+        var norm = function (v) { return String(v || '').trim().replace(/\s+/g, ' ').toUpperCase(); };
+        return norm(a) !== '' && norm(a) === norm(b);
+    }
+
+    function copSetCurrentPurpose(value) {
+        copCurrentPurpose = value || '';
+        var el = document.getElementById('cop-current-purpose');
+        if (el) el.value = copCurrentPurpose;
+    }
 
     /* ----------------------------------------
        Land-use helpers
@@ -329,9 +341,12 @@
             }
             if (!landUseId)  { Swal.fire({ icon: 'warning', title: 'Select a new land use' }); return; }
             if (!newPurpose) { Swal.fire({ icon: 'warning', title: 'Select a new purpose' }); return; }
+            // A change may stay within the land use (RESIDENTIAL HIGH DENSITY -> LOW DENSITY);
+            // only the same land use AND the same purpose is refused.
             var curCode = detectLandUseCode(fileNo);
-            if (purposeCode && curCode && curCode === purposeCode.toUpperCase()) {
-                Swal.fire({ icon: 'warning', title: 'Same Land Use', text: 'The new land use matches the current land use.' });
+            var sameUse = purposeCode && curCode && LAND_USE_MAP[curCode] === LAND_USE_MAP[purposeCode.toUpperCase()];
+            if (sameUse && copSamePurpose(copCurrentPurpose, newPurpose)) {
+                Swal.fire({ icon: 'warning', title: 'Same Land Use and Purpose', text: 'The new land use and purpose are the same as the current ones.' });
                 return;
             }
             if (purposeCode && !computeNewFileNo(fileNo, purposeCode)) {
@@ -374,7 +389,7 @@
             ['Plot No',       document.getElementById('cop-plot-no')?.value],
             ['Plan No',       document.getElementById('cop-plan-no')?.value],
             ['Location',      document.getElementById('cop-location')?.value],
-            ['Land Size',     document.getElementById('cop-land-size')?.value ? document.getElementById('cop-land-size').value + ' Sqm' : null],
+            ['Land Size',     document.getElementById('cop-land-size')?.value ? document.getElementById('cop-land-size').value + ' Ha' : null],
             ['Address',       document.getElementById('cop-residential-address')?.value],
             ['Comment',       document.getElementById('cop-comment')?.value],
         ];
@@ -405,6 +420,7 @@
         document.getElementById('cop-file-indicator')?.classList.add('hidden');
         document.getElementById('cop-file-details')?.classList.add('hidden');
         document.getElementById('cop-land-use').value = '';
+        copSetCurrentPurpose('');
         document.getElementById('cop-purpose').value = '';
         document.getElementById('cop-res-addr-street-other-wrapper')?.classList.add('hidden');
         document.getElementById('cop-res-addr-district-other-wrapper')?.classList.add('hidden');
@@ -515,7 +531,7 @@
         formData.set('lga', copResolveLocField('cop-lga', 'cop-lga-other'));
 
         try {
-            var response = await fetch('/change-of-purpose', {
+            var response = await fetch('/change-of-purpose' + (new URLSearchParams(window.location.search).get('mode') === 'land' ? '?mode=land' : ''), {
                 method: 'POST',
                 headers: { 'X-CSRF-TOKEN': csrf, 'Accept': 'application/json' },
                 body: formData
@@ -546,13 +562,13 @@
             if (result.success) {
                 var data = result.data;
                 Swal.fire({
-                    title: 'KAMMA Handshake',
+                    title: 'KAMMA/Physical Planning Handshake',
                     html: `
                         <div class="text-left text-sm space-y-4 p-2">
                             <div class="bg-blue-50/50 rounded-2xl p-4 border border-blue-100 space-y-4">
                                 <div class="grid grid-cols-2 gap-4">
                                     <div>
-                                        <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">Land Size (Sqm)</label>
+                                        <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">Land Size (Ha)</label>
                                         <input type="number" id="knupda_land_size" oninput="copCalcCopFee(this)" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm bg-white" value="${data.land_size || '0'}">
                                     </div>
                                     <div>
@@ -561,7 +577,7 @@
                                     </div>
                                 </div>
                                 <div>
-                                    <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">KAMMA Approval</label>
+                                    <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">KAMMA/Physical Planning Approval</label>
                                     <div class="flex items-center gap-4 mt-2">
                                         <label class="flex items-center gap-2 cursor-pointer">
                                             <input type="radio" name="knupda_status" value="Approved" ${data.knupda_status === 'Approved' ? 'checked' : ''} class="w-4 h-4 text-emerald-600">
@@ -575,10 +591,10 @@
                                 </div>
                                 <div>
                                     <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">Remarks</label>
-                                    <textarea id="knupda_remarks_input" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm bg-white" rows="2" placeholder="KAMMA feedback...">${data.knupda_remarks || ''}</textarea>
+                                    <textarea id="knupda_remarks_input" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm bg-white" rows="2" placeholder="KAMMA/Physical Planning feedback...">${data.knupda_remarks || ''}</textarea>
                                 </div>
                                 <button onclick="copSaveKnupda(${data.id})" class="w-full py-2.5 bg-blue-600 text-white rounded-xl text-[10px] font-black uppercase hover:bg-blue-700 transition shadow-lg shadow-blue-500/20">
-                                    Update KAMMA Status
+                                    Update KAMMA/Physical Planning Status
                                 </button>
                             </div>
                         </div>
@@ -612,10 +628,10 @@
 
             var result = await response.json();
             if (result.success) {
-                await Swal.fire({ icon: 'success', title: 'Updated', text: 'KAMMA status updated successfully.', timer: 1500, showConfirmButton: false });
+                await Swal.fire({ icon: 'success', title: 'Updated', text: 'KAMMA/Physical Planning status updated successfully.', timer: 1500, showConfirmButton: false });
                 location.reload();
             } else {
-                Swal.fire('Error', result.message || 'Failed to update KAMMA status', 'error');
+                Swal.fire('Error', result.message || 'Failed to update KAMMA/Physical Planning status', 'error');
             }
         } catch (error) {
             Swal.fire('Error', 'An error occurred', 'error');
@@ -792,9 +808,18 @@
     /* ----------------------------------------
        Commission  (uses shared commission-fileno modal)
        ---------------------------------------- */
-    window.copOpenCommission = function (btn) {
+    window.copOpenCommission = async function (btn) {
         var data = rowData(btn);
         if (!data || !data.id) return;
+        try {
+            var detailsResponse = await fetch('/change-of-purpose/' + data.id, { headers: { 'Accept': 'application/json' } });
+            var detailsPayload = await detailsResponse.json();
+            if (!detailsResponse.ok || !detailsPayload.success) throw new Error(detailsPayload.message || 'Could not load commissioning details.');
+            data = detailsPayload.data;
+        } catch (error) {
+            Swal.fire('Error', error.message, 'error');
+            return;
+        }
         commissionRecordId = data.id;
 
         // Helper to set hidden fields in the shared modal form
@@ -820,10 +845,37 @@
         var modalContainer = document.querySelector('#generateModal [x-data="fileNumberGenerator()"]');
         var component = modalContainer && modalContainer._x_dataStack ? modalContainer._x_dataStack[0] : null;
         if (component) {
-            component.applicationType = 'change_of_purpose';
+            // The id first: the applicationType watcher keeps Change of Purpose only once it is linked.
             component.changeOfPurposeAppId = data.id;
+            component.applicationType = 'change_of_purpose';
+            // The pop-up's Selected Application card (2026-12-03: it showed dashes).
+            component.copApplicantName = data.applicant_name || '';
+            component.copCurrentLandUse = data.land_use || '';
+            component.copNewPurpose = data.purpose || '';
             component.originalFileNo = data.file_no || '';
             component.newPurpose = data.purpose || '';
+            component.relatedFileNo = data.file_no || '';
+            component.fileName = data.applicant_name || '';
+            component.address = data.residential_address || data.address || '';
+            component.phone_no = data.phone || data.phone_no || '';
+            component.plotNo = data.plot_no || '';
+            component.tpNo = data.tp_no || data.plan_no || '';
+            component.tpSearchQuery = component.tpNo;
+            component.tpIsOther = false;
+            component.tpOtherValue = '';
+            component.houseNo = data.house_no || '';
+            component.streetName = data.street_name || '';
+            component.district = data.district || '';
+            component.lga = data.lga || '';
+            component.location = data.location || '';
+            component.latitude = data.latitude || '';
+            component.longitude = data.longitude || '';
+            component.$nextTick(function () {
+                component.syncLocationSelects();
+                var tpHidden = document.getElementById('generator_tp_no_val');
+                if (tpHidden) tpHidden.value = component.tpNo;
+            });
+
         }
 
         // Pre-select land use for the new purpose
@@ -852,6 +904,12 @@
         if (locInput && data.location) { locInput.value = data.location; }
         var plotInput = document.getElementById('plotNo');
         if (plotInput && data.plot_no) { plotInput.value = data.plot_no; }
+
+        // Backfill the card's Purpose with the one picked on the CoP card. It is
+        // selected once the land use's purposes have loaded (see setPrefillPurpose).
+        if (component && typeof component.setPrefillPurpose === 'function') {
+            component.setPrefillPurpose(data.new_purpose || '');
+        }
 
         // Hide allocation source section (not relevant for COP)
         var allocSrc = document.getElementById('allocation-source-section');
@@ -1202,6 +1260,11 @@
     function copFillApplicantDetails(fileNo) {
         if (!fileNo) return;
 
+        var propertyFields = { 'cop-applicant-name': 'applicant_name', 'cop-plot-no': 'plot_no', 'cop-plan-no': 'tp_no', 'cop-land-size': 'land_size' };
+        var baseline = {};
+        Object.keys(propertyFields).concat(['cop-street', 'cop-district', 'cop-lga', 'cop-location']).forEach(function (id) {
+            baseline[id] = document.getElementById(id)?.value || '';
+        });
         fetch('/change-of-purpose/applicant-details?file_no=' + encodeURIComponent(fileNo), {
             headers: { 'Accept': 'application/json' }
         })
@@ -1209,6 +1272,20 @@
             .then(function (res) {
                 if (!res || !res.success || !res.data) return;
 
+                if (document.getElementById('cop-file-no')?.value.trim().toUpperCase() !== fileNo.toUpperCase()) return;
+                copSetCurrentPurpose(res.data.current_purpose);
+                var property = res.data.property || {};
+                Object.keys(propertyFields).forEach(function (id) {
+                    var el = document.getElementById(id), value = property[propertyFields[id]];
+                    if (el && el.value === baseline[id] && value != null && String(value).trim() !== '') {
+                        if (id !== 'cop-land-size' || Number.isFinite(Number(value))) el.value = value;
+                    }
+                });
+                [['cop-street', 'street_name'], ['cop-district', 'district'], ['cop-lga', 'lga']].forEach(function (pair) {
+                    var el = document.getElementById(pair[0]);
+                    if (el && el.value === baseline[pair[0]] && property[pair[1]]) copSetLocValue(pair[0], pair[0] + '-other', property[pair[1]]);
+                });
+                if (property.location && document.getElementById('cop-location')?.value === baseline['cop-location']) copApplyLocation(property.location);
                 var phoneEl = document.getElementById('cop-phone');
                 var addrEl  = document.getElementById('cop-residential-address');
                 var src     = res.data.source || {};
@@ -1218,7 +1295,7 @@
                     phoneEl.title = 'From ' + (src.phone || 'the file record') + ' — edit if it is out of date.';
                 }
 
-                if (addrEl && !addrEl.value.trim() && res.data.address) {
+                if (addrEl && (!addrEl.value.trim() || addrEl.value.trim().toUpperCase() === 'KANO') && res.data.address) {
                     addrEl.value = res.data.address;
                     addrEl.title = 'From ' + (src.address || 'the file record') + ' — enter an address below to replace it.';
                 }
@@ -1348,17 +1425,18 @@
         };
 
         // Columns: 0 #, 1 Applicant, 2 File No, 3 Land Use, 4 New Purpose,
-        //          5 Location, 6 Status, 7 Date, 8 Actions.
-        var dtColumnDefs = [{ orderable: false, targets: [0, 8] }];
+        //          5 Location, 6 Status, 7 Source, 8 Created By, 9 Date, 10 Actions.
+        var dtColumnDefs = [{ orderable: false, targets: [0, 10] }];
 
         var pendingTable  = $('#cop-pending-table').DataTable(Object.assign({}, dtOptions, {
-            order: [[7, 'desc']],
+            order: [[9, 'desc']],
             columnDefs: dtColumnDefs
         }));
 
+        // The approved table has one more column, 3 New FileNo(s), so Date is 10 and Actions 11.
         var approvedTable = $('#cop-approved-table').DataTable(Object.assign({}, dtOptions, {
-            order: [[7, 'desc']],
-            columnDefs: dtColumnDefs
+            order: [[10, 'desc']],
+            columnDefs: [{ orderable: false, targets: [0, 3, 11] }]
         }));
 
         document.getElementById('cop-search')?.addEventListener('input', function () {
@@ -1422,6 +1500,7 @@
                     document.getElementById('cop-file-indicator')?.classList.remove('hidden');
                     // Auto-fill land use
                     document.getElementById('cop-land-use').value = detectLandUseLabel(fn);
+                    copSetCurrentPurpose(''); // the previous file's; refilled by copFillApplicantDetails
                     // Auto-fill applicant name from record
                     if (data.record) {
                         showFileDetails(data.record);

@@ -1,11 +1,11 @@
 {{--
- | Digital File Request sub-permissions, plus the SCB Monitor flag.
+ | Digital File Request sub-permissions, plus the SCB / Archive Monitor flag.
  |
  | These are not module permissions and deliberately stay out of the grid: they select WHICH
  | requests a user may see and approve on /digital-request, and whether they receive File Search
  | Requests on the mobile app. The gate answers "may this user act in this module"; these answer
  | "in what capacity", which no module × action matrix expresses. Read by
- | User::hasDfrPermission() and User::isScbMonitor().
+ | User::hasDfrPermission(), User::isScbMonitor() and User::isArchiveMonitor().
  |
  | Opens when "Log a File" is granted. The trigger is DELEGATED rather than bound to an element
  | id: the permission grid renders its rows through an Alpine x-for template, so the checkbox
@@ -15,13 +15,14 @@
  | Expects:
  |   $mode      'create' | 'edit' — suffixes the ids so both modals can coexist
  |   $dfrPerms  array of granted keys (view_requests | approve_request)
- |   $frScb     bool, whether the user is an SCB Monitor
+ |   $frDesk    'SCB' | 'ARCHIVE' | null — users.fr_permissions. One desk per user: the
+ |              two boxes share a name and ticking one clears the other.
  --}}
 
 @php
     $mode = $mode ?? 'create';
     $dfrPerms = $dfrPerms ?? [];
-    $frScb = $frScb ?? false;
+    $frDesk = $frDesk ?? null;
 @endphp
 
 <div id="dfr-modal-{{ $mode }}" class="hidden fixed inset-0 z-[9999] flex items-center justify-center p-4">
@@ -65,12 +66,30 @@
             <div class="pt-2 mt-1 border-t border-gray-100">
                 <p class="text-[11px] font-bold uppercase tracking-wider text-gray-400 mb-2">{{ __('File Request (Mobile)') }}</p>
                 <label class="flex items-center gap-3 p-3 rounded-xl border border-gray-200 bg-gray-50 hover:border-blue-300 hover:bg-blue-50 cursor-pointer transition">
-                    <input type="checkbox" name="fr_permissions" value="SCB"
-                        {{ $frScb ? 'checked' : '' }}
+                    <input type="checkbox" name="fr_permissions" value="SCB" data-fr-desk
+                        {{ $frDesk === 'SCB' ? 'checked' : '' }}
                         class="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-400">
                     <div>
-                        <span class="text-sm font-semibold text-gray-800">{{ __('SCB Monitor (File Searcher)') }}</span>
-                        <span class="block text-xs text-gray-500">{{ __('Receives File Requests on the mobile app & by email') }}</span>
+                        <span class="text-sm font-semibold text-gray-800">{{ __('Registry Monitor (File Searcher)') }}</span>
+                        <span class="block text-xs text-gray-500">{{ __('Receives Registry (Pool Office) File Requests on the mobile app') }}</span>
+                    </div>
+                </label>
+                <label class="mt-2 flex items-center gap-3 p-3 rounded-xl border border-gray-200 bg-gray-50 hover:border-purple-300 hover:bg-purple-50 cursor-pointer transition">
+                    <input type="checkbox" name="fr_permissions" value="ARCHIVE" data-fr-desk
+                        {{ $frDesk === 'ARCHIVE' ? 'checked' : '' }}
+                        class="h-4 w-4 rounded border-gray-300 text-purple-600 focus:ring-purple-400">
+                    <div>
+                        <span class="text-sm font-semibold text-gray-800">{{ __('Archive Monitor (File Searcher)') }}</span>
+                        <span class="block text-xs text-gray-500">{{ __('Receives Archive File Requests on the mobile app') }}</span>
+                    </div>
+                </label>
+                <label class="mt-2 flex items-center gap-3 p-3 rounded-xl border border-gray-200 bg-gray-50 hover:border-orange-300 hover:bg-orange-50 cursor-pointer transition">
+                    <input type="checkbox" name="fr_permissions" value="KANGIS" data-fr-desk
+                        {{ $frDesk === 'KANGIS' ? 'checked' : '' }}
+                        class="h-4 w-4 rounded border-gray-300 text-orange-600 focus:ring-orange-400">
+                    <div>
+                        <span class="text-sm font-semibold text-gray-800">{{ __('KANGIS Registry Monitor (File Searcher)') }}</span>
+                        <span class="block text-xs text-gray-500">{{ __('Receives every KANGIS File Request (KANGIS files and the land files kept in them)') }}</span>
                     </div>
                 </label>
             </div>
@@ -100,6 +119,16 @@
 
     function close() { modal.classList.add('hidden'); }
     function open() { modal.classList.remove('hidden'); }
+
+    // One desk per user: SCB or Archive, never both.
+    modal.querySelectorAll('input[data-fr-desk]').forEach(function (box) {
+        box.addEventListener('change', function () {
+            if (!box.checked) { return; }
+            modal.querySelectorAll('input[data-fr-desk]').forEach(function (other) {
+                if (other !== box) { other.checked = false; }
+            });
+        });
+    });
 
     ['dfr-modal-done-', 'dfr-modal-cancel-', 'dfr-modal-close-', 'dfr-modal-backdrop-'].forEach(function (prefix) {
         var el = document.getElementById(prefix + MODE);

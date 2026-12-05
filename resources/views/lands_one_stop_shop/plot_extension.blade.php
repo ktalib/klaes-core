@@ -96,29 +96,41 @@
                     <table id="plot-extension-table" class="w-full text-sm" style="min-width:1200px">
                         <thead>
                             <tr class="text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-slate-50/80">
-                                <th class="px-4 py-3 text-left">S/N</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap"><input type="checkbox" class="pu-batch-all h-3.5 w-3.5 mr-1.5 align-middle rounded border-slate-300 text-violet-600" aria-label="Select all on this page">S/N</th>
                                 <th class="px-4 py-3 text-left">Applicant</th>
-                                <th class="px-4 py-3 text-left">R of Occupancy</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap">File No</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap">New FileNo(s)</th>
                                 <th class="px-4 py-3 text-left">Existing Land Use</th>
                                 <th class="px-4 py-3 text-left">Plot No</th>
                                 <th class="px-4 py-3 text-left">Location</th>
                                 <th class="px-4 py-3 text-left">Occupation</th>
                                 <th class="px-4 py-3 text-left">Source</th>
                                 <th class="px-4 py-3 text-left">Date</th>
+                                <th class="px-4 py-3 text-left">Created By</th>
                                 <th class="px-4 py-3 text-center">Actions</th>
                             </tr>
                         </thead>
                         <tbody>
+                            @php
+                                // File numbers each application produced once commissioned.
+                                $newFileNos = app(\App\Services\ParcelUpdateNewFiles::class)
+                                    ->forApplications($records, 'Extension File', fn ($r) => [$r->file_no]);
+                            @endphp
                             @forelse($records as $record)
+                                @php
+                                    // Same rules as this row's menu (App\Support\PlotExtensionWorkflow).
+                                    $batchBlock = \App\Support\PlotExtensionWorkflow::blockers($record, (bool) ($jsiCleared[$record->id] ?? false));
+                                @endphp
                                 <tr data-record='@json($record)'>
-                                    <td class="px-4 py-2.5 text-xs text-slate-400 font-mono">{{ $records->firstItem() + $loop->index }}</td>
+                                    <td class="px-4 py-2.5 text-xs text-slate-400 font-mono whitespace-nowrap">@include('deeds.parcel_update.partials.batch_check', ['canKnupda' => !$batchBlock['kamma'], 'canApprove' => !$batchBlock['decision'], 'canReject' => !$batchBlock['decision']]){{ $records->firstItem() + $loop->index }}</td>
                                     <td class="px-4 py-2.5 font-semibold text-slate-700">{{ $record->applicant_name }}</td>
-                                    <td class="px-4 py-2.5 text-slate-700">{{ $record->file_no ?: '—' }}</td>
-                                    <td class="px-4 py-2.5 text-slate-700">{{ $record->land_use ?: '—' }}</td>
+                                    <td class="px-4 py-2.5 font-bold text-slate-700 whitespace-nowrap">{{ $record->file_no ?: '—' }}</td>
+                                    @include('deeds.parcel_update.partials.new_file_nos_cell', ['newFiles' => $newFileNos[$record->id] ?? [], 'newFilesFrom' => $record->file_no])
+                                    <td class="px-4 py-2.5 text-slate-700">{{ \App\Support\FileNumberLandUse::LABELS[strtoupper(trim((string) $record->land_use))] ?? ($record->land_use ?: '—') }}</td>
                                     <td class="px-4 py-2.5 text-slate-700">{{ $record->plot_no ?: '—' }}</td>
                                     <td class="px-4 py-2.5 text-slate-600 text-xs leading-snug">
+                                        {{-- District, LGA (+ state) only: the plot has its own column. --}}
                                         {{ implode(', ', array_filter([
-                                            $record->plot_no ? 'Plot '.$record->plot_no : null,
                                             $record->location,
                                             $record->district,
                                             $record->lga,
@@ -135,112 +147,93 @@
                                     <td class="px-4 py-2.5 font-mono text-xs text-slate-600">
                                         {{ $record->created_at ? \Carbon\Carbon::parse($record->created_at)->format('M d, Y') : '—' }}
                                     </td>
+                                    <td class="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap">@include('deeds.parcel_update.partials.created_by_cell', ['userId' => $record->captured_by, 'name' => str_starts_with((string) $record->remarks, '[System backfill]') ? 'System Backfill' : null])</td>
                                     <td class="px-4 py-2.5 text-center">
                                             <div class="relative inline-block text-left" id="pe-dropdown-{{ $record->id }}">
                                                 <button type="button" onclick="togglePeDropdown({{ $record->id }})" class="p-2 hover:bg-slate-100 text-slate-600 rounded-full transition">
                                                     <i data-lucide="more-vertical" class="w-5 h-5"></i>
                                                 </button>
                                                 
+                                                {{-- Each item is open only at its step (App\Support\PlotExtensionWorkflow); a
+                                                     disabled one says why on hover. The endpoints check the same rules. --}}
+                                                @php
+                                                    $peBlock = \App\Support\PlotExtensionWorkflow::blockers($record, (bool) ($jsiCleared[$record->id] ?? false));
+                                                    $peOff = 'flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50';
+                                                @endphp
                                                 <div id="pe-menu-{{ $record->id }}" class="hidden fixed z-[999] mt-2 w-max origin-top-right rounded-xl bg-white shadow-xl ring-1 ring-black ring-opacity-5 focus:outline-none divide-y divide-slate-100 whitespace-nowrap">
                                                     <div class="py-1">
                                                         <button onclick="peView(this)" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
                                                             <i data-lucide="eye" class="w-4 h-4 text-blue-500"></i> View Details
                                                         </button>
+                                                        @if($peBlock['edit'])
+                                                            <button disabled class="{{ $peOff }}" title="{{ $peBlock['edit'] }}"><i data-lucide="edit" class="w-4 h-4 text-slate-300"></i> Edit</button>
+                                                        @else
+                                                            <button onclick="peEdit(this)" class="flex items-center w-full px-4 py-2.5 text-sm text-amber-700 hover:bg-amber-50 gap-2">
+                                                                <i data-lucide="edit" class="w-4 h-4"></i> Edit
+                                                            </button>
+                                                        @endif
                                                     </div>
                                                     <div class="py-1 border-t border-slate-100">
-                                                        @if(strcasecmp(trim((string) ($record->knupda_status ?? '')), 'Approved') === 0)
-                                                        <button disabled title="Already approved by KAMMA / Physical Planning" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50"><i data-lucide="check-circle-2" class="w-4 h-4 text-slate-300"></i> KAMMA / Physical Planning</button>
+                                                        @if($peBlock['kamma'])
+                                                            <button disabled class="{{ $peOff }}" title="{{ $peBlock['kamma'] }}"><i data-lucide="check-circle-2" class="w-4 h-4 text-slate-300"></i> KAMMA / Physical Planning</button>
                                                         @else
-                                                        <button onclick="peOpenKnupdaModal({{ $record->id }})" class="flex items-center w-full px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-50 gap-2">
-                                                            <i data-lucide="ruler" class="w-4 h-4 text-blue-500"></i> KAMMA / Physical Planning
-                                                        </button>
-                                                        @endif
-                                                    </div>
-                                                    <div class="py-1">
-                                                        @if(($jsiCleared[$record->id] ?? false))
-                                                            @if(!$record->recommendation_generated_at)
-                                                                <button onclick="peGenerateRecommendation({{ $record->id }})" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
-                                                                    <i data-lucide="file-check" class="w-4 h-4 text-emerald-500"></i> Generate Recommendation
-                                                                </button>
-                                                            @else
-                                                                <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50" title="Recommendation already generated">
-                                                                    <i data-lucide="check-circle-2" class="w-4 h-4 text-slate-300"></i> Generate Recommendation
-                                                                </button>
-                                                            @endif
-
-                                                            @if($record->recommendation_generated_at)
-                                                                <a href="{{ route('plot-extension.print-recommendation', $record->id) }}" target="_blank" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
-                                                                    <i data-lucide="file-text" class="w-4 h-4 text-indigo-500"></i> Print Recommendation
-                                                                </a>
-                                                            @else
-                                                                <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed" title="Generate recommendation first">
-                                                                    <i data-lucide="file-text" class="w-4 h-4 text-slate-300"></i> Print Recommendation
-                                                                </button>
-                                                            @endif
-                                                        @else
-                                                            <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed" title="Requires an approved Master JSI">
-                                                                <i data-lucide="file-check" class="w-4 h-4 text-slate-300"></i> Generate Recommendation
-                                                            </button>
-                                                            <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed" title="Requires an approved Master JSI">
-                                                                <i data-lucide="file-text" class="w-4 h-4 text-slate-300"></i> Print Recommendation
+                                                            <button onclick="peOpenKnupdaModal({{ $record->id }})" class="flex items-center w-full px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-50 gap-2">
+                                                                <i data-lucide="ruler" class="w-4 h-4 text-blue-500"></i> KAMMA / Physical Planning
                                                             </button>
                                                         @endif
                                                     </div>
                                                     <div class="py-1">
-                                                        <button onclick="peEdit(this)" class="flex items-center w-full px-4 py-2.5 text-sm text-amber-700 hover:bg-amber-50 gap-2">
-                                                            <i data-lucide="edit" class="w-4 h-4"></i> Edit
-                                                        </button>
+                                                        @if($peBlock['generate-recommendation'])
+                                                            <button disabled class="{{ $peOff }}" title="{{ $peBlock['generate-recommendation'] }}"><i data-lucide="file-check" class="w-4 h-4 text-slate-300"></i> Generate Recommendation</button>
+                                                        @else
+                                                            <button onclick="peGenerateRecommendation({{ $record->id }})" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
+                                                                <i data-lucide="file-check" class="w-4 h-4 text-emerald-500"></i> Generate Recommendation
+                                                            </button>
+                                                        @endif
+                                                        @if($peBlock['print-recommendation'])
+                                                            <button disabled class="{{ $peOff }}" title="{{ $peBlock['print-recommendation'] }}"><i data-lucide="file-text" class="w-4 h-4 text-slate-300"></i> Print Recommendation</button>
+                                                        @else
+                                                            <a href="{{ route('plot-extension.print-recommendation', $record->id) }}" target="_blank" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
+                                                                <i data-lucide="file-text" class="w-4 h-4 text-indigo-500"></i> Print Recommendation
+                                                            </a>
+                                                        @endif
                                                     </div>
                                                     <div class="py-1">
-                                                        {{-- Approve sits BELOW the recommendation and above the
-                                                             application, for the same reason as the other parcel-update
-                                                             pages: it is given on the strength of the recommendation
-                                                             memo. peApprove() and peReject() both already existed - they
-                                                             had simply never been put on the menu. --}}
-                                                        @if(in_array($record->status, ['approved', 'rejected', 'commissioned'], true))
-                                                            <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50" title="Already approved{{ ($jsiCleared[$record->id] ?? false) ? ' via the Master JSI' : '' }}">
-                                                                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-300"></i> Approve / Reject
-                                                            </button>
+                                                        {{-- Approve sits BELOW the recommendation and above the application:
+                                                             it is given on the strength of the recommendation memo. --}}
+                                                        @if($peBlock['decision'])
+                                                            <button disabled class="{{ $peOff }}" title="{{ $peBlock['decision'] }}"><i data-lucide="scale" class="w-4 h-4 text-slate-300"></i> Approve / Reject</button>
                                                         @else
-                                                            <button onclick="peOpenApprovalDecision({{ $record->id }}, {{ ($jsiCleared[$record->id] ?? false) ? 'true' : 'false' }})" class="flex items-center w-full px-4 py-2.5 text-sm text-emerald-700 hover:bg-emerald-50 gap-2 font-bold">
+                                                            <button onclick="peOpenApprovalDecision({{ $record->id }}, true)" class="flex items-center w-full px-4 py-2.5 text-sm text-emerald-700 hover:bg-emerald-50 gap-2 font-bold">
                                                                 <i data-lucide="scale" class="w-4 h-4 text-emerald-500"></i> Approve / Reject
                                                             </button>
                                                         @endif
                                                     </div>
                                                     <div class="py-1">
-                                                        @if(($jsiCleared[$record->id] ?? false))
-                                                            @if(!$record->application_generated_at)
-                                                                <button onclick="peGenerateApplication({{ $record->id }})" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
-                                                                    <i data-lucide="file-plus" class="w-4 h-4 text-orange-500"></i> Generate Application
-                                                                </button>
-                                                            @else
-                                                                <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50" title="Application already generated">
-                                                                    <i data-lucide="check-circle-2" class="w-4 h-4 text-slate-300"></i> Generate Application
-                                                                </button>
-                                                            @endif
-
-                                                            @if($record->application_generated_at)
-                                                                <a href="{{ route('plot-extension.print-application', $record->id) }}" target="_blank" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
-                                                                    <i data-lucide="printer" class="w-4 h-4 text-slate-500"></i> Print Application
-                                                                </a>
-                                                            @else
-                                                                <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed" title="Generate application first">
-                                                                    <i data-lucide="printer" class="w-4 h-4 text-slate-300"></i> Print Application
-                                                                </button>
-                                                            @endif
+                                                        @if($peBlock['generate-application'])
+                                                            <button disabled class="{{ $peOff }}" title="{{ $peBlock['generate-application'] }}"><i data-lucide="file-plus" class="w-4 h-4 text-slate-300"></i> Generate Application</button>
                                                         @else
-                                                            <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed" title="Requires an approved Master JSI">
-                                                                <i data-lucide="file-plus" class="w-4 h-4 text-slate-300"></i> Generate Application
+                                                            <button onclick="peGenerateApplication({{ $record->id }})" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
+                                                                <i data-lucide="file-plus" class="w-4 h-4 text-orange-500"></i> Generate Application
                                                             </button>
-                                                            <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed" title="Requires an approved Master JSI">
-                                                                <i data-lucide="printer" class="w-4 h-4 text-slate-300"></i> Print Application
-                                                            </button>
+                                                        @endif
+                                                        @if($peBlock['print-application'])
+                                                            <button disabled class="{{ $peOff }}" title="{{ $peBlock['print-application'] }}"><i data-lucide="printer" class="w-4 h-4 text-slate-300"></i> Print Application</button>
+                                                        @else
+                                                            <a href="{{ route('plot-extension.print-application', $record->id) }}" target="_blank" class="flex items-center w-full px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 gap-2">
+                                                                <i data-lucide="printer" class="w-4 h-4 text-slate-500"></i> Print Application
+                                                            </a>
                                                         @endif
                                                     </div>
                                                     <div class="py-1">
-                                                        <button onclick="peDelete(this)" class="flex items-center w-full px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 gap-2">
-                                                            <i data-lucide="trash-2" class="w-4 h-4"></i> Delete
-                                                        </button>
+                                                        @if($peBlock['delete'])
+                                                            <button disabled class="{{ $peOff }}" title="{{ $peBlock['delete'] }}"><i data-lucide="trash-2" class="w-4 h-4 text-slate-300"></i> Delete</button>
+                                                        @else
+                                                            <button onclick="peDelete(this)" class="flex items-center w-full px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 gap-2">
+                                                                <i data-lucide="trash-2" class="w-4 h-4"></i> Delete
+                                                            </button>
+                                                        @endif
+                                                        @include('deeds.parcel_update.partials.master_delete_item', ['mdType' => 'extension', 'mdRecord' => $record])
                                                     </div>
                                                 </div>
                                             </div>
@@ -248,6 +241,9 @@
                                 </tr>
                             @empty
                                 <tr>
+                                    <td class="px-4 py-2.5"></td>
+                                    <td class="px-4 py-2.5"></td>
+                                    <td class="px-4 py-2.5"></td>
                                     <td class="px-4 py-2.5"></td>
                                     <td class="px-4 py-2.5"></td>
                                     <td class="px-4 py-2.5"></td>
@@ -287,6 +283,9 @@
             {{-- Form Body --}}
             <form id="pe-form" class="flex-1 overflow-y-auto">
                 @csrf
+                {{-- Which sidebar raised it (?mode=land / Deeds). The store reads this; without
+                     it every Plot Extension was saved as Deeds. --}}
+                <input type="hidden" name="mode" value="{{ \App\Support\ParcelUpdateSource::normalise(request('mode')) }}">
                 <input type="hidden" id="pe-id">
 
                 <div class="px-8 py-8 space-y-8">
@@ -832,7 +831,8 @@
             if (result.success) {
                 const data = result.data;
                 Swal.fire({
-                    title: 'KAMMA Handshake',
+                    title: 'KAMMA/Physical Planning Handshake',
+                    allowOutsideClick: false, // typed input: a stray click must not discard it
                     html: `
                         <div class="text-left text-sm space-y-4 p-2">
                             <div class="bg-blue-50/50 rounded-2xl p-4 border border-blue-100 space-y-4">
@@ -846,7 +846,7 @@
                                         <input type="text" id="knupda_fee_input" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm font-bold bg-white" value="${data.knupda_fee || '10000'}" readonly>
                                     </div>
                                     <div>
-                                        <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">KAMMA Approval</label>
+                                        <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">KAMMA/Physical Planning Approval</label>
                                         <div class="flex items-center gap-4 mt-2">
                                             <label class="flex items-center gap-2 cursor-pointer">
                                                 <input type="radio" name="knupda_status" value="Approved" ${data.knupda_status === 'Approved' ? 'checked' : ''} class="w-4 h-4 text-emerald-600">
@@ -861,10 +861,10 @@
                                 </div>
                                 <div>
                                     <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">Remarks</label>
-                                    <textarea id="knupda_remarks_input" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm bg-white" rows="2" placeholder="KAMMA feedback...">${data.knupda_remarks || ''}</textarea>
+                                    <textarea id="knupda_remarks_input" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm bg-white" rows="2" placeholder="KAMMA/Physical Planning feedback...">${data.knupda_remarks || ''}</textarea>
                                 </div>
                                 <button onclick="peSaveKnupda(${data.id})" class="w-full py-2.5 bg-blue-600 text-white rounded-xl text-[10px] font-black uppercase hover:bg-blue-700 transition shadow-lg shadow-blue-500/20">
-                                    Update KAMMA Status
+                                    Update KAMMA/Physical Planning Status
                                 </button>
                             </div>
                         </div>
@@ -898,10 +898,10 @@
 
             const result = await response.json();
             if (result.success) {
-                await Swal.fire({ icon: 'success', title: 'Updated', text: 'KAMMA status updated successfully.', timer: 1500, showConfirmButton: false });
+                await Swal.fire({ icon: 'success', title: 'Updated', text: 'KAMMA/Physical Planning status updated successfully.', timer: 1500, showConfirmButton: false });
                 location.reload();
             } else {
-                Swal.fire('Error', 'Failed to update KAMMA status', 'error');
+                Swal.fire('Error', 'Failed to update KAMMA/Physical Planning status', 'error');
             }
         } catch (error) {
             Swal.fire('Error', 'An error occurred', 'error');
@@ -1083,6 +1083,7 @@
     async function peOpenApprovalDecision(id, canApprove = true) {
         var result = await Swal.fire({
             title: 'Approval decision',
+            allowOutsideClick: false, // typed input: a stray click must not discard it
             text: canApprove ? 'Choose whether to approve or reject this application.' : 'The Master JSI is not approved, so only rejection is available.',
             input: 'radio',
             inputOptions: canApprove ? { approve: 'Approve', reject: 'Reject' } : { reject: 'Reject' },
@@ -1121,6 +1122,7 @@
     async function peReject(id) {
         var res = await Swal.fire({
             title: 'Reject Application',
+            allowOutsideClick: false, // typed input: a stray click must not discard it
             input: 'textarea',
             inputLabel: 'Reason for rejection',
             inputPlaceholder: 'Enter reason here...',
@@ -1216,8 +1218,11 @@
                             if (data.record.plan_no) document.getElementById('pe-plan-no').value = data.record.plan_no;
                             if (data.record.house_no) document.getElementById('pe-house-no').value = data.record.house_no;
                             if (data.record.street_name) document.getElementById('pe-street').value = data.record.street_name;
-                            if (data.record.district) document.getElementById('pe-district').value = data.record.district;
-                            if (data.record.lga) document.getElementById('pe-lga').value = data.record.lga;
+                            // District: the file's own, even when the records hold one the
+                            // district list lacks (CON-COM-2005-8 holds "Kura", 2026-11-11);
+                            // cleared when the new file has none.
+                            peSelectValue(document.getElementById('pe-district'), data.record.district || '');
+                            if (data.record.lga) peSelectValue(document.getElementById('pe-lga'), data.record.lga);
                             if (data.record.state) document.getElementById('pe-state').value = data.record.state;
 
                             if (window.syncSearchableSelects) syncSearchableSelects();
@@ -1243,6 +1248,20 @@
 
         if (window.lucide) window.lucide.createIcons();
     });
+
+    // Pick the option matching value (any case/spacing); a value the list lacks is added as
+    // its own option so a backfilled record still shows and saves. '' clears the select.
+    function peSelectValue(select, value) {
+        if (!select) return;
+        const want = String(value || '').trim().replace(/\s+/g, ' ');
+        if (want === '') { select.value = ''; return; }
+        const hit = Array.from(select.options).find(o => o.value.trim().toUpperCase() === want.toUpperCase());
+        if (hit) { select.value = hit.value; return; }
+        const opt = new Option(want.toUpperCase(), want, true, true);
+        opt.dataset.fromRecord = '1';
+        select.add(opt);
+        select.value = want;
+    }
 
     function docFileChanged(input, btnId) {
         const btn = document.getElementById(btnId);
@@ -1277,4 +1296,15 @@
         document.getElementById('doc-preview-modal').classList.add('hidden');
     }
 </script>
+
+@include('deeds.parcel_update.partials.batch_decisions', [
+    'batchLabel' => 'Plot Extension',
+    'batchRoutes' => [
+        'knupda' => route('plot-extension.knupda', '__ID__'),
+        'approve' => route('plot-extension.approve', '__ID__'),
+        'reject' => route('plot-extension.reject', '__ID__'),
+    ],
+])
+@include('partials.decommissioned_before', ['dbSource' => '#pe-file-no'])
+@include('deeds.parcel_update.partials.master_delete_script')
 @endsection

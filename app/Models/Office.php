@@ -67,7 +67,8 @@ class Office extends Model
      */
     public function scopeActive($query)
     {
-        return $query->where('is_active', true);
+        // External destinations (File Movement only, 2026-11-26) are not KLAES offices.
+        return $query->where('is_active', true)->where('is_external', 0);
     }
 
     /**

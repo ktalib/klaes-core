@@ -39,6 +39,8 @@
     // The CORE Legal Search report engine - the same payload the LS timeline, the Property
     // Timeline, the PHS portal and the online report are all built from.
     const FH_HISTORY_URL = @json(route('legal_search.print.data'));
+    // Source = Kano MDAs: the issuing MDA, from kano_mdas (App\Support\OpSource::mdas()).
+    const FH_OP_SOURCE_MDAS = @json(\App\Support\OpSource::mdas());
 </script>
   
 
@@ -71,6 +73,13 @@
                 status: 'Normal',
                 transactionDate: '',
                 opType: '',
+                // Permit Source (Ministry / KANGIS / LGA / Other) and the two specify boxes.
+                opSource: '',
+                opSourceMda: '',
+                opSourceOther: '',
+                opTypeOther: '',
+                // Change of Ownership Type Other: the specify text (instrument_subtype_other).
+                subtypeOther: '',
                 // Old OP / New OP. Asked only for Resettlement and Direct Allocation,
                 // and blank means the question was never put — see showOpCategory().
                 // The one visible Type answer. Copied into opType / cofoType by
@@ -79,6 +88,9 @@
                 // The one visible Category answer, whatever the instrument.
                 instrumentCategory: '',
                 opSerialNumber: '',
+                // This OP has no serial number: the system generates one on save (000001, ...).
+                opSerialNone: false,
+                opSerialPreview: '',
                 // Deed of Purchase: what was paid, and the receipt behind it.
                 considerationAmount: '',
                 receiptNo: '',
@@ -254,9 +266,17 @@
                     otherTransactionType: '',
                     status: 'Normal',
                     transactionDate: '',
+                    opSource: '',
+                    opSourceMda: '',
+                    opSourceOther: '',
+                    opTypeOther: '',
+                    // Change of Ownership Type Other: the specify text (instrument_subtype_other).
+                    subtypeOther: '',
                     typeValue: '',
                     instrumentCategory: '',
                     opSerialNumber: '',
+                    opSerialNone: false,
+                    opSerialPreview: '',
                     // Deed of Purchase: what was paid, and the receipt behind it.
                     considerationAmount: '',
                     receiptNo: '',
@@ -391,6 +411,11 @@
             // spell it differently ('LGA', 'LGA CofO'), and a new LGA option added to the
             // catalogue tomorrow is picked up here without a second edit.
             isLgaType(transaction) {
+                // On an Occupancy Permit, LGA is the Source, not a Type (2026-10-15).
+                if (transaction && this.isOPTransaction(transaction.transactionType)) {
+                    return String(transaction.opSource || '') === 'LGA';
+                }
+
                 const value = String(transaction && transaction.typeValue || '');
                 if (!value) return false;
 
@@ -421,11 +446,123 @@
             },
 
             typeOptionsFor(transaction) {
-                return (this.catalogEntryFor(transaction) || {}).types || [];
+                const types = (this.catalogEntryFor(transaction) || {}).types || [];
+                if (!transaction || !this.isOPTransaction(transaction.transactionType)) return types;
+
+                // A permit's Type: no LGA (that is its Source now), plus Other with a
+                // specify box -- the same list the indexing OP section and PRA card offer.
+                return types
+                    .filter((o) => String(o.label).trim().toUpperCase() !== 'LGA')
+                    .concat([{ value: 'Other', label: 'Other' }]);
+            },
+
+            // This OP has no serial number: ask Yes / No before ticking, then preview the
+            // system serial(s) the save will assign (read-only; set on save).
+            async onOpSerialNoneChange(transaction) {
+                if (transaction.opSerialNone && window.KlaesOpSerialNone) {
+                    const yes = await window.KlaesOpSerialNone.confirm();
+                    if (!yes) { transaction.opSerialNone = false; return; }
+                }
+                const sys = /^(?!0{6})0[0-9]{5}$/.test(String(transaction.opSerialNumber || '').trim());
+                if (transaction.opSerialNone ? !sys : sys) transaction.opSerialNumber = '';
+                this.refreshOpSerialPreviews();
+            },
+
+            refreshOpSerialPreviews() {
+                const isSys = (v) => /^(?!0{6})0[0-9]{5}$/.test(String(v || '').trim());
+                const waiting = this.transactions.filter((t) => this.isOPTransaction(t.transactionType) && t.opSerialNone && !isSys(t.opSerialNumber));
+                if (!waiting.length || !window.KlaesOpSerialNone) return;
+                // The number shows inside the greyed box (placeholder, never posted).
+                window.KlaesOpSerialNone.next().then((serial) => {
+                    waiting.forEach((t, i) => {
+                        if (t.opSerialNone) t.opSerialPreview = window.KlaesOpSerialNone.offset(serial, i);
+                    });
+                });
+            },
+
+            opSerialPreviewText(t) {
+                if (!t || !t.opSerialNone) return '';
+                const v = String(t.opSerialNumber || '').trim();
+                return /^(?!0{6})0[0-9]{5}$/.test(v) ? 'System-generated serial: ' + v : (t.opSerialPreview || '');
+            },
+
+            // Permit Source (pra.op_source); Other asks for op_source_other.
+            opSourceOptions: ['Ministry', 'KANGIS', 'LGA', 'Kano MDAs', 'Other'],
+            // Source = Kano MDAs names the MDA; its own Other reuses the specify box.
+            opSourceMdas: FH_OP_SOURCE_MDAS,
+
+            opSourceNeedsSpecify(t) {
+                return t.opSource === 'Other' || (t.opSource === 'Kano MDAs' && t.opSourceMda === 'Other');
+            },
+
+            handleOpSourceMdaChange(transaction) {
+                if (!this.opSourceNeedsSpecify(transaction)) transaction.opSourceOther = '';
+            },
+
+            // Source changed: LGA turns the permit rules on (0/0/0, council grantor),
+            // anything else turns them off; Other alone keeps its specify text.
+            handleOpSourceChange(transaction) {
+                if (transaction.opSource !== 'Kano MDAs') transaction.opSourceMda = '';
+                if (!this.opSourceNeedsSpecify(transaction)) transaction.opSourceOther = '';
+                this.handleOpTypeChange(transaction);
+                this.applyLgaGrantorRules(transaction);
+            },
+
+            // A listed option typed into a specify box is that option, not a new one.
+            // Returns the message to show, or '' when the row's OP answers are complete.
+            opAnswerProblem(t) {
+                const squash = (v) => String(v || '').replace(/\s+/g, ' ').trim();
+                if (!['Ministry', 'KANGIS', 'LGA', 'Kano MDAs', 'Other'].includes(t.opSource)) {
+                    return 'Source is required for an Occupancy Permit. Please select Ministry, KANGIS, LGA, Kano MDAs or Other.';
+                }
+                if (t.opSource === 'Kano MDAs') {
+                    if (!t.opSourceMda) return 'Source is Kano MDAs: please select the MDA that issued the Occupancy Permit.';
+                    if (t.opSourceMda === 'Other') {
+                        const typed = squash(t.opSourceOther);
+                        if (!typed) return 'MDA is Other: please specify the MDA that issued the Occupancy Permit.';
+                        const listedMda = this.opSourceMdas.find((o) => o.toLowerCase() === typed.toLowerCase());
+                        if (listedMda) return listedMda + ' is already in the MDA list; select it instead of Other.';
+                    }
+                }
+                if (t.opSource === 'Other') {
+                    const typed = squash(t.opSourceOther);
+                    if (!typed) return 'Source is Other: please specify the Source of the Occupancy Permit.';
+                    const listed = ['Ministry', 'KANGIS', 'LGA', 'Kano MDAs'].find((o) => o.toLowerCase() === typed.toLowerCase());
+                    if (listed) return listed + ' is already in the Source list; select it instead of Other.';
+                }
+                if (t.typeValue === 'Other') {
+                    const typed = squash(t.opTypeOther);
+                    if (!typed) return 'OP Type is Other: please specify the OP Type.';
+                    const bare = typed.replace(/^op\s+/i, '').toLowerCase();
+                    const listed = ['Resettlement', 'Direct Allocation'].find((o) => o.toLowerCase() === bare);
+                    if (listed) return listed + ' is already in the OP Type list; select it instead of Other.';
+                    if (bare === 'lga') return 'LGA is a Source, not an OP Type: set Source to LGA instead.';
+                }
+                return '';
             },
 
             categoryOptionsFor(transaction) {
                 return (this.catalogEntryFor(transaction) || {}).categories || [];
+            },
+
+            // Change of Ownership (2026-10-23): a Type stored in instrument_subtype whose
+            // catalogue list offers Other asks for a specify box. An OP's Other is
+            // opTypeOther's, handled above.
+            showSubtypeOther(transaction) {
+                return !!transaction
+                    && this.typeColumnFor(transaction) === 'instrument_subtype'
+                    && transaction.typeValue === 'Other'
+                    && this.typeOptionsFor(transaction).some((o) => o.value === 'Other');
+            },
+
+            // The message to show, or '' when the Type answer is complete.
+            subtypeOtherProblem(t) {
+                if (!this.showSubtypeOther(t)) return '';
+                const typed = String(t.subtypeOther || '').replace(/\s+/g, ' ').trim();
+                if (!typed) return 'Type is Other: please specify the Type.';
+                const listed = this.typeOptionsFor(t)
+                    .find((o) => o.value !== 'Other' && String(o.label).toLowerCase() === typed.toLowerCase());
+                return listed ? listed.label + ' is already in the Type list; select it instead of Other.' : '';
             },
 
             // False for a stored value the catalogue no longer lists, so the select can go
@@ -458,6 +595,9 @@
 
                 transaction.opType = column === 'op_type' ? transaction.typeValue : '';
                 transaction.cofoType = column === 'cofo_type' ? transaction.typeValue : '';
+                // The Type specify text belongs to an OP Type of Other alone.
+                if (!(column === 'op_type' && transaction.typeValue === 'Other')) transaction.opTypeOther = '';
+                if (!this.showSubtypeOther(transaction)) transaction.subtypeOther = '';
 
                 if (column === 'op_type') {
                     // handleOpTypeChange() does the party-1 rules AND the permit's own
@@ -812,6 +952,8 @@
                     // Already represented by a form block - the form block wins, because it is
                     // the editable one and shows the real destination.
                     if (!derived && capturedSignatures.has(signature)) return;
+                    // The SLTR Transfer of Title the system generated (SltrTotGenerator writes the comment).
+                    const systemGenerated = !derived && /system generated/i.test(String(row.comments || ''));
 
                     const known = ['file_history_staging', 'CofO_staging', 'pra', 'deed_registrations'];
                     const destinationKey = derived
@@ -820,12 +962,15 @@
 
                     onFile.push({
                         key: 'ls-' + index,
+                        recordId: row.id || row.record_id || null,
+                        source: destinationKey === 'file_history_staging' ? 'fh' : '',
                         derived: derived,
                         destinationKey: destinationKey,
                         destinationLabel: destinationKey ? this.fhDestinationLabel(destinationKey) : '',
                         color: derived ? '#94a3b8' : this.fhDestinationColor(destinationKey),
-                        status: 'ON_FILE',
-                        statusLabel: derived ? 'Derived' : 'On file',
+                        status: systemGenerated ? 'SYSTEM' : 'ON_FILE',
+                        statusLabel: derived ? 'Derived' : (systemGenerated ? 'System generated' : 'On file'),
+                        note: systemGenerated ? 'Generated by the system: Sale Agreement buyer to the name on the CofO.' : '',
                         instrument: instrument || 'Instrument',
                         parties: [p1, p2, clean(row.party_3)].filter(Boolean).join(' \u2192 ') || '\u2014',
                         p1: p1,
@@ -842,6 +987,16 @@
                 // orders them the same way - a 1995 commissioning still precedes a 1994 CofO
                 // there. Rows with no usable date sort to the end rather than to 1970.
                 const all = onFile.concat(captured);
+                const systemTot = this.fhSystemTotRow(all);
+                if (systemTot) all.push(systemTot);
+                // A saved system-generated transfer has no date either: keep it just before
+                // the latest CofO instead of letting it fall to the end of the list.
+                const cofoTs = all
+                    .filter((r) => !r.derived && r.sortTs !== null && /^((sltr|st) )?certificate of occupancy$/.test(String(r.instrument || '').toLowerCase().trim()))
+                    .reduce((max, r) => (max === null || r.sortTs > max ? r.sortTs : max), null);
+                all.forEach((r) => {
+                    if (r.status === 'SYSTEM' && r.sortTs === null && cofoTs !== null) r.sortTs = cofoTs - 1;
+                });
                 const derived = all.filter((r) => r.derived);
                 const dated = all.filter((r) => !r.derived);
 
@@ -855,6 +1010,90 @@
                 });
 
                 return derived.concat(dated);
+            },
+
+            /**
+             * SLTR special case (2026-10-30): a Sale Agreement (not a Deed of Assignment) and a CofO
+             * with no Transfer of Title between them. The server generates the transfer on save
+             * (App\Services\Sltr\SltrTotGenerator); this previews it in the card, between the
+             * two, so the officer sees what will be added. Party 1 = buyer on the latest
+             * agreement, Party 2 = name on the CofO, dated with the CofO.
+             */
+            fhSystemTotRow(rows) {
+                const fileNo = String(this.fileIndexingData.file_number || '').trim();
+                if (!/^SLTR-/i.test(fileNo)) return null;
+
+                const live = rows.filter((r) => !r.derived);
+                const type = (r) => String(r.instrument || '').toLowerCase();
+                if (live.some((r) => type(r).indexOf('transfer of title') !== -1)) return null;
+
+                // Undated rows count as oldest; a finite floor, since -Infinity minus -Infinity is NaN.
+                const ts = (r) => (r.sortTs === null || r.sortTs === undefined) ? -8.64e15 : r.sortTs;
+                const latest = (list) => list.slice().sort((a, b) => ts(a) - ts(b)).pop();
+                // A Sale Agreement only (not a Deed of Assignment, nor an affidavit about one).
+                const sale = latest(live.filter((r) => /^(sales? agreement|agreement of sale)$/.test(type(r).trim())));
+                // The certificate itself, not e.g. an affidavit for its loss.
+                const cofo = latest(live.filter((r) => /^((sltr|st) )?certificate of occupancy$/.test(type(r).trim())));
+                if (!sale || !cofo || !sale.p2 || !cofo.p2) return null;
+
+                return {
+                    key: 'sys-tot',
+                    derived: false,
+                    destinationKey: 'file_history_staging',
+                    destinationLabel: this.fhDestinationLabel('file_history_staging'),
+                    color: '#7c3aed',
+                    status: 'SYSTEM',
+                    statusLabel: 'System generated',
+                    instrument: 'Transfer of Title',
+                    parties: sale.p2 + ' → ' + cofo.p2,
+                    p1: sale.p2,
+                    p2: cofo.p2,
+                    regNo: '',
+                    // No date: the real one is not known, and none is saved (user, 2026-10-30).
+                    date: '',
+                    // Placed just before the CofO it leads into; only for ordering, never shown.
+                    sortTs: cofo.sortTs === null ? null : cofo.sortTs - 1,
+                    signature: this.fhSignature('Transfer of Title', sale.p2, cofo.p2, ''),
+                    note: 'Added by the system when this is saved: Sale Agreement buyer to the name on the CofO.',
+                };
+            },
+
+            /** Backfill the previewed SLTR TOT into the create form once history arrives. */
+            fhBackfillSystemTotIntoForm() {
+                if (window.location.pathname.replace(/\/$/, '') !== '/fileindexing/create') return;
+                if (!/^SLTR-/i.test(String(this.fileIndexingData.file_number || '').trim())) return;
+                if ((this.transactions || []).some((t) => /transfer of title/i.test(String(t.transactionType || t.instrumentType || '')))) return;
+
+                const generated = this.fhSummaryRows().find((row) =>
+                    row.status === 'SYSTEM' && /transfer of title/i.test(String(row.instrument || ''))
+                );
+                if (!generated) return;
+
+                const transaction = {
+                    id: Math.max(0, ...(this.transactions || []).map((t) => Number(t.id) || 0)) + 1,
+                    recordId: generated.recordId || null, source: generated.source || '', transactionType: 'Transfer of Title',
+                    instrumentType: 'Transfer of Title', otherTransactionType: '', status: 'Normal',
+                    transactionDate: '', opType: '', opSource: '', opSourceMda: '', opSourceOther: '',
+                    opTypeOther: '', subtypeOther: '', typeValue: '', instrumentCategory: '',
+                    opSerialNumber: '', opSerialNone: false, cofoType: '', serialNo: '', pageNo: '',
+                    volumeNo: '', regDate: '', regTime: '', landUse: '', period: '', periodUnit: 'Years',
+                    comments: 'System generated SLTR Transfer of Title',
+                    firstParty: generated.p1, secondParty: generated.p2,
+                    systemGeneratedTot: true, totRequired: false, totLegLabel: ''
+                };
+                if (typeof this.ensureTransactionTypes === 'function') this.ensureTransactionTypes([transaction.transactionType]);
+                const blankIndex = (this.transactions || []).findIndex((t) =>
+                    !String(t.transactionType || t.instrumentType || '').trim()
+                    && !String(t.firstParty || '').trim()
+                    && !String(t.secondParty || '').trim()
+                );
+                if (blankIndex >= 0) {
+                    transaction.id = this.transactions[blankIndex].id;
+                    this.transactions.splice(blankIndex, 1, transaction);
+                } else {
+                    this.transactions.push(transaction);
+                }
+                this.isUpdateMode = true;
             },
 
             /**
@@ -914,14 +1153,17 @@
 
             fhSummaryHeadline() {
                 const captured = this.fhCapturedRows();
-                const onFile = this.fhSummaryRows().filter((r) => r.status === 'ON_FILE').length;
+                const summary = this.fhSummaryRows();
+                const onFile = summary.filter((r) => r.status === 'ON_FILE').length;
                 const fresh = captured.filter((r) => r.status === 'NEW' || r.status === 'SAVED').length;
                 const editing = captured.filter((r) => r.status === 'EDITING' || r.status === 'UPDATED').length;
+                const system = summary.filter((r) => r.status === 'SYSTEM').length;
 
                 const parts = [];
                 if (onFile) parts.push(onFile + ' on file');
                 if (editing) parts.push(editing + ' being edited');
                 if (fresh) parts.push(fresh + ' new');
+                if (system) parts.push(system + ' system generated');
                 return parts.length ? '\u00b7 ' + parts.join(' \u00b7 ') : '';
             },
 
@@ -952,6 +1194,7 @@
                     this.fhOnFileRows = window._fhHistoryCache[fileNo];
                     this.fhLoadedFileNo = fileNo;
                     this.fhSummaryError = false;
+                    this.fhBackfillSystemTotIntoForm();
                     return;
                 }
 
@@ -989,6 +1232,7 @@
                     window._fhHistoryCache[fileNo] = rows;
                     this.fhOnFileRows = rows;
                     this.fhLoadedFileNo = fileNo;
+                    this.fhBackfillSystemTotIntoForm();
                 } catch (err) {
                     // An abort is a supersede, not a failure - leave the previous state alone.
                     if (err && err.name === 'AbortError') return;
@@ -1146,12 +1390,18 @@
                 if (!this.typeOptionsFor(transaction).some((o) => o.value === transaction.typeValue)) {
                     transaction.typeValue = '';
                 }
+                if (!this.showSubtypeOther(transaction)) transaction.subtypeOther = '';
                 if (!this.categoryOptionsFor(transaction).some((o) => o.value === transaction.instrumentCategory)) {
                     transaction.instrumentCategory = '';
                 }
 
                 if (!this.isOPTransaction(transaction.transactionType)) {
                     transaction.opSerialNumber = '';
+                    transaction.opSerialNone = false;
+                    transaction.opSource = '';
+                    transaction.opSourceMda = '';
+                    transaction.opSourceOther = '';
+                    transaction.opTypeOther = '';
 
                     // opType is cleared by the caller; undo the LGA registration stamp here so a
                     // deed does not inherit 0/0/0 from a permit the row used to be.
@@ -1529,7 +1779,7 @@
                 }
 
                 const missingOpSerial = this.transactions.some(t =>
-                    this.isOPTransaction(t.transactionType) && !/^[1-9][0-9]*$/.test(String(t.opSerialNumber || '').trim())
+                    this.isOPTransaction(t.transactionType) && !t.opSerialNone && !/^[1-9][0-9]*$/.test(String(t.opSerialNumber || '').trim())
                 );
 
                 if (missingOpSerial) {
@@ -1556,11 +1806,26 @@
                         Swal.fire({
                             icon: 'error',
                             title: 'Validation Error',
-                            text: 'Type is required for an Occupancy Permit. Please select Resettlement, Direct Allocation or LGA.',
+                            text: 'Type is required for an Occupancy Permit. Please select Resettlement, Direct Allocation or Other.',
                             confirmButtonText: 'OK'
                         });
                     } else {
                         alert('Type is required for an Occupancy Permit.');
+                    }
+                    return;
+                }
+
+                // Source required; Other (Source or Type) must say what it is.
+                const opProblem = this.transactions
+                    .filter(t => this.isOPTransaction(t.transactionType))
+                    .map(t => this.opAnswerProblem(t))
+                    .find(Boolean)
+                    || this.transactions.map(t => this.subtypeOtherProblem(t)).find(Boolean);
+                if (opProblem) {
+                    if (typeof Swal !== 'undefined') {
+                        Swal.fire({ icon: 'error', title: 'Validation Error', text: opProblem, confirmButtonText: 'OK' });
+                    } else {
+                        alert(opProblem);
                     }
                     return;
                 }
@@ -1572,7 +1837,7 @@
                 );
 
                 if (missingLgaGrantor) {
-                    const msg = 'Select the Local Government that issued the Occupancy Permit.';
+                    const msg = 'Issued by a Local Government: select the Local Government as Party 1.';
                     if (typeof Swal !== 'undefined') {
                         Swal.fire({ icon: 'error', title: 'Validation Error', text: msg, confirmButtonText: 'OK' });
                     } else {
@@ -1785,9 +2050,11 @@
 
                     <template x-for="(transaction, index) in transactions" :key="transaction.id">
                         <div class="rounded-lg p-4 mb-4 shadow-sm fh-txn-block"
-                             :class="transaction.totRequired
+                             :class="transaction.systemGeneratedTot
                                 ? 'border-2 border-red-400 border-l-4 border-l-red-600 bg-red-50/60'
-                                : 'border border-gray-300 bg-white'"
+                                : (transaction.totRequired
+                                ? 'border-2 border-red-400 border-l-4 border-l-red-600 bg-red-50/60'
+                                : 'border border-gray-300 bg-white')"
                              :id="'fh-txn-' + transaction.id">
 
                             {{-- Raised by the ownership-gap check: the chain moved the title
@@ -1810,6 +2077,7 @@
                                 <h3 class="text-lg font-semibold flex items-center gap-2"
                                     :class="transaction.totRequired ? 'text-red-900' : 'text-gray-700'">
                                     Transaction <span x-text="index + 1"></span>
+                                    <span x-show="transaction.systemGeneratedTot" class="text-xs font-bold text-red-700">System generated Transfer of Title</span>
                                     <span x-show="transaction.recordId"
                                         class="text-xs font-medium px-2 py-0.5 rounded-full border"
                                         :class="getSourceInfo(transaction.source).color"
@@ -1958,6 +2226,47 @@
                                         </select>
                                     </div>
 
+                                    <!-- Source (Occupancy Permit only) -->
+                                    {{-- Who issued the permit (2026-10-15), saved in pra.op_source. LGA lives
+                                         here, not under Type: it turns on the 0/0/0 stamp and the council
+                                         grantor. "Other" reveals one required specify box (op_source_other). --}}
+                                    <div class="flex-1 min-w-[180px]" x-show="isOPTransaction(transaction.transactionType)" x-cloak>
+                                        <label class="block text-sm font-medium text-gray-700 mb-1">
+                                            Source <span class="text-red-500">*</span>
+                                        </label>
+                                        <select x-model="transaction.opSource"
+                                            @change="handleOpSourceChange(transaction)"
+                                            :name="'transactions[' + index + '][op_source]'"
+                                            :class="!transaction.opSource ? 'border-red-400 ring-1 ring-red-300' : 'border-gray-300'"
+                                            class="w-full px-3 py-2 text-sm border rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 hover:border-gray-400 transition-colors bg-white">
+                                            <option value="">Select source</option>
+                                            <template x-for="option in opSourceOptions" :key="'src-' + option">
+                                                <option :value="option" x-text="option" :selected="transaction.opSource === option"></option>
+                                            </template>
+                                        </select>
+                                        <select x-show="transaction.opSource === 'Kano MDAs'" x-cloak
+                                            x-model="transaction.opSourceMda"
+                                            @change="handleOpSourceMdaChange(transaction)"
+                                            :required="transaction.opSource === 'Kano MDAs'" :disabled="transaction.opSource !== 'Kano MDAs'"
+                                            :name="'transactions[' + index + '][op_source_mda]'"
+                                            aria-label="Kano MDA"
+                                            :class="transaction.opSource === 'Kano MDAs' && !transaction.opSourceMda ? 'border-red-400 ring-1 ring-red-300' : 'border-gray-300'"
+                                            class="mt-2 w-full px-3 py-2 text-sm border rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-white">
+                                            <option value="">Select MDA</option>
+                                            <template x-for="mda in opSourceMdas" :key="'mda-' + mda">
+                                                <option :value="mda" x-text="mda" :selected="transaction.opSourceMda === mda"></option>
+                                            </template>
+                                            <option value="Other" :selected="transaction.opSourceMda === 'Other'">Other</option>
+                                        </select>
+                                        <input type="text" x-show="opSourceNeedsSpecify(transaction)" x-cloak
+                                            x-model="transaction.opSourceOther" maxlength="100"
+                                            :required="opSourceNeedsSpecify(transaction)" :disabled="!opSourceNeedsSpecify(transaction)"
+                                            :name="'transactions[' + index + '][op_source_other]'"
+                                            :placeholder="transaction.opSource === 'Kano MDAs' ? 'Specify MDA *' : 'Specify source *'" aria-label="Specify source"
+                                            :class="opSourceNeedsSpecify(transaction) && !String(transaction.opSourceOther || '').trim() ? 'border-red-400 ring-1 ring-red-300' : 'border-gray-300'"
+                                            class="mt-2 w-full px-3 py-2 text-sm border rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
+                                    </div>
+
                                     <!-- Type (options come from the instrument) -->
                                     {{-- One field, whatever the instrument. Its options are
                                          InstrumentTypeCatalog's, so the three capture screens
@@ -1991,6 +2300,28 @@
                                                 <option :value="transaction.typeValue" x-text="transaction.typeValue + ' (legacy)'"></option>
                                             </template>
                                         </select>
+                                        {{-- OP Type "Other": one required specify box, saved in pra.op_type_other. --}}
+                                        <input type="text"
+                                            x-show="isOPTransaction(transaction.transactionType) && transaction.typeValue === 'Other'" x-cloak
+                                            x-model="transaction.opTypeOther" maxlength="100"
+                                            :required="isOPTransaction(transaction.transactionType) && transaction.typeValue === 'Other'"
+                                            :disabled="!(isOPTransaction(transaction.transactionType) && transaction.typeValue === 'Other')"
+                                            :name="'transactions[' + index + '][op_type_other]'"
+                                            placeholder="Specify OP type *" aria-label="Specify OP type"
+                                            :class="!String(transaction.opTypeOther || '').trim() ? 'border-red-400 ring-1 ring-red-300' : 'border-gray-300'"
+                                            class="mt-2 w-full px-3 py-2 text-sm border rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
+                                        {{-- Change of Ownership Type "Other": one required specify box,
+                                             saved in instrument_subtype_other. LGA needs no box of its
+                                             own: Party 1 becomes the Local Government picker. --}}
+                                        <input type="text"
+                                            x-show="showSubtypeOther(transaction)" x-cloak
+                                            x-model="transaction.subtypeOther" maxlength="100"
+                                            :required="showSubtypeOther(transaction)"
+                                            :disabled="!showSubtypeOther(transaction)"
+                                            :name="'transactions[' + index + '][instrument_subtype_other]'"
+                                            placeholder="Specify type *" aria-label="Specify type"
+                                            :class="!String(transaction.subtypeOther || '').trim() ? 'border-red-400 ring-1 ring-red-300' : 'border-gray-300'"
+                                            class="mt-2 w-full px-3 py-2 text-sm border rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
                                         <p x-show="isLgaOpType(transaction)" x-cloak class="mt-1 text-[11px] text-amber-700">
                                             Issued by a Local Government: registration number is fixed at 0/0/0 and
                                             the registration date and time are left blank.
@@ -2089,16 +2420,28 @@
                                         <label class="block text-sm font-medium text-gray-700 mb-1">
                                             OP Serial Number <span class="text-red-500">*</span>
                                         </label>
-                                        <input type="text" x-model="transaction.opSerialNumber" :required="isOPTransaction(transaction.transactionType)" pattern="[1-9][0-9]*" maxlength="100"
+                                        <input type="text" x-model="transaction.opSerialNumber" :required="isOPTransaction(transaction.transactionType) && !transaction.opSerialNone" pattern="[1-9][0-9]*" maxlength="100"
                                             :name="'transactions[' + index + '][op_serial_number]'"
+                                            :readonly="transaction.opSerialNone"
+                                            :class="transaction.opSerialNone ? 'bg-gray-100 cursor-not-allowed' : ''"
                                             class="w-full px-3 py-2 text-sm border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 hover:border-gray-400 transition-colors"
-                                            placeholder="Enter OP serial number"
+                                            :placeholder="transaction.opSerialNone ? (transaction.opSerialPreview || 'Generated by the system on save') : 'Enter OP serial number'"
                                             @input="
                                                 let v = $event.target.value.replace(/[^0-9]/g, '');
                                                 v = v.replace(/^0+(\d)/, '$1');
                                                 transaction.opSerialNumber = v;
                                                 $event.target.value = v;
                                             ">
+                                        {{-- No serial on the paper: the system generates one on save (000001, ...).
+                                             Ticking drops a typed serial; unticking drops a system one so the real
+                                             serial is typed in its place (the server keeps the system one aside). --}}
+                                        <label class="mt-1 inline-flex items-center gap-2 text-xs text-gray-600">
+                                            <input type="checkbox" x-model="transaction.opSerialNone"
+                                                :name="'transactions[' + index + '][op_serial_none]'" value="1"
+                                                @change="onOpSerialNoneChange(transaction)"
+                                                class="h-4 w-4 rounded border-gray-300">
+                                            This OP has no serial number (the system will generate one)
+                                        </label>
                                     </div>
 
                                     {{-- Deed of Purchase only: what was paid and the
@@ -2404,6 +2747,9 @@
     }
 </style>
 
+{{-- No OP serial number: Yes / No question and serial preview (shared with the PRA card and the indexing OP section). --}}
+<script src="{{ asset('js/op-serial-none.js') }}?v={{ @filemtime(public_path('js/op-serial-none.js')) }}"></script>
+
 <script>
     const PROPERTY_TRANSACTION_TYPE_MAP = {
         'DEED OF TRANSFER': 'Deed of Transfer',
@@ -2439,6 +2785,14 @@
         'OTHER': 'Other',
     };
 
+    /**
+     * A stored date as YYYY-MM-DD for a date input. Older rows hold SQL Server's
+     * 'Oct 23 1984 12:00AM' and day-first '16-07-1987' / '12/4/1988' (user,
+     * 2026-11-23: day-month-year), which new Date() left blank or misread as
+     * month-first. Read from the parts, never through toISOString(), which moved
+     * every date back a day (UTC+1). Anything unreadable is returned unchanged,
+     * so saving without touching it keeps the stored value.
+     */
     function formatDateForInput(value) {
         if (!value) {
             return '';
@@ -2454,12 +2808,28 @@
             return isoMatch[1];
         }
 
-        const parsed = new Date(stringValue);
-        if (!isNaN(parsed.getTime())) {
-            return parsed.toISOString().split('T')[0];
+        const months = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+        const ymd = (y, m, d) => {
+            y = Number(y); m = Number(m); d = Number(d);
+            const date = new Date(y, m - 1, d);
+            if (!m || !d || date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) {
+                return null;
+            }
+            return String(y).padStart(4, '0') + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+        };
+        let m;
+        let result = null;
+        if ((m = stringValue.match(/^(\d{4})[\/.](\d{1,2})[\/.](\d{1,2})(?:\D|$)/))) {
+            result = ymd(m[1], m[2], m[3]);
+        } else if ((m = stringValue.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})(?:\D|$)/))) {
+            result = ymd(m[3], m[2], m[1]);
+        } else if ((m = stringValue.match(/^([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2}),?\s+(\d{4})(?:\D|$)/)) && months[m[1].toLowerCase()]) {
+            result = ymd(m[3], months[m[1].toLowerCase()], m[2]);
+        } else if ((m = stringValue.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([A-Za-z]{3})[A-Za-z]*\.?[\s,-]+(\d{4})(?:\D|$)/)) && months[m[2].toLowerCase()]) {
+            result = ymd(m[3], months[m[2].toLowerCase()], m[1]);
         }
 
-        return stringValue;
+        return result || stringValue;
     }
 
     function formatTimeForInput(value) {
@@ -2472,17 +2842,22 @@
             return '';
         }
 
-        const timeMatch = stringValue.match(/^(\d{2}:\d{2})/);
-        if (timeMatch) {
-            return timeMatch[1];
+        // 24-hour '10:00:00' and 12-hour '10:20 AM' / '1:39PM', read from the parts
+        // (toISOString() moved the hour by the UTC offset). Unreadable is returned
+        // unchanged so a save keeps it.
+        const m = stringValue.match(/^(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?\s*([AaPp][Mm])?$/);
+        if (m) {
+            let hour = Number(m[1]);
+            const minute = Number(m[2]);
+            if (m[3]) {
+                if (hour < 1 || hour > 12) return stringValue;
+                hour = (hour % 12) + (/^p/i.test(m[3]) ? 12 : 0);
+            }
+            if (hour > 23 || minute > 59) return stringValue;
+            return String(hour).padStart(2, '0') + ':' + String(minute).padStart(2, '0');
         }
 
-        const parsed = new Date(`1970-01-01T${stringValue}`);
-        if (!isNaN(parsed.getTime())) {
-            return parsed.toISOString().substring(11, 16);
-        }
-
-        return stringValue.substring(0, 5);
+        return stringValue;
     }
 
     function normalizePropertyTransactionType(value) {
@@ -2669,8 +3044,11 @@
                                 const mappedTransactions = fileIndexingData.existing_records.map((record, index) => {
                                     const parties = extractPartyNames(record);
                                     const formattedTransactionDate = formatDateForInput(record.transaction_date || record.transactionDate || null);
-                                    const formattedRegDate = formatDateForInput(record.reg_date || record.regDate || null);
-                                    const formattedRegTime = formatTimeForInput(record.reg_time || record.regTime || null);
+                                    // Many rows keep the registration date in deeds_date / deeds_time
+                                    // (CofO: transaction_time), which is also where a save writes it.
+                                    const formattedRegDate = formatDateForInput(record.reg_date || record.regDate || record.deeds_date || null);
+                                    const formattedRegTime = formatTimeForInput(record.reg_time || record.regTime || record.deeds_time
+                                        || (record._source === 'cofo' ? record.transaction_time : null) || null);
                                     const normalizedType = normalizePropertyTransactionType(
                                         record.transaction_type ||
                                         record.transactionType ||
@@ -2682,10 +3060,14 @@
                                     // Matches isLgaOpType(), but on the raw record: the payload below
                                     // is what isLgaOpType() will later read, so it cannot ask itself.
                                     // Both LGA kinds count — keep this list in step with LGA_OP_TYPES.
-                                    const isStoredLgaOpType = ['LGA', 'LGA ALLOCATION LETTER'].includes(
+                                    // Before 2026-10-15 LGA was an OP Type; it is a Source now. Such a
+                                    // row reopens as Source = LGA with a blank Type, and saving moves it.
+                                    const isLegacyLgaOpType = ['LGA', 'LGA ALLOCATION LETTER'].includes(
                                         String(record.op_type || record.opType || '')
                                             .trim().toUpperCase().replace(/^OP\s+/, '')
                                     );
+                                    const storedOpSource = record.op_source || record.opSource || (isLegacyLgaOpType ? 'LGA' : '');
+                                    const storedOpType = isLegacyLgaOpType ? '' : (record.op_type || record.opType || '');
 
                                     const transactionPayload = {
                                         id: index + 1,
@@ -2703,27 +3085,41 @@
                                         otherTransactionType: '',
                                         status: record.status || 'Normal',
                                         transactionDate: formattedTransactionDate || '',
-                                        opType: record.op_type || record.opType || '',
+                                        opType: storedOpType,
+                                        opSource: storedOpSource,
+                                        // Kano MDAs: a listed name reopens on the MDA select; an
+                                        // unlisted one as MDA Other with its text.
+                                        opSourceMda: storedOpSource === 'Kano MDAs' && record.op_source_other
+                                            ? (FH_OP_SOURCE_MDAS.includes(record.op_source_other) ? record.op_source_other : 'Other')
+                                            : '',
+                                        opSourceOther: storedOpSource === 'Kano MDAs' && FH_OP_SOURCE_MDAS.includes(record.op_source_other)
+                                            ? '' : (record.op_source_other || ''),
+                                        opTypeOther: record.op_type_other || '',
+                                        subtypeOther: record.instrument_subtype_other || '',
                                         // The visible Type comes from whichever column this
                                         // instrument stores it in; the catalogue decides which.
-                                        typeValue: record.op_type || record.opType
+                                        typeValue: storedOpType
                                             || record.cofo_type || record.cofoType
                                             || record.instrument_subtype || record.instrumentSubtype || '',
                                         instrumentCategory: record.instrument_category || record.instrumentCategory || '',
                                         opSerialNumber: record.op_serial_number || record.opSerialNumber || '',
+                                        // A system-generated serial reopens ticked and greyed out.
+                                        opSerialNone: String(record.op_serial_generated ?? '') === '1' || record.op_serial_generated === true,
                                         cofoType: record.cofo_type || record.cofoType || '',
                                         serialNo: record.serialNo || record.serial_no || '',
                                         pageNo: record.pageNo || record.page_no || '',
                                         volumeNo: record.volumeNo || record.volume_no || '',
-                                        // Today's date / 09:00 are conveniences for a normal instrument.
-                                        // An LGA-issued OP is deliberately dateless, so a blank stays blank
-                                        // rather than being silently stamped with today on reopen.
-                                        regDate: formattedRegDate || (isStoredLgaOpType ? '' : new Date().toISOString().split('T')[0]),
-                                        regTime: formattedRegTime || (isStoredLgaOpType ? '' : '09:00'),
+                                        // A stored row with no registration date reopens blank: today / 09:00
+                                        // are only for a new row. Stamping them here saved the day of the
+                                        // edit as the registration date (user, 2026-11-23).
+                                        regDate: formattedRegDate,
+                                        regTime: formattedRegTime,
                                         landUse: record.landUse || record.land_use || fileIndexingData.land_use_type || '',
                                         period: record.period || '',
                                         periodUnit: record.periodUnit || record.period_unit || 'Years',
                                         comments: record.comments || record.comment || record.remarks || '',
+                                        systemGeneratedTot: /system generated/i.test(String(record.comments || record.comment || record.remarks || ''))
+                                            && /transfer of title/i.test(normalizedType),
                                         firstParty: parties.firstParty || '',
                                         secondParty: parties.secondParty || '',
                                         // A stored row is never a gap finding — see addTransaction().
@@ -2732,6 +3128,45 @@
                                     };
                                     return transactionPayload;
                                 });
+
+                                // The SLTR system TOT is often only a preview until the
+                                // indexing form is saved. Put that preview into the form so
+                                // an officer can review or edit it before saving.
+                                if (/^SLTR-/i.test(String(fileIndexingData.file_number || '').trim())
+                                    && typeof alpineComponent.fhSystemTotRow === 'function') {
+                                    const historyRows = mappedTransactions.map((t) => ({
+                                        instrument: t.transactionType || t.instrumentType || '',
+                                        p1: t.firstParty || '',
+                                        p2: t.secondParty || '',
+                                        date: t.transactionDate || '',
+                                        sortTs: alpineComponent.fhSortTimestamp(t.transactionDate || t.regDate || ''),
+                                        derived: false,
+                                    }));
+                                    const generatedTot = alpineComponent.fhSystemTotRow(historyRows);
+                                    if (generatedTot) {
+                                        mappedTransactions.push({
+                                            id: mappedTransactions.length + 1,
+                                            recordId: null,
+                                            source: '',
+                                            transactionType: 'Transfer of Title',
+                                            instrumentType: 'Transfer of Title',
+                                            otherTransactionType: '',
+                                            status: 'Normal',
+                                            transactionDate: '',
+                                            opType: '', opSource: '', opSourceMda: '', opSourceOther: '',
+                                            opTypeOther: '', subtypeOther: '', typeValue: '', instrumentCategory: '',
+                                            opSerialNumber: '', opSerialNone: false, cofoType: '', serialNo: '',
+                                            pageNo: '', volumeNo: '', regDate: '', regTime: '', landUse: '',
+                                            period: '', periodUnit: 'Years',
+                                            comments: 'System generated SLTR Transfer of Title',
+                                            firstParty: generatedTot.p1,
+                                            secondParty: generatedTot.p2,
+                                            systemGeneratedTot: true,
+                                            totRequired: false,
+                                            totLegLabel: ''
+                                        });
+                                    }
+                                }
 
                                 if (typeof alpineComponent.ensureTransactionTypes === 'function') {
                                     alpineComponent.ensureTransactionTypes(mappedTransactions.map(t => t.transactionType));
@@ -2765,9 +3200,17 @@
                                     otherTransactionType: '',
                                     status: 'Normal',
                                     transactionDate: '',
+                                    opSource: '',
+                                    opSourceMda: '',
+                                    opSourceOther: '',
+                                    opTypeOther: '',
+                                    // Change of Ownership Type Other: the specify text (instrument_subtype_other).
+                                    subtypeOther: '',
                                     typeValue: '',
                                     instrumentCategory: '',
                                     opSerialNumber: '',
+                                    opSerialNone: false,
+                                    opSerialPreview: '',
                                     // Deed of Purchase: what was paid, and the receipt behind it.
                                     considerationAmount: '',
                                     receiptNo: '',
@@ -2861,6 +3304,7 @@
             NEW:       'background:#059669;color:#fff;',
             EDITING:   'background:#2563eb;color:#fff;',
             ON_FILE:   'background:#f1f5f9;color:#475569;border-color:#e2e8f0;',
+            SYSTEM:    'background:#7c3aed;color:#fff;',
             SAVED:     'background:#047857;color:#fff;',
             UPDATED:   'background:#1d4ed8;color:#fff;',
             HELD_BACK: 'background:#b45309;color:#fff;',
@@ -3008,6 +3452,59 @@
     }
 
     // Global function to submit property transactions
+    /**
+     * One prompt per existing row the officer changed to Occupancy Permit (OP):
+     *   Convert   -> that row becomes the OP (op_retype 'convert')
+     *   Keep      -> the row stays as it is; the OP is saved as a new record ('new')
+     *   Cancel    -> nothing is saved
+     * Resolves true once every row has an answer.
+     */
+    async function confirmOpRetypes(retypes, transactions) {
+        const esc = (value) => String(value == null ? '' : value)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+        for (const retype of retypes) {
+            const row = transactions[retype.index];
+            if (!row) return false;
+
+            const parties = [retype.first_party, retype.second_party].filter(Boolean).map(esc).join(' &rarr; ');
+            const html = '<div style="text-align:left">'
+                + '<p>This row is already on the file as <b>' + esc(retype.from_type || 'another transaction') + '</b>'
+                + (parties ? ' (' + parties + ')' : '')
+                + ', and you changed its type to <b>' + esc(retype.to_type) + '</b>.</p>'
+                + '<p style="margin-top:8px"><b>Convert</b> &mdash; this row becomes the OP (use this when the type was captured wrongly).</p>'
+                + '<p style="margin-top:4px"><b>Keep &amp; add new</b> &mdash; this row stays as it is, and the OP is saved as a new record.</p>'
+                + '</div>';
+
+            let choice = null;
+            if (typeof Swal !== 'undefined') {
+                const result = await Swal.fire({
+                    icon: 'question',
+                    title: 'Change this row to OP?',
+                    html: html,
+                    showDenyButton: true,
+                    showCancelButton: true,
+                    confirmButtonText: 'Convert',
+                    denyButtonText: 'Keep & add new',
+                    cancelButtonText: 'Cancel',
+                    allowOutsideClick: false,
+                });
+                if (result.isConfirmed) choice = 'convert';
+                else if (result.isDenied) choice = 'new';
+            } else if (window.confirm('This row is already on the file as ' + (retype.from_type || 'another transaction')
+                + '. OK = convert it to OP. Cancel = keep it and add the OP as a new record.')) {
+                choice = 'convert';
+            } else {
+                choice = 'new';
+            }
+
+            if (!choice) return false;
+            row.opRetype = choice;
+        }
+
+        return true;
+    }
+
     function submitPropertyTransactions(transactions, fileIndexingData) {
         console.log('=== SUBMITTING PROPERTY TRANSACTIONS ===');
         console.log('1. File Indexing Data received:', fileIndexingData);
@@ -3056,6 +3553,9 @@
             // Set by the user on a row the server held back as a possible duplicate:
             // "I have checked — this is a separate instrument, save it."
             force_save: t.forceSave ? 1 : 0,
+            // An existing row changed to OP: 'convert' it, or keep it and save the OP as
+            // 'new'. Asked by confirmOpRetypes() when the server reports such a row.
+            op_retype: t.opRetype || null,
             // 'Other' is replaced by the instrument the officer named, so every
             // destination table stores a real instrument name. The typed name rides
             // along under its own key for the record.
@@ -3067,16 +3567,25 @@
             instrument_type: t.instrumentType || '',
             status: t.status || 'Normal',
             op_type: t.opType || '',
+            // Permit Source and the two "specify" boxes; pra keeps them (op_source,
+            // op_source_other, op_type_other) and every other table drops them.
+            op_source: t.opSource || '',
+            op_source_mda: t.opSource === 'Kano MDAs' ? (t.opSourceMda || '') : '',
+            op_source_other: String(t.opSourceOther || '').replace(/\s+/g, ' ').trim(),
+            op_type_other: String(t.opTypeOther || '').replace(/\s+/g, ' ').trim(),
             // The visible Type, sent under every column name it could belong to. Each
             // destination table is filtered to its own columns, so only the right one
             // lands -- op_type on pra, cofo_type on CofO_staging, instrument_subtype on
             // file_history_staging.
             type_value: t.typeValue || '',
             instrument_subtype: t.typeValue || '',
+            instrument_subtype_other: String(t.subtypeOther || '').replace(/\s+/g, ' ').trim(),
             instrument_category: t.instrumentCategory || '',
             cofo_type: t.cofoType || '',
             transaction_date: t.transactionDate || '',
-            op_serial_number: String(t.opSerialNumber || '').trim().replace(/^0+(\d)/, '$1'),
+            // Ticked: the server keeps / generates the system serial, so the box sends nothing.
+            op_serial_none: t.opSerialNone ? 1 : 0,
+            op_serial_number: t.opSerialNone ? '' : String(t.opSerialNumber || '').trim().replace(/^0+(\d)/, '$1'),
             // Deed of Purchase. This literal IS the payload — a field the form
             // shows but that is missing here posts nothing and is lost silently.
             consideration_amount: String(t.considerationAmount || '').trim(),
@@ -3292,6 +3801,17 @@
                 if (submitBtn) {
                     submitBtn.disabled = false;
                     submitBtn.innerText = originalBtnText;
+                }
+
+                // Nothing was saved: a row already on the file was changed to OP. Ask
+                // about each one, then save again with the answers.
+                if (xhr.status === 409 && xhr.responseJSON && xhr.responseJSON.needs_op_retype_confirmation) {
+                    confirmOpRetypes(xhr.responseJSON.retypes || [], transactions).then((answered) => {
+                        if (answered) {
+                            submitPropertyTransactions(transactions, fileIndexingData);
+                        }
+                    });
+                    return;
                 }
 
                 let errorMessage = 'An error occurred while saving transaction details.';

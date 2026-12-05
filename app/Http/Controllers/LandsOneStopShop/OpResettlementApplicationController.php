@@ -2,8 +2,11 @@
 
 namespace App\Http\Controllers\LandsOneStopShop;
 
+use App\Support\OssOwnershipFilter;
+
 use App\Http\Controllers\Controller;
 use App\Models\StreetName;
+use App\Services\ApplicantContactResolver;
 use App\Services\FilePassportService;
 use App\Services\Pra\PraRecordService;
 use Carbon\Carbon;
@@ -19,6 +22,9 @@ use Illuminate\Support\Str;
 
 class OpResettlementApplicationController extends Controller
 {
+    /** Capture OP for a commissioned file: the commissioning year it accepts. */
+    private const COMMISSIONED_OP_YEAR = 2026;
+
     /**
      * Collapse a batch's first/last file numbers into a range label.
      *
@@ -50,6 +56,26 @@ class OpResettlementApplicationController extends Controller
         }
 
         return $lastPrefix . '-' . end($firstParts) . '-' . end($lastParts);
+    }
+
+    /**
+     * The Source the Land FC table shows for a file: the File Type label when one was
+     * picked, otherwise the Application Type. Mirrors the Source column renderer in
+     * resources/views/generate_fileno/mls_js.blade.php.
+     */
+    private function landFileSourceLabel($fileOption, $source): ?string
+    {
+        $fileTypeLabels = [
+            'temporary' => 'Temporary', 'extension' => 'Extension', 'miscellaneous' => 'Miscellaneous',
+            'change_of_purpose' => 'Change of Purpose', 'resettlement' => 'Resettlement',
+            'regrant' => 'Re-grant', 'reissuance' => 'Re-Issuance of FileNo', 'recertification' => 'Recertification',
+            'subdivision' => 'Subdivision', 'merger' => 'Merger', 'separation' => 'Separation', 'duplex' => 'Duplex',
+            // OSS FC reads "(OP)": a Loss of Document here is always an OP (user, 2026-12-02).
+            'loss_of_document' => 'Loss of Document (OP)',
+        ];
+        $label = $fileTypeLabels[strtolower(trim((string) $fileOption))] ?? trim((string) $source);
+
+        return $label !== '' ? $label : null;
     }
 
     /**
@@ -225,6 +251,10 @@ class OpResettlementApplicationController extends Controller
         $offset = ($page - 1) * $limit;
         $isChangeOfName = trim((string) $request->query('type')) === 'change-of-name';
         $recordType = $request->query('record_type'); // fc or fefr
+        // Generate FileNos shows FC and FEFR as tabs; a bare link opens the FC tab.
+        if ($isChangeOfName && !in_array($recordType, ['fc', 'fefr'], true)) {
+            $recordType = 'fc';
+        }
 
         // OP Batch Commissioning view: only records flagged with op_batch, grouped by
         // batch_no. These were commissioned through the Batch Mode that was enabled by
@@ -329,11 +359,14 @@ class OpResettlementApplicationController extends Controller
                        -- of Title row is written as the file is commissioned), so it
                        -- needs no separate key. The link branches below do — see there.
                        CAST(NULL AS datetime2) as commissioned_sort_at,
-                       ROW_NUMBER() OVER (PARTITION BY COALESCE(NULLIF(parent_prop_id, ''), prop_id), instrument_type ORDER BY id DESC) as rn
+                       deleted_record_type,
+                       -- A crossed-out row stands alone: the file may be commissioned again.
+                       ROW_NUMBER() OVER (PARTITION BY COALESCE(NULLIF(parent_prop_id, ''), prop_id), instrument_type,
+                           CASE WHEN deleted_record_type IS NULL THEN 0 ELSE id END ORDER BY id DESC) as rn
                 FROM pra
                 WHERE system_source = 'OSSOPCHANGEOFNAME'
                   AND prop_id IS NOT NULL AND prop_id != ''
-                  AND (is_deleted IS NULL OR is_deleted = 0)
+                  AND (is_deleted IS NULL OR is_deleted = 0 OR deleted_record_type IS NOT NULL)
                   $instrumentFilter
 
                 UNION ALL
@@ -351,6 +384,7 @@ class OpResettlementApplicationController extends Controller
                        ic.plot_number as plot_no, ic.tp_no, ic.lga as lgsaOrCity,
                        ic.land_use, 'IC_SOURCE' as system_source,
                        CAST(NULL AS datetime2) as commissioned_sort_at,
+                       CAST(NULL AS varchar(10)) as deleted_record_type,
                        ROW_NUMBER() OVER (PARTITION BY ic.prop_id, ic.instrument_type ORDER BY ic.id DESC) as rn
                 FROM instrument_capture ic
                 LEFT JOIN pra px ON px.prop_id = CAST(ic.prop_id AS nvarchar(100))
@@ -400,6 +434,7 @@ class OpResettlementApplicationController extends Controller
                        -- A source OP can be commissioned into more than one file. Keep
                        -- every commissioned file, rather than arbitrarily retaining one
                        -- row for the shared property/OP.
+                       CAST(NULL AS varchar(10)) as deleted_record_type,
                        ROW_NUMBER() OVER (PARTITION BY linked_mfn.full_file_number ORDER BY linked_ic.id DESC) as rn
                 FROM mls_file_no linked_mfn
                 INNER JOIN instrument_capture linked_ic
@@ -432,6 +467,7 @@ class OpResettlementApplicationController extends Controller
                        -- See the IC_SOURCE_LINK branch: the file's own timestamp, not the
                        -- source OP's capture date.
                        linked_mfn.created_at as commissioned_sort_at,
+                       CAST(NULL AS varchar(10)) as deleted_record_type,
                        ROW_NUMBER() OVER (PARTITION BY linked_mfn.full_file_number ORDER BY linked_pra.id DESC) as rn
                 FROM pra linked_pra
                 INNER JOIN mls_file_no linked_mfn ON linked_mfn.source_pra_id = linked_pra.id
@@ -451,7 +487,72 @@ class OpResettlementApplicationController extends Controller
                         AND dup_ic.prop_id IS NOT NULL AND dup_ic.prop_id != 0
                         AND (dup_ic.is_deleted IS NULL OR dup_ic.is_deleted = '0')
                   )
+
+                UNION ALL
+
+                -- Files re-filed here from Land by \"Move from Land to OSS\"
+                -- (CommissioningRegistryMoveService). The move only restamps
+                -- mls_file_no.system_sub_type, and a Land commissioning such as a Direct
+                -- Allocation has no OSS Transfer of Title or OP row for the branches above
+                -- to find — so the file left the Land list and appeared on neither
+                -- (RES-2026-1601 / RES-2026-1607, 2026-11-18). The commissioning row is all
+                -- such a file has, so list it from that. A blank sub_source is what tells
+                -- these apart from OSS's own commissionings, which always stamp one.
+                --
+                -- \"Capture OP for Commissioned File\" then gives such a file its OP, but
+                -- deliberately no Transfer of Title (opCaptureForCommissionedFile), so the
+                -- branches above still miss it. Carry that OP's serial, TEMP number, prop_id
+                -- and parties on the row. id stays NULL: the ToT-only actions key on it.
+                SELECT CAST(NULL AS int) as id, captured_op.prop_id,
+                       NULL as parent_prop_id, moved_mfn.full_file_number as mlsFNo,
+                       NULL as fileno, captured_op.temp_fileno, captured_op.instrument_type,
+                       captured_op.Grantor, COALESCE(NULLIF(captured_op.Grantee, ''), moved_mfn.file_name) as Grantee,
+                       captured_op.party_1, COALESCE(NULLIF(captured_op.party_2, ''), moved_mfn.file_name) as party_2,
+                       captured_op.regNo, captured_op.op_type, captured_op.op_serial_number,
+                       captured_op.property_description,
+                       COALESCE(NULLIF(moved_mfn.location, ''), NULLIF(moved_fn.location, ''), captured_op.location) as location,
+                       CAST(moved_mfn.created_by AS nvarchar(100)) as created_by, moved_mfn.created_at,
+                       COALESCE(NULLIF(moved_mfn.plot_no, ''), NULLIF(moved_fn.plot_no, ''), captured_op.plot_no) as plot_no,
+                       COALESCE(NULLIF(moved_mfn.tp_no, ''), NULLIF(moved_fn.tp_no, ''), captured_op.tp_no) as tp_no,
+                       COALESCE(NULLIF(moved_mfn.lga, ''), NULLIF(moved_fn.lga, ''), captured_op.lgsaOrCity) as lgsaOrCity,
+                       moved_mfn.land_use, 'MLS_REGISTRY_MOVE' as system_source,
+                       moved_mfn.created_at as commissioned_sort_at,
+                       CAST(NULL AS varchar(10)) as deleted_record_type,
+                       ROW_NUMBER() OVER (PARTITION BY moved_mfn.full_file_number ORDER BY moved_mfn.id DESC) as rn
+                FROM mls_file_no moved_mfn
+                -- The details typed on Land FC before the move live on its fileNumber row; the
+                -- moved row's own columns are often blank (user, 2026-11-19: TP No. and LGA missing).
+                OUTER APPLY (
+                    SELECT TOP 1 fnm.tp_no, fnm.lga, fnm.plot_no, fnm.location
+                    FROM fileNumber fnm
+                    WHERE fnm.tracking_id = moved_mfn.tracking_id
+                      AND (fnm.is_deleted IS NULL OR fnm.is_deleted = 0)
+                    ORDER BY fnm.id DESC
+                ) moved_fn
+                OUTER APPLY (
+                    SELECT TOP 1 cap.prop_id, cap.temp_fileno, cap.instrument_type,
+                           cap.Grantor, cap.Grantee, cap.party_1, cap.party_2, cap.regNo,
+                           cap.op_type, cap.op_serial_number, cap.property_description,
+                           cap.location, cap.plot_no, cap.tp_no, cap.lgsaOrCity
+                    FROM pra cap
+                    WHERE cap.system_source = 'OSSOPCHANGEOFNAME'
+                      AND cap.mlsFNo = moved_mfn.full_file_number
+                      AND cap.instrument_type LIKE '%Occupancy Permit%'
+                      AND (cap.is_deleted IS NULL OR cap.is_deleted = 0)
+                    ORDER BY cap.id DESC
+                ) captured_op
+                WHERE '1' = '" . ($isChangeOfName ? '1' : '0') . "'
+                  AND moved_mfn.system_sub_type = 'OSS'
+                  AND (moved_mfn.sub_source IS NULL OR LTRIM(RTRIM(moved_mfn.sub_source)) = '')
+                  AND (moved_mfn.is_deleted IS NULL OR moved_mfn.is_deleted = 0)
+                  " . $notEmittedByPraBranch('moved_mfn.full_file_number') . "
         ";
+
+        // Apply file ownership before search and pagination, including historical OP rows.
+        if (!$isChangeOfName) {
+            $ownershipFilter = OssOwnershipFilter::noChangeSql("COALESCE(NULLIF(ownership_source.mlsFNo, ''), ownership_source.fileno)");
+            $sourceUnionSql = "SELECT ownership_source.* FROM ({$sourceUnionSql}) ownership_source WHERE {$ownershipFilter}";
+        }
 
         $query = DB::connection('sqlsrv')
             ->table(DB::raw("(" . $sourceUnionSql . ") as p"))
@@ -535,6 +636,7 @@ class OpResettlementApplicationController extends Controller
             ->select([
                 DB::raw("COALESCE(fn.id, 0) as id"),
                 'p.id as pra_id',
+                'p.deleted_record_type',
                 'p.prop_id',
                 DB::raw("$praFileNoExpr as mlsfNo"),
                 // The IC/PRA source record describes the original OP, so its Grantee can
@@ -542,6 +644,7 @@ class OpResettlementApplicationController extends Controller
                 // Change-of-Ownership holder and must take precedence in the FC table.
                 DB::raw("COALESCE(NULLIF(fn.FileName, ''), p.Grantee) as FileName"),
                 'p.instrument_type as pra_instrument_type',
+                'p.system_source as source_branch',
                 'p.Grantor',
                 'p.Grantee',
                 'p.party_1 as pra_party_1',
@@ -587,6 +690,7 @@ class OpResettlementApplicationController extends Controller
                     N'—'
                 ) as created_by_name"),
                 'mfn.source as mls_source',
+                'mfn.file_option as mls_file_option',
                 'mfn.id as mls_file_no_id',
                 DB::raw($resolvedCustomerTypeSql . ' as resolved_customer_type'),
                 'mfn.full_file_number as mfn_full_file_number',
@@ -642,8 +746,8 @@ class OpResettlementApplicationController extends Controller
         // adding a WHERE on its column forces SQL Server to materialize that MAX for every
         // candidate row of p — turning a ~1s query into a minutes-long one. The EXISTS
         // form is a plain indexed seek on mls_file_no.full_file_number.
-        if ($recordType === 'fc') {
-            $query->whereExists(function ($q) {
+        $applyRecordType = function ($builder, string $type) {
+            $mlsRow = function ($q) {
                 $q->select(DB::raw(1))
                     ->from('mls_file_no as mfn_flt')
                     ->whereRaw("mfn_flt.full_file_number = COALESCE(NULLIF(p.mlsFNo, ''), p.fileno)")
@@ -652,14 +756,23 @@ class OpResettlementApplicationController extends Controller
                     // BIGINT, causing the listing to fail. A row that matches the
                     // correlated file-number expression is sufficient here.
                     ->whereNotNull('mfn_flt.full_file_number');
+            };
+            // A crossed-out row stays on the tab it was deleted from: its register row is
+            // gone from the tests below, so the delete noted the tab on the row.
+            $builder->where(function ($q) use ($type, $mlsRow) {
+                $q->where('p.deleted_record_type', $type)->orWhere(function ($live) use ($type, $mlsRow) {
+                    $live->whereNull('p.deleted_record_type');
+                    $type === 'fc' ? $live->whereExists($mlsRow) : $live->whereNotExists($mlsRow);
+                });
             });
-        } elseif ($recordType === 'fefr') {
-            $query->whereNotExists(function ($q) {
-                $q->select(DB::raw(1))
-                    ->from('mls_file_no as mfn_flt')
-                    ->whereRaw("mfn_flt.full_file_number = COALESCE(NULLIF(p.mlsFNo, ''), p.fileno)")
-                    ->whereNotNull('mfn_flt.full_file_number');
-            });
+        };
+
+        // The listing before the FC/FEFR split, for the search that finds nothing on this
+        // tab: it checks the other tab and sends the user there (user, 2026-11-04).
+        $untabbedQuery = ($recordType === 'fc' || $recordType === 'fefr') && !$opBatchMode ? clone $query : null;
+
+        if ($recordType === 'fc' || $recordType === 'fefr') {
+            $applyRecordType($query, $recordType);
         }
 
         // OP Batch Commissioning: restrict to op_batch-flagged files. Uses EXISTS for the
@@ -674,7 +787,8 @@ class OpResettlementApplicationController extends Controller
             });
         }
 
-        if ($search = trim((string) $request->input('search'))) {
+        $search = trim((string) $request->input('search'));
+        $applySearch = function ($query) use ($search, $praFileNoExpr, $resolvedCustomerTypeSql) {
             $query->where(function ($builder) use ($search, $praFileNoExpr, $resolvedCustomerTypeSql) {
                 $builder
                     ->whereRaw("$praFileNoExpr LIKE ?", ["%{$search}%"])
@@ -692,6 +806,9 @@ class OpResettlementApplicationController extends Controller
                     ->orWhere('mfn.land_use', 'LIKE', "%{$search}%")
                     ->orWhere('p.land_use', 'LIKE', "%{$search}%");
             });
+        };
+        if ($search !== '') {
+            $applySearch($query);
         }
 
         // For fc/fefr, the full cloned query is too expensive to count (many LEFT JOINs +
@@ -713,21 +830,7 @@ class OpResettlementApplicationController extends Controller
                 });
             }
 
-            if ($recordType === 'fc') {
-                $countQuery->whereExists(function ($q) {
-                    $q->select(DB::raw(1))
-                        ->from('mls_file_no as mfn_c')
-                        ->whereRaw("mfn_c.full_file_number = COALESCE(NULLIF(p.mlsFNo, ''), p.fileno)")
-                        ->whereNotNull('mfn_c.full_file_number');
-                });
-            } else {
-                $countQuery->whereNotExists(function ($q) {
-                    $q->select(DB::raw(1))
-                      ->from('mls_file_no as mfn_c')
-                      ->whereRaw("mfn_c.full_file_number = COALESCE(NULLIF(p.mlsFNo, ''), p.fileno)")
-                      ->whereNotNull('mfn_c.full_file_number');
-                });
-            }
+            $applyRecordType($countQuery, $recordType);
 
             $totalRecords = $countQuery->count();
         } else {
@@ -805,7 +908,9 @@ class OpResettlementApplicationController extends Controller
                 }
 
                 // Use instrument_type from PRA directly
-                $resolvedSource = $isChangeOfName
+                // A file moved in from Land has no Transfer of Title; show what it was
+                // commissioned as, which also keeps the ToT-only actions off its row.
+                $resolvedSource = $isChangeOfName && ($row->source_branch ?? null) !== 'MLS_REGISTRY_MOVE'
                     ? 'TRANSFER OF TITLE (OP)'
                     : ($row->pra_instrument_type ?: ($row->mls_source ?: ($row->file_number_source ?? null)));
 
@@ -815,6 +920,9 @@ class OpResettlementApplicationController extends Controller
                     'sn' => $row->pra_id,
                     'customer_type' => $row->resolved_customer_type ? strtoupper((string) $row->resolved_customer_type) : '—',
                     'source' => $resolvedSource ? strtoupper((string) $resolvedSource) : '—',
+                    // The file's own Source as the Land FC table shows it (File Type when
+                    // set, else the Application Type); FC / FEFR rows show it in its colour.
+                    'file_source' => $this->landFileSourceLabel($row->mls_file_option ?? null, $row->mls_source ?: ($row->file_number_source ?? null)),
                     'mls_file_no' => $displayMlsFileNo,
                     'file_title' => $fileTitle,
                     'land_use' => $landUse,
@@ -840,6 +948,7 @@ class OpResettlementApplicationController extends Controller
                     'time_captured' => $commissionedAt ? strtoupper($commissionedAt->format('g:i A')) : '—',
                     'date_captured' => $commissionedAt ? strtoupper($commissionedAt->format('M d, Y')) : '—',
                     'source_instrument_capture_id' => $row->source_instrument_capture_id ?? null,
+                    'record_capture_id' => $row->source_instrument_capture_id ?? null,
                     'source_pra_id' => $row->source_pra_id ?? $row->pra_id,
                     'source_temp_fileno' => $displaySourceTempFileno,
                     'source_prop_id' => $row->prop_id ?? null,
@@ -860,8 +969,98 @@ class OpResettlementApplicationController extends Controller
                     'op_batch' => $row->op_batch ? trim((string) $row->op_batch) : null,
                     'serial_number' => $row->mfn_serial_number !== null ? (int) $row->mfn_serial_number : null,
                     'scenario_type' => 'standard', // placeholder; overwritten below
+                    'is_crossed_out' => !empty($row->deleted_record_type),
                 ];
             });
+
+        // Searched on FC for a file that sits in FEFR (or the other way round): nothing
+        // here, so look in the other tab with the same search and take the user there
+        // (user, 2026-11-04). Only on a first page with no rows, so it costs nothing else.
+        if ($untabbedQuery && $search !== '' && $offset === 0 && $records->isEmpty()) {
+            $otherType = $recordType === 'fc' ? 'fefr' : 'fc';
+            $probe = clone $untabbedQuery;
+            $applyRecordType($probe, $otherType);
+            $applySearch($probe);
+            if ($probe->reorder()->exists()) {
+                $otherLabel = $otherType === 'fc' ? 'File Commissioning (FC)' : 'Fetch Existing File Record (FEFR)';
+                $params = array_merge($request->except(['page', 'record_type']), ['record_type' => $otherType]);
+
+                return redirect()->to(url()->current() . '?' . http_build_query($params))
+                    ->with('recordTypeSwitched', "\"{$search}\" is not under " . strtoupper($recordType)
+                        . " — showing it under {$otherLabel}.");
+            }
+        }
+
+        // Applicant phone and address: what FC / FEFR saved, where the capture has none.
+        $contacts = app(ApplicantContactResolver::class)->forFiles($records->pluck('mls_file_no'));
+        $records = $records->map(function ($record) use ($contacts) {
+            $contact = $contacts[ApplicantContactResolver::key($record['mls_file_no'] ?? null)] ?? null;
+            foreach (['applicant_phone' => 'phone', 'applicant_address' => 'address'] as $field => $source) {
+                if (in_array(trim((string) ($record[$field] ?? '')), ['', '—'], true) && !empty($contact[$source])) {
+                    $record[$field] = $contact[$source];
+                }
+            }
+
+            return $record;
+        });
+
+        if (!$opBatchMode) {
+            // Record State Versions (user, 2026-11-21): one Edited button per row, its earlier
+            // versions drawn as copies of the row. The row is drawn from the file's Land FC
+            // row, indexing, OSS application and OP / capture records, so the edits of all of
+            // them count — including those made before, from indexing or Land FC.
+            $fileSourceIds = $this->ossFileSourceIds($records);
+            $historyRows = [];
+            foreach ($records as $i => $record) {
+                $fileNo = strtoupper(trim((string) ($record['mls_file_no'] ?? '')));
+                $historyRows[$i] = [
+                    'live' => $record,
+                    'sources' => [
+                        'fn' => (int) ($record['id'] ?? 0),
+                        'idx' => $fileSourceIds['indexing'][$fileNo] ?? 0,
+                        'app' => $fileSourceIds['application'][$fileNo] ?? 0,
+                        'pra' => (int) ($record['pra_id'] ?? 0),
+                        'ic' => (int) ($record['record_capture_id'] ?? 0),
+                    ],
+                ];
+            }
+            $rowVersions = app(\App\Services\RecordVersions\OssFcVersionHistory::class)->rowVersions($historyRows);
+
+            $opIds = ['oss_pra' => [], 'oss_ic' => []];
+            foreach ($historyRows as $row) {
+                if ($row['sources']['pra'] > 0) $opIds['oss_pra'][] = $row['sources']['pra'];
+                if ($row['sources']['ic'] > 0) $opIds['oss_ic'][] = $row['sources']['ic'];
+            }
+            $latestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)->latestEdits($opIds);
+
+            $records = $records->map(function ($record, $i) use ($rowVersions, $latestEdits, $historyRows) {
+                $versions = $rowVersions[$i] ?? [];
+                if ($versions) {
+                    // Version 1 is the row as commissioned.
+                    $versions[0]['by'] = ($record['commissioned_by'] ?? '—') !== '—' ? $record['commissioned_by'] : null;
+                    $versions[0]['at'] = ($record['date_commissioned'] ?? '—') !== '—' ? $record['date_commissioned'] : null;
+                }
+                $record['row_versions'] = $versions;
+
+                // Updated By / Date Updated: the latest edit of the row, whichever screen made it.
+                $edits = [];
+                foreach (['oss_pra' => 'pra', 'oss_ic' => 'ic'] as $entity => $source) {
+                    $edit = $latestEdits[$entity][$historyRows[$i]['sources'][$source]] ?? null;
+                    if (is_array($edit) && !empty($edit['at'])) {
+                        $edits[] = ['by' => $edit['by'], 'at' => (string) $edit['at']];
+                    }
+                }
+                if (count($versions) > 1) {
+                    $last = end($versions);
+                    $edits[] = ['by' => $last['by'], 'at' => (string) $last['at']];
+                }
+                usort($edits, fn ($a, $b) => strcmp($b['at'], $a['at']));
+                $record['record_updated_by'] = $edits[0]['by'] ?? null;
+                $record['record_updated_at'] = $edits[0]['at'] ?? null;
+
+                return $record;
+            });
+        }
 
         // ── Detect OP→ToT scenario type for each record ──
         // Subdivision: same op_serial_number produced > 1 ToT rows on this page.
@@ -1057,6 +1256,10 @@ class OpResettlementApplicationController extends Controller
                        ON sib_lu.prop_id = CAST(raw_stats.prop_id AS nvarchar(100))
             ) as stats_source"));
 
+        if (!$isChangeOfName) {
+            $statsBaseQuery->whereRaw(OssOwnershipFilter::noChangeSql("COALESCE(NULLIF(stats_source.mlsFNo, ''), stats_source.fileno)"));
+        }
+
         if ($recordType === 'fc') {
             // INNER JOIN instead of correlated EXISTS — SQL Server can use indexes on both sides
             $statsBaseQuery->join('mls_file_no as mfn_stat', function ($join) {
@@ -1112,6 +1315,9 @@ class OpResettlementApplicationController extends Controller
             ->where('p.prop_id', '!=', '')
             ->where(function ($q) {
                 $q->whereNull('p.is_deleted')->orWhere('p.is_deleted', 0);
+            })
+            ->when(!$isChangeOfName, function ($q) {
+                $q->whereRaw(OssOwnershipFilter::noChangeSql("COALESCE(NULLIF(p.mlsFNo, ''), p.fileno)"));
             })
             ->whereRaw('CAST(COALESCE(mfn.con_commissioned_at, p.created_at) AS DATE) = CAST(GETDATE() AS DATE)')
             ->when($recordType === 'fc', function ($q) {
@@ -1616,6 +1822,23 @@ class OpResettlementApplicationController extends Controller
     }
 
     /**
+     * Capture OP for a commissioned file takes this year's commissionings only (user,
+     * 2026-11-05). mls_file_no.year is the commissioning year, not the year in the number.
+     */
+    private function refuseOtherYearCommissioning(object $mfn): ?JsonResponse
+    {
+        if ((int) ($mfn->year ?? 0) === self::COMMISSIONED_OP_YEAR) {
+            return null;
+        }
+
+        return response()->json([
+            'success' => false,
+            'message' => trim((string) $mfn->full_file_number) . ' was commissioned in ' . ($mfn->year ?: 'an earlier year')
+                . '. Only files commissioned in ' . self::COMMISSIONED_OP_YEAR . ' can have an OP captured here.',
+        ], 422);
+    }
+
+    /**
      * Resolve an already-commissioned file number for the Capture OP card.
      *
      * A file can be commissioned with no OP behind it: when the allocation source is OP but no
@@ -1640,6 +1863,10 @@ class OpResettlementApplicationController extends Controller
                 'message' => 'No commissioned file found with that number. Only a file already '
                     . 'present in MLS File Numbers can have an OP captured against it.',
             ], 404);
+        }
+
+        if ($refused = $this->refuseOtherYearCommissioning($mfn)) {
+            return $refused;
         }
 
         $fn = DB::connection('sqlsrv')->table('fileNumber')
@@ -1734,6 +1961,8 @@ class OpResettlementApplicationController extends Controller
             'lga' => 'nullable|string|max:150',
             'location' => 'nullable|string|max:1000',
             'plot_no' => 'nullable|string|max:100',
+            // The dialog's TP No. was never sent or kept (user, 2026-11-19: RES-2026-1604 lost its TP).
+            'tp_no' => 'nullable|string|max:100',
             'serial_no' => 'nullable|string|max:50',
             'page_no' => 'nullable|string|max:50',
             'volume_no' => 'nullable|string|max:50',
@@ -1754,6 +1983,10 @@ class OpResettlementApplicationController extends Controller
                 'success' => false,
                 'message' => 'That file number is not commissioned, so an OP cannot be captured against it.',
             ], 404);
+        }
+
+        if ($refused = $this->refuseOtherYearCommissioning($mfn)) {
+            return $refused;
         }
 
         // Re-check at write time: the card's lookup may be stale by now.
@@ -1803,7 +2036,7 @@ class OpResettlementApplicationController extends Controller
         $landUse = ($validated['land_use'] ?? null) ?: ($placeholder->land_use ?? $mfn->land_use ?? null);
         $plotNo = ($validated['plot_no'] ?? null) ?: ($placeholder->plot_no ?? null);
         $lga = ($validated['lga'] ?? null) ?: ($placeholder->lgsaOrCity ?? null);
-        $tpNo = $placeholder->tp_no ?? null;
+        $tpNo = trim((string) ($validated['tp_no'] ?? '')) ?: ($placeholder->tp_no ?? null);
         $now = now();
 
         $row = [
@@ -1874,6 +2107,8 @@ class OpResettlementApplicationController extends Controller
                 'district' => $mfn->district ?? null,
                 'lga' => $lga,
                 'land_use' => $landUse,
+                // Required on a change-of-name row; without it this mirror failed outright.
+                'op_serial_number' => $validated['op_serial_number'] ?? null,
                 'system_sub_type' => \App\Support\OssOpCommissionFilter::OSS,
                 'sub_source' => 'OP Change of Ownership',
                 'created_at' => $mfn->created_at ?? $now,
@@ -1883,6 +2118,15 @@ class OpResettlementApplicationController extends Controller
                 'file_no' => $fileNo,
                 'error' => $e->getMessage(),
             ]);
+        }
+
+        // The TP typed here also reaches Land FC, indexing, the MLS record and the OSS application (2026-11-19).
+        if (trim((string) $tpNo) !== '') {
+            try {
+                app(\App\Services\FileTpSync::class)->apply([$fileNo], $tpNo);
+            } catch (\Throwable $e) {
+                Log::channel('op_batch')->warning('Could not copy the captured TP No. to the file records', ['file_no' => $fileNo, 'error' => $e->getMessage()]);
+            }
         }
 
         return response()->json([
@@ -2940,12 +3184,30 @@ class OpResettlementApplicationController extends Controller
             ]);
         }
 
+        $before = $this->ossStateSnapshot($existing);
         $table
             ->where('id', $id)
             ->update([
                 'land_use' => $newLandUse,
                 'updated_at' => now(),
             ]);
+        try {
+            $updated = $table->where('id', $id)->first();
+            if ($updated) {
+                app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+                    'oss_ic',
+                    $id,
+                    (string) ($existing->mlsFNo ?? $existing->temp_fileno ?? ''),
+                    $before,
+                    $this->ossStateSnapshot($updated)
+                );
+            }
+        } catch (\Throwable $e) {
+            Log::warning('OSS FC land-use edit saved but its record state was not recorded', [
+                'id' => $id,
+                'error' => $e->getMessage(),
+            ]);
+        }
 
         return response()->json([
             'success' => true,
@@ -2954,9 +3216,122 @@ class OpResettlementApplicationController extends Controller
     }
 
     /**
+     * The indexing record and OSS application of each file on the page, keyed by the
+     * upper-cased file number (FEFR rows may carry a TEMP number, so temp_file_no too).
+     *
+     * @return array{indexing: array<string, int>, application: array<string, int>}
+     */
+    private function ossFileSourceIds($records): array
+    {
+        $out = ['indexing' => [], 'application' => []];
+        $fileNos = collect($records)
+            ->map(fn ($r) => strtoupper(trim((string) ($r['mls_file_no'] ?? ''))))
+            ->filter(fn ($f) => $f !== '' && $f !== '—')
+            ->unique()->values()->all();
+        if (empty($fileNos)) {
+            return $out;
+        }
+
+        try {
+            $db = DB::connection('sqlsrv');
+            $live = fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
+            foreach ($db->table('file_indexings')->where($live)
+                ->where(fn ($q) => $q->whereIn('file_number', $fileNos)->orWhereIn('temp_file_no', $fileNos))
+                ->orderBy('id')->get(['id', 'file_number', 'temp_file_no']) as $row) {
+                foreach ([$row->file_number, $row->temp_file_no] as $no) {
+                    $no = strtoupper(trim((string) $no));
+                    if (in_array($no, $fileNos, true)) {
+                        $out['indexing'][$no] = (int) $row->id;
+                    }
+                }
+            }
+            foreach ($db->table('oss_applications')->where($live)->whereIn('file_no', $fileNos)
+                ->orderBy('id')->get(['id', 'file_no']) as $row) {
+                $out['application'][strtoupper(trim((string) $row->file_no))] = (int) $row->id;
+            }
+        } catch (\Throwable $e) {
+            Log::warning('OSS FC: could not look up the indexing/application of the listed files', ['error' => $e->getMessage()]);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Read-only history for an OSS FC source row.
+     */
+    public function recordVersions(string $entity, int $id): JsonResponse
+    {
+        $tables = ['oss_pra' => 'pra', 'oss_ic' => 'instrument_capture'];
+        if (!isset($tables[$entity]) || $id < 1) {
+            return response()->json(['success' => false, 'message' => 'Invalid record history request.'], 404);
+        }
+
+        try {
+            if (!DB::connection('sqlsrv')->table($tables[$entity])->where('id', $id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'Record not found.'], 404);
+            }
+
+            return response()->json([
+                'success' => true,
+                'versions' => app(\App\Services\RecordVersions\FcRecordVersions::class)->versions($entity, $id),
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('OSS FC record state history failed', [
+                'entity' => $entity,
+                'id' => $id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json(['success' => false, 'message' => 'Could not load the record history.'], 500);
+        }
+    }
+
+    /**
      * Registration number for the OP Details card: the stored regNo, or — when it is blank —
      * composed from serialNo/pageNo/volumeNo (that is exactly the regNo format, e.g. 48/48/27).
      */
+    private function ossStateSnapshot($row): array
+    {
+        $firstValue = static function (object $source, array $keys): string {
+            foreach ($keys as $key) {
+                $value = trim((string) ($source->{$key} ?? ''));
+                if ($value !== '') {
+                    return $value;
+                }
+            }
+
+            return '';
+        };
+
+        return [
+            'file_number' => $firstValue($row, ['mlsFNo', 'fileno', 'temp_fileno']),
+            'file_name' => $firstValue($row, ['FileName', 'file_name', 'Grantee', 'party_2_name', 'party_2']),
+            'instrument_type' => $firstValue($row, ['instrument_type', 'transaction_type', 'op_type']),
+            'customer_type' => $firstValue($row, ['customer_type']),
+            'land_use' => $firstValue($row, ['land_use']),
+            'purpose' => $firstValue($row, ['purpose', 'purpose_of_clause']),
+            'plot_number' => $firstValue($row, ['plot_number', 'plot_no']),
+            'tp_number' => $firstValue($row, ['tp_no', 'survey_plan_no']),
+            'location' => $firstValue($row, ['property_description', 'property_location', 'location']),
+            'district' => $firstValue($row, ['district']),
+            'lga' => $firstValue($row, ['lga']),
+            'party_1_name' => $firstValue($row, ['Grantor', 'party_1_name', 'party_1']),
+            'party_2_name' => $firstValue($row, ['Grantee', 'party_2_name', 'party_2']),
+            'party_1_phone' => $firstValue($row, ['party_1_phone']),
+            'party_1_address' => $firstValue($row, ['party_1_address']),
+            'party_2_phone' => $firstValue($row, ['party_2_phone']),
+            'party_2_address' => $firstValue($row, ['party_2_address']),
+            'op_serial_number' => $firstValue($row, ['op_serial_number']),
+            'serial_number' => $firstValue($row, ['serial_no', 'serialNo']),
+            'page_number' => $firstValue($row, ['page_no', 'pageNo']),
+            'volume_number' => $firstValue($row, ['volume_no', 'volumeNo']),
+            'registration_number' => $firstValue($row, ['registration_number', 'regNo']),
+            'registration_date' => $firstValue($row, ['deeds_date', 'reg_date', 'instrument_date']),
+            '_created_by' => $firstValue($row, ['created_by']),
+            '_created_at' => $row->created_at ?? null,
+        ];
+    }
+
     private function composeRegNo($row): ?string
     {
         $reg = trim((string) ($row->regNo ?? ''));
@@ -3557,9 +3932,25 @@ class OpResettlementApplicationController extends Controller
         $rowType = $validated['row_type'] ?? null;
         $isTransferOfTitle = ($rowType === 'transfer_of_title');
         $submittedPayload = $request->all();
+        // A blank optional field means keep the stored value, including across
+        // the linked PRA, capture, indexing and staging records.
         $wasSubmitted = static function (string $key) use ($submittedPayload): bool {
-            return array_key_exists($key, $submittedPayload);
+            return array_key_exists($key, $submittedPayload)
+                && $submittedPayload[$key] !== null
+                && (!is_string($submittedPayload[$key]) || trim($submittedPayload[$key]) !== '');
         };
+        $nonBlankUpdates = static fn (array $updates): array => array_filter(
+            $updates,
+            static fn ($value) => $value !== null && (!is_string($value) || trim($value) !== '')
+        );
+        $recordStateSnapshots = [];
+        if ($icOnlyMode && isset($icRow)) {
+            $recordStateSnapshots['oss_ic'] = [
+                'id' => $icDirectId,
+                'file_number' => (string) ($base->mlsfNo ?? ''),
+                'before' => $this->ossStateSnapshot($icRow),
+            ];
+        }
 
         DB::connection('sqlsrv')->beginTransaction();
         try {
@@ -3580,10 +3971,13 @@ class OpResettlementApplicationController extends Controller
             if ($wasSubmitted('lga') && Schema::connection('sqlsrv')->hasColumn($fileNumberTable, 'lga')) {
                 $fileUpdates['lga'] = $validated['lga'] ?: null;
             }
-            // Ensure dedicated source is always stamped
-            $fileUpdates['SOURCE'] = 'OSS_CHANGE_OF_NAME';
+            // Stamp the source only on a file that has none. It records where the file
+            // came from (e.g. indexing); overwriting it relabelled indexed files.
+            if (!$base->id || trim((string) DB::connection('sqlsrv')->table($fileNumberTable)->where('id', $base->id)->value('SOURCE')) === '') {
+                $fileUpdates['SOURCE'] = 'OSS_CHANGE_OF_NAME';
+            }
             if ($base->id) {
-                DB::connection('sqlsrv')->table($fileNumberTable)->where('id', $base->id)->update($fileUpdates);
+                DB::connection('sqlsrv')->table($fileNumberTable)->where('id', $base->id)->update($nonBlankUpdates($fileUpdates));
             }
 
             // 2) Intentionally skip mls_file_no updates in Update OP flow.
@@ -3597,6 +3991,16 @@ class OpResettlementApplicationController extends Controller
                     $isTransferOfTitle = !\App\Support\OpSerial::isMother((array) $selectedPra);
                     $captureId = $selectedPra->instrument_capture_id
                         ?? (($selectedPra->source_op_table ?? '') === 'instrument_capture' ? $selectedPra->source_op_id : null);
+                }
+            }
+            if ($captureId) {
+                $captureBefore = DB::connection('sqlsrv')->table($captureTable)->where('id', $captureId)->first();
+                if ($captureBefore) {
+                    $recordStateSnapshots['oss_ic'] = [
+                        'id' => (int) $captureId,
+                        'file_number' => (string) ($base->mlsfNo ?? ''),
+                        'before' => $this->ossStateSnapshot($captureBefore),
+                    ];
                 }
             }
 
@@ -3638,7 +4042,10 @@ class OpResettlementApplicationController extends Controller
                 if (Schema::connection('sqlsrv')->hasColumn($captureTable, 'party_1_name')) {
                     $captureUpdates['party_1_name'] = $icParty1Name;
                 }
-                if (Schema::connection('sqlsrv')->hasColumn($captureTable, 'party_2_name')) {
+                // file_name is the CURRENT holder; once a Transfer of Title hangs off this
+                // OP, party 2 is the original allottee and must be left as stored.
+                if (Schema::connection('sqlsrv')->hasColumn($captureTable, 'party_2_name')
+                    && empty(\App\Support\OpAllottee::transferParty1Names('instrument_capture', (int) $captureId))) {
                     $captureUpdates['party_2_name'] = $icParty2Name;
                 }
                 if ($wasSubmitted('plot_number') && Schema::connection('sqlsrv')->hasColumn($captureTable, 'plot_number')) {
@@ -3719,7 +4126,7 @@ class OpResettlementApplicationController extends Controller
                         throw \Illuminate\Validation\ValidationException::withMessages(['op_serial_number' => 'The selected capture is not an active OP.']);
                     }
                     $captureUpdates = \App\Support\OpSerial::guard($captureUpdates, (array) $captureBefore);
-                    DB::connection('sqlsrv')->table($captureTable)->where('id', $captureId)->update($captureUpdates);
+                    DB::connection('sqlsrv')->table($captureTable)->where('id', $captureId)->update($nonBlankUpdates($captureUpdates));
                     app(\App\Services\OpSerialSynchronizer::class)->sync('instrument_capture', $captureId, $captureBefore->op_serial_number ?? null);
                 }
             }
@@ -3734,6 +4141,10 @@ class OpResettlementApplicationController extends Controller
                     ->where(fn ($q) => $q->where('mlsFNo', $base->mlsfNo)->orWhere('fileno', $base->mlsfNo))
                     ->where('instrument_type', 'like', '%Occupancy Permit%')
                     ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))->lockForUpdate()->get();
+                if ($candidates->isEmpty()) {
+                    // Commissioned with only a placeholder Transfer of Title: there is no OP to update yet.
+                    throw \Illuminate\Validation\ValidationException::withMessages(['pra_id' => 'This file has no Occupancy Permit on record yet, so there is nothing to update. Use "Capture OP for Commissioned File" to capture its OP first.']);
+                }
                 if ($candidates->count() !== 1) {
                     throw \Illuminate\Validation\ValidationException::withMessages(['pra_id' => 'Select the exact OP transaction card before editing.']);
                 }
@@ -3746,9 +4157,25 @@ class OpResettlementApplicationController extends Controller
                     ->table($praTable)
                     ->where('id', $targetPraId)
                     ->first();
+                if ($targetPraRow) {
+                    $recordStateSnapshots['oss_pra'] = [
+                        'id' => (int) $targetPraId,
+                        'file_number' => (string) (($targetPraRow->mlsFNo ?? null) ?: ($targetPraRow->fileno ?? $base->mlsfNo ?? '')),
+                        'before' => $this->ossStateSnapshot($targetPraRow),
+                    ];
+                }
+                // After a Transfer of Title the OP row stays on the earlier (e.g. TEMP-)
+                // file while this file holds the ToT row; both share a prop_id, and the
+                // edit page lists cards by prop_id, so a same-property row belongs here too.
+                $sharesPropertyWithFile = !empty($targetPraRow->prop_id) && DB::connection('sqlsrv')->table($praTable)
+                    ->where('prop_id', $targetPraRow->prop_id)
+                    ->where(fn ($q) => $q->where('mlsFNo', $base->mlsfNo)->orWhere('fileno', $base->mlsfNo))
+                    ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                    ->exists();
                 if (!$targetPraRow || !empty($targetPraRow->is_deleted) || !\App\Support\OpSerial::isOp((array) $targetPraRow)
                     || (!in_array(strtoupper(trim((string) $base->mlsfNo)), \App\Services\OpSerialRepairPlanner::files((array) $targetPraRow), true)
-                        && (int) ($base->source_pra_id ?? 0) !== (int) $targetPraId)) {
+                        && (int) ($base->source_pra_id ?? 0) !== (int) $targetPraId
+                        && !$sharesPropertyWithFile)) {
                     throw \Illuminate\Validation\ValidationException::withMessages(['pra_id' => 'The selected OP transaction does not belong to this file.']);
                 }
                 app(\App\Services\OpSerialSourceResolver::class)->guard(['op_serial_number' => $validated['op_serial_number']], (array) $targetPraRow);
@@ -3870,17 +4297,22 @@ class OpResettlementApplicationController extends Controller
                         $praUpdates['party_2'] = $party2Name;
                     }
                 } else {
-                    // OP row: Grantor is always Kano State Government
+                    // OP row: Grantor is always Kano State Government. $opGrantee is
+                    // file_name, the CURRENT holder; once a Transfer of Title hangs off
+                    // the OP, its Grantee is the original allottee and stays as stored.
+                    $opGranteeFixed = !empty(\App\Support\OpAllottee::transferParty1Names(
+                        'pra', $targetPraRow ? (int) $targetPraRow->id : null, $praPropId
+                    ));
                     if (Schema::connection('sqlsrv')->hasColumn($praTable, 'Grantor')) {
                         $praUpdates['Grantor'] = $opGrantor;
                     }
-                    if (Schema::connection('sqlsrv')->hasColumn($praTable, 'Grantee')) {
+                    if (!$opGranteeFixed && Schema::connection('sqlsrv')->hasColumn($praTable, 'Grantee')) {
                         $praUpdates['Grantee'] = $opGrantee;
                     }
                     if (Schema::connection('sqlsrv')->hasColumn($praTable, 'party_1')) {
                         $praUpdates['party_1'] = $opGrantor;
                     }
-                    if (Schema::connection('sqlsrv')->hasColumn($praTable, 'party_2')) {
+                    if (!$opGranteeFixed && Schema::connection('sqlsrv')->hasColumn($praTable, 'party_2')) {
                         $praUpdates['party_2'] = $opGrantee;
                     }
                 }
@@ -3967,7 +4399,7 @@ class OpResettlementApplicationController extends Controller
                         DB::connection('sqlsrv')
                             ->table($praTable)
                             ->where('id', $targetPraId)
-                            ->update($praUpdates);
+                            ->update($nonBlankUpdates($praUpdates));
                         app(\App\Services\OpSerialSynchronizer::class)->sync('pra', $targetPraId, $targetPraRow->op_serial_number ?? null);
                     } else {
                         $updatedRows = DB::connection('sqlsrv')
@@ -3987,7 +4419,7 @@ class OpResettlementApplicationController extends Controller
                             })
                             ->where('instrument_type', 'not like', '%Transfer of Title%')
                             ->where('transaction_type', 'not like', '%Transfer of Title%')
-                            ->update($praUpdates);
+                            ->update($nonBlankUpdates($praUpdates));
 
                         // Some historical Change-of-Name rows don't keep OP transaction labels.
                         // If strict OP matching updates nothing, retry — but still exclude Transfer of Title rows.
@@ -4007,7 +4439,7 @@ class OpResettlementApplicationController extends Controller
                                     $q->where('instrument_type', 'not like', '%Transfer of Title%')
                                         ->where('transaction_type', 'not like', '%Transfer of Title%');
                                 })
-                                ->update($praUpdates);
+                                ->update($nonBlankUpdates($praUpdates));
                         }
                     }
                 }
@@ -4041,7 +4473,7 @@ class OpResettlementApplicationController extends Controller
                         'reg_time'
                     ];
                     foreach ($syncCols as $col) {
-                        // Use array_key_exists so null values are cleared correctly
+                        // Only nonblank submitted values are propagated to sibling rows.
                         if (array_key_exists($col, $praUpdates) && Schema::connection('sqlsrv')->hasColumn($praTable, $col)) {
                             $siblingUpdates[$col] = $praUpdates[$col];
                         }
@@ -4071,7 +4503,7 @@ class OpResettlementApplicationController extends Controller
                                 $q->where('instrument_type', 'like', '%Transfer of Title%')
                                     ->orWhere('transaction_type', 'like', '%Transfer of Title%');
                             })
-                            ->update($siblingUpdates);
+                            ->update($nonBlankUpdates($siblingUpdates));
                     }
                 }
             }
@@ -4101,7 +4533,7 @@ class OpResettlementApplicationController extends Controller
                         DB::connection('sqlsrv')
                             ->table('customers_staging')
                             ->where('file_number', $fileNo)
-                            ->update($customersUpdates);
+                            ->update($nonBlankUpdates($customersUpdates));
                     }
                 }
 
@@ -4119,7 +4551,7 @@ class OpResettlementApplicationController extends Controller
                         DB::connection('sqlsrv')
                             ->table('entities_staging')
                             ->where('file_number', $fileNo)
-                            ->update($entitiesUpdates);
+                            ->update($nonBlankUpdates($entitiesUpdates));
                     }
                 }
 
@@ -4140,6 +4572,10 @@ class OpResettlementApplicationController extends Controller
                     }
                     if ($wasSubmitted('plot_number') && Schema::connection('sqlsrv')->hasColumn('file_indexings', 'plot_no')) {
                         $indexingUpdates['plot_no'] = ($validated['plot_number'] ?? null) ?: null;
+                    }
+                    // The indexing column is plot_number; plot_no does not exist there, so the plot was never saved (2026-11-19).
+                    if ($wasSubmitted('plot_number') && Schema::connection('sqlsrv')->hasColumn('file_indexings', 'plot_number')) {
+                        $indexingUpdates['plot_number'] = ($validated['plot_number'] ?? null) ?: null;
                     }
                     if ($wasSubmitted('tp_number') && Schema::connection('sqlsrv')->hasColumn('file_indexings', 'tp_no')) {
                         $indexingUpdates['tp_no'] = ($validated['tp_number'] ?? null) ?: null;
@@ -4173,7 +4609,21 @@ class OpResettlementApplicationController extends Controller
                             if (Schema::connection('sqlsrv')->hasColumn('file_indexings', 'full_file_number')) {
                                 $q->orWhere('full_file_number', $fileNo);
                             }
-                        })->update($indexingUpdates);
+                        })->update($nonBlankUpdates($indexingUpdates));
+                    }
+                }
+
+                // The file's cadastral cases keep their own copy of these details (2026-11-19). Not the
+                // title: on an OP row the name here is the OP grantee, not the file's title.
+                if (!empty($fileNo)) {
+                    app(\App\Services\CadastralDept\CadastralCaseSync::class)->sync($fileNo, [
+                        'plot_no' => $wasSubmitted('plot_number') ? $validated['plot_number'] : null,
+                        'district' => $wasSubmitted('district') ? $validated['district'] : null,
+                        'lga' => $wasSubmitted('lga') ? $validated['lga'] : null,
+                    ]);
+                    // A corrected TP No. reaches the MLS record and the rest too (2026-11-19).
+                    if ($wasSubmitted('tp_number')) {
+                        app(\App\Services\FileTpSync::class)->apply([$fileNo], $validated['tp_number']);
                     }
                 }
 
@@ -4210,12 +4660,35 @@ class OpResettlementApplicationController extends Controller
                         DB::connection('sqlsrv')
                             ->table('oss_applications')
                             ->where('file_no', $fileNo)
-                            ->update($ossUpdates);
+                            ->update($nonBlankUpdates($ossUpdates));
                     }
                 }
             }
 
             DB::connection('sqlsrv')->commit();
+            foreach ($recordStateSnapshots as $entity => $snapshot) {
+                try {
+                    $stateTable = $entity === 'oss_pra' ? 'pra' : 'instrument_capture';
+                    $recordStateAfterRow = DB::connection('sqlsrv')->table($stateTable)
+                        ->where('id', $snapshot['id'])
+                        ->first();
+                    if ($recordStateAfterRow) {
+                        app(\App\Services\RecordVersions\FcRecordVersions::class)->recordSnapshot(
+                            $entity,
+                            (int) $snapshot['id'],
+                            $snapshot['file_number'],
+                            $snapshot['before'],
+                            $this->ossStateSnapshot($recordStateAfterRow)
+                        );
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning('OSS FC record updated but its record state was not recorded', [
+                        'entity' => $entity,
+                        'id' => $snapshot['id'],
+                        'error' => $e->getMessage(),
+                    ]);
+                }
+            }
 
             return response()->json([
                 'success' => true,
@@ -4241,8 +4714,32 @@ class OpResettlementApplicationController extends Controller
      * Loads the standalone Update OP form page with pre-populated data
      * from fileNumber, mls_file_no, instrument_capture & PRA tables.
      */
+    /**
+     * Where Update OP's Cancel goes: back to the Generate FileNos tab (FC/FEFR), page and
+     * search the user came from, else the FC tab.
+     */
+    private function generateFileNosReturnUrl(): string
+    {
+        $listing = route('lands-one-stop-shop.applications.index');
+        $previous = url()->previous();
+
+        if (strpos($previous, $listing . '?') === 0 && strpos($previous, 'type=change-of-name') !== false) {
+            return $previous;
+        }
+
+        return $listing . '?' . http_build_query([
+            'source' => 'lands-one-stop-shop',
+            'type' => 'change-of-name',
+            'record_type' => 'fc',
+        ]);
+    }
+
     public function captureEdit(string $id): View
     {
+        // TP No. is a dropdown of the registry's TP numbers, the list the OSS application
+        // form's OP TP No. picker already uses (ApplicationController::ossDistinctTpNumbers).
+        $tpNumbers = $this->opEditTpNumbers();
+
         // Support fileNumber.id (numeric), pra-{praId}, and ic-{icId} formats
         $praOnly = false;
         $praId = null;
@@ -4257,6 +4754,57 @@ class OpResettlementApplicationController extends Controller
         } else {
             $id = (int) $id;
         }
+
+        $resolveTotApplicantContacts = static function (iterable $praRows): array {
+            $totRows = collect($praRows)->filter(static function ($row): bool {
+                return stripos((string) ($row->instrument_type ?? ''), 'Transfer of Title') !== false
+                    || stripos((string) ($row->transaction_type ?? ''), 'Transfer of Title') !== false;
+            })->values();
+
+            if ($totRows->isEmpty()) {
+                return [];
+            }
+
+            $praIds = $totRows->pluck('id')->filter()->map(static fn ($rowId) => (int) $rowId)->unique()->values();
+            $commissionedFileNumbers = [];
+            if ($praIds->isNotEmpty()) {
+                foreach (DB::connection('sqlsrv')->table('mls_file_no')
+                    ->whereIn('source_pra_id', $praIds)
+                    ->where(fn ($query) => $query->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                    ->orderByDesc('id')
+                    ->get(['source_pra_id', 'full_file_number']) as $commissionedFile) {
+                    $praId = (int) $commissionedFile->source_pra_id;
+                    $fileNumber = trim((string) $commissionedFile->full_file_number);
+                    if ($fileNumber !== '' && !isset($commissionedFileNumbers[$praId])) {
+                        $commissionedFileNumbers[$praId] = $fileNumber;
+                    }
+                }
+            }
+
+            $fileNumbersByPra = [];
+            foreach ($totRows as $totRow) {
+                $praId = (int) $totRow->id;
+                $fileNumber = $commissionedFileNumbers[$praId] ?? '';
+                foreach (['mlsFNo', 'fileno', 'temp_fileno'] as $field) {
+                    if ($fileNumber !== '') {
+                        break;
+                    }
+                    $fileNumber = trim((string) ($totRow->{$field} ?? ''));
+                }
+                if ($fileNumber !== '') {
+                    $fileNumbersByPra[$praId] = $fileNumber;
+                }
+            }
+
+            $contactsByFileNumber = app(ApplicantContactResolver::class)->forFiles(array_values($fileNumbersByPra));
+            $contactsByPra = [];
+            foreach ($fileNumbersByPra as $praId => $fileNumber) {
+                $contactsByPra[$praId] = $contactsByFileNumber[ApplicantContactResolver::key($fileNumber)]
+                    ?? ['phone' => null, 'address' => null];
+            }
+
+            return $contactsByPra;
+        };
 
         // Land-use fallback from file-number prefix when source fields are empty.
         $deriveLandUseFromPrefix = static function (?string $fileNo): ?string {
@@ -4536,7 +5084,7 @@ class OpResettlementApplicationController extends Controller
 
             $PageTitle = 'Update OP';
             $PageDescription = 'Update Occupancy Permit for ' . ($mlsfNo ?: 'record');
-            $returnUrl = route('lands-one-stop-shop.applications.index') . '?source=lands-one-stop-shop&type=change-of-name';
+            $returnUrl = $this->generateFileNosReturnUrl();
             $fileNumberId = 'ic-' . $icDirectId;
 
             // The applicant's photograph is filed against the FILE, not against any one
@@ -4561,6 +5109,7 @@ class OpResettlementApplicationController extends Controller
                     ->orderBy('id')
                     ->get();
             }
+            $totApplicantContacts = $resolveTotApplicantContacts($allPraRows);
 
             return view('lands_one_stop_shop.op_capture_edit', compact(
                 'PageTitle',
@@ -4573,8 +5122,10 @@ class OpResettlementApplicationController extends Controller
                 'fileNumberId',
                 'districtIsCustom',
                 'allPraRows',
+                'totApplicantContacts',
                 'passportFileNumber',
                 'passport',
+                'tpNumbers',
             ));
         }
 
@@ -4655,7 +5206,7 @@ class OpResettlementApplicationController extends Controller
 
             $PageTitle = 'Update OP';
             $PageDescription = 'Update Occupancy Permit for ' . ($mlsfNo ?: 'record');
-            $returnUrl = route('lands-one-stop-shop.applications.index') . '?source=lands-one-stop-shop&type=change-of-name';
+            $returnUrl = $this->generateFileNosReturnUrl();
             $fileNumberId = 'pra-' . $praId;
 
             // The applicant's photograph is filed against the FILE, not against any one
@@ -4679,6 +5230,7 @@ class OpResettlementApplicationController extends Controller
                     ->orderBy('id')
                     ->get();
             }
+            $totApplicantContacts = $resolveTotApplicantContacts($allPraRows);
 
             return view('lands_one_stop_shop.op_capture_edit', compact(
                 'PageTitle',
@@ -4691,8 +5243,10 @@ class OpResettlementApplicationController extends Controller
                 'fileNumberId',
                 'districtIsCustom',
                 'allPraRows',
+                'totApplicantContacts',
                 'passportFileNumber',
                 'passport',
+                'tpNumbers',
             ));
         }
 
@@ -4733,12 +5287,20 @@ class OpResettlementApplicationController extends Controller
             ->orderByDesc('id')
             ->first();
 
+        // A Transfer of Title written by Match OP gets a fresh prop_id and points back at its
+        // OP through parent_prop_id. Looking only at the ToT's own prop_id missed the OP, so
+        // the page took the ToT (0/0/0) as the OP and the registration particulars came out
+        // blank (RES-2026-1601 / RES-2026-1607, 2026-11-18). Search the OP's prop_id too.
+        $lineagePropIds = array_values(array_unique(array_filter(
+            [$latestPra->prop_id ?? null, $latestPra->parent_prop_id ?? null],
+            static fn ($v) => trim((string) $v) !== ''
+        )));
+
         $opPra = DB::connection('sqlsrv')
             ->table('pra')
-            ->where(function ($q) use ($base, $latestPra) {
-                $propId = $latestPra->prop_id ?? null;
-                if ($propId) {
-                    $q->where('prop_id', $propId);
+            ->where(function ($q) use ($base, $lineagePropIds) {
+                if ($lineagePropIds) {
+                    $q->whereIn('prop_id', $lineagePropIds);
                 } else {
                     $q->where('mlsFNo', $base->mlsfNo)
                         ->orWhere('fileno', $base->mlsfNo);
@@ -4850,7 +5412,7 @@ class OpResettlementApplicationController extends Controller
 
         $PageTitle = 'Update OP';
         $PageDescription = 'Update Occupancy Permit for ' . ($base->mlsfNo ?: 'record');
-        $returnUrl = route('lands-one-stop-shop.applications.index') . '?source=lands-one-stop-shop&type=change-of-name';
+        $returnUrl = $this->generateFileNosReturnUrl();
         $fileNumberId = $id;
 
         // The applicant's photograph is filed against the FILE, not against any one
@@ -4866,8 +5428,10 @@ class OpResettlementApplicationController extends Controller
             $resolvedPropId = DB::connection('sqlsrv')->table($captureTable)->where('id', $base->ic_id)->value('prop_id');
         }
         if ($resolvedPropId) {
+            // The OP and its fresh-prop_id ToT are both cards on this page.
+            $cardPropIds = array_values(array_unique(array_merge([(string) $resolvedPropId], $lineagePropIds)));
             $allPraRows = DB::connection('sqlsrv')->table('pra')
-                ->where('prop_id', $resolvedPropId)
+                ->whereIn('prop_id', $cardPropIds)
                 ->orderBy('id')
                 ->get();
         } elseif (!empty($base->mlsfNo)) {
@@ -4878,6 +5442,7 @@ class OpResettlementApplicationController extends Controller
                 ->orderBy('id')
                 ->get();
         }
+        $totApplicantContacts = $resolveTotApplicantContacts($allPraRows);
 
         return view('lands_one_stop_shop.op_capture_edit', compact(
             'PageTitle',
@@ -4890,9 +5455,29 @@ class OpResettlementApplicationController extends Controller
             'fileNumberId',
             'districtIsCustom',
             'allPraRows',
+            'totApplicantContacts',
             'passportFileNumber',
             'passport',
+            'tpNumbers',
         ));
+    }
+
+    /**
+     * Distinct, non-empty TP numbers from the file registry, for the Update OP page's
+     * TP No. dropdown. Same list as the OSS application form's OP TP No. picker.
+     */
+    private function opEditTpNumbers(): \Illuminate\Support\Collection
+    {
+        try {
+            return DB::connection('sqlsrv')->table('fileNumber')
+                ->whereNotNull('tp_no')
+                ->where('tp_no', '!=', '')
+                ->distinct()
+                ->orderBy('tp_no')
+                ->pluck('tp_no');
+        } catch (\Throwable $e) {
+            return collect();
+        }
     }
 
     /**
@@ -5908,7 +6493,7 @@ class OpResettlementApplicationController extends Controller
         // 1. Retrieve the Transfer of Title (ToT) record
         $totRecord = $db->table('pra')->where('id', $totPraId)->first();
 
-        if (!$totRecord) {
+        if (!$totRecord || !empty($totRecord->is_deleted)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Transfer of Title record not found.'
@@ -6006,17 +6591,17 @@ class OpResettlementApplicationController extends Controller
                         }
                     };
 
-                    // Execute safe deletes for the indexing and staging tables
-                    $safeDelete('file_indexings');
-                    $safeDelete('fileNumber');
+                    // Staging goes; the file itself stays crossed out on its tables.
                     $safeDelete('customers_staging');
-                    $safeDelete('mls_file_no');
                     $safeDelete('entities_staging');
+                    $crossedOut = app(\App\Services\FileNumber\CrossedOutFiles::class)->crossOutNumbers($identifiers);
                 }
 
-                // 4. Mark the ToT record as deleted (soft delete)
+                // 4. Mark the ToT record as deleted (soft delete). A file in mls_file_no is
+                // on the FC tab, any other on FEFR, and that is where it stays crossed out.
                 $db->table('pra')->where('id', $totRecord->id)->update([
                     'is_deleted' => 1,
+                    'deleted_record_type' => ($crossedOut['mls_file_no'] ?? 0) > 0 ? 'fc' : 'fefr',
                     'updated_at' => now(),
                 ]);
 
@@ -6102,7 +6687,7 @@ class OpResettlementApplicationController extends Controller
 
                     // 1. Retrieve the Transfer of Title (ToT) record
                     $totRecord = $db->table('pra')->where('id', $totPraId)->first();
-                    if (!$totRecord) {
+                    if (!$totRecord || !empty($totRecord->is_deleted)) {
                         continue;
                     }
 
@@ -6151,6 +6736,8 @@ class OpResettlementApplicationController extends Controller
                         }
                     }
 
+                    $crossedOut = [];
+
                     // 3. Clear related file system records from indexing/staging tables
                     $identifiers = array_unique(array_filter([
                         $totRecord->mlsFNo ?? null,
@@ -6184,16 +6771,17 @@ class OpResettlementApplicationController extends Controller
                             }
                         };
 
-                        $safeDelete('file_indexings');
-                        $safeDelete('fileNumber');
+                        // Staging goes; the file itself stays crossed out on its tables.
                         $safeDelete('customers_staging');
-                        $safeDelete('mls_file_no');
                         $safeDelete('entities_staging');
+                        $crossedOut = app(\App\Services\FileNumber\CrossedOutFiles::class)->crossOutNumbers($identifiers);
                     }
 
-                    // 4. Mark the ToT record as deleted (soft delete)
+                    // 4. Mark the ToT record as deleted (soft delete). A file in mls_file_no
+                    // is on the FC tab, any other on FEFR, and it stays crossed out there.
                     $db->table('pra')->where('id', $totRecord->id)->update([
                         'is_deleted' => 1,
+                        'deleted_record_type' => ($crossedOut['mls_file_no'] ?? 0) > 0 ? 'fc' : 'fefr',
                         'updated_at' => now(),
                     ]);
 

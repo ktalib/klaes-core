@@ -1,0 +1,103 @@
+{
+    "layers": [
+        {
+            "id": 990059,
+            "name": "Plotting",
+            "parent_id": null,
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990063,
+            "name": "Final e-Charting",
+            "parent_id": null,
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990135,
+            "name": "Preliminary e-Charting",
+            "parent_id": null,
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990060,
+            "name": "Plotting Points",
+            "parent_id": "990059",
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990061,
+            "name": "Plotting Lines",
+            "parent_id": "990059",
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990062,
+            "name": "Plotting Polygon",
+            "parent_id": "990059",
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990064,
+            "name": "Final e-Charting Points",
+            "parent_id": "990063",
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990065,
+            "name": "Final e-Charting Lines",
+            "parent_id": "990063",
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990066,
+            "name": "Final e-Charting Polygon",
+            "parent_id": "990063",
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990096,
+            "name": "Final e-Charting Plan",
+            "parent_id": "990063",
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990136,
+            "name": "Preliminary e-Charting Points",
+            "parent_id": "990135",
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990137,
+            "name": "Preliminary e-Charting Lines",
+            "parent_id": "990135",
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990138,
+            "name": "Preliminary e-Charting Polygon",
+            "parent_id": "990135",
+            "geodatabase": null,
+            "feature_dataset": null
+        },
+        {
+            "id": 990139,
+            "name": "Preliminary e-Charting Plan",
+            "parent_id": "990135",
+            "geodatabase": null,
+            "feature_dataset": null
+        }
+    ],
+    "gdb_datasets": []
+}

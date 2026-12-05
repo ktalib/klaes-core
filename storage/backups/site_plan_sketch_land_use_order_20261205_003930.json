@@ -1,0 +1,141 @@
+{
+    "template": [
+        {
+            "id": "112",
+            "role": "polygon",
+            "name": "land_use",
+            "alias": "Land Use",
+            "type": "text",
+            "length": "100",
+            "default_value": null,
+            "is_fixed": "0",
+            "is_active": "1",
+            "sort": "109",
+            "updated_by": null,
+            "created_at": "2026-11-29 08:22:29.967",
+            "updated_at": "2026-12-04 21:23:12.410",
+            "kind": "planning"
+        },
+        {
+            "id": "208",
+            "role": "polygon",
+            "name": "purpose",
+            "alias": "Purpose",
+            "type": "text",
+            "length": "255",
+            "default_value": null,
+            "is_fixed": "0",
+            "is_active": "1",
+            "sort": "108",
+            "updated_by": null,
+            "created_at": "2026-12-04 21:23:12.407",
+            "updated_at": "2026-12-04 21:23:12.407",
+            "kind": "planning"
+        }
+    ],
+    "layer_fields": [
+        {
+            "name": "area_sqm",
+            "alias": "Area (m\u00b2)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "perimeter_m",
+            "alias": "Perimeter (m)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "alias": "File No.",
+            "name": "file_no",
+            "type": "text",
+            "length": 100,
+            "domain": null
+        },
+        {
+            "alias": "File Title",
+            "name": "file_title",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "alias": "Plot No.",
+            "name": "plot_no",
+            "type": "text",
+            "length": 100,
+            "domain": null
+        },
+        {
+            "alias": "District",
+            "name": "district",
+            "type": "text",
+            "length": 100,
+            "domain": null
+        },
+        {
+            "alias": "LGA",
+            "name": "lga",
+            "type": "text",
+            "length": 100,
+            "domain": null
+        },
+        {
+            "alias": "Location",
+            "name": "location",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "alias": "Map Sheet",
+            "name": "utm_sheet",
+            "type": "text",
+            "length": 100
+        },
+        {
+            "alias": "Layout \/ TP No.",
+            "name": "layout_name",
+            "type": "text",
+            "length": 150,
+            "domain": null
+        },
+        {
+            "alias": "Purpose",
+            "name": "purpose",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "alias": "Land Use",
+            "name": "land_use",
+            "type": "text",
+            "length": 100,
+            "domain": null
+        },
+        {
+            "alias": "Zoning",
+            "name": "zoning",
+            "type": "text",
+            "length": 100,
+            "domain": null
+        },
+        {
+            "alias": "Remarks",
+            "name": "remarks",
+            "type": "text",
+            "length": 400,
+            "domain": null
+        },
+        {
+            "name": "Agency",
+            "alias": "Agency",
+            "type": "text",
+            "length": 10,
+            "domain": null
+        }
+    ]
+}

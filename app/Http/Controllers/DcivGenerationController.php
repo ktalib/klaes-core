@@ -25,7 +25,8 @@ class DcivGenerationController extends Controller
      */
     public function index(Request $request)
     {
-        $PageTitle = 'DCIV File Number Commissioning';
+        // Opened from Cadastral > File Status, the page is view only (see the view).
+        $PageTitle = in_array($request->query('url'), ['cadastral', 'survey'], true) ? 'DCIV Management' : 'DCIV File Number Commissioning';
         $PageDescription = '';
 
         $districts = District::where('is_active', 1)->orderBy('name')->get();
@@ -91,7 +92,8 @@ class DcivGenerationController extends Controller
                     ->distinct()
                     ->pluck('year')
                     ->map(fn ($y) => (int) $y)
-                    ->filter(fn ($y) => $y >= 2000 && $y <= (int) date('Y'));
+                    // LPCC runs back to 1981 (user, 2026-11-16: past years are manual entry from this table).
+                    ->filter(fn ($y) => $y >= 1900 && $y <= (int) date('Y'));
 
                 $ready = collect($initializedYears[$prefix] ?? []);
 
@@ -134,14 +136,15 @@ class DcivGenerationController extends Controller
             1 => 'full_file_number',
             2 => 'related_fileno',
             3 => 'file_name',
-            4 => 'tp_no',
-            5 => 'plot_no',
-            6 => 'lga',
-            7 => 'location',
-            8 => 'created_by_name',
-            9 => 'commissioning_time',
-            10 => 'record_created_at',
-            11 => 'source_table',
+            4 => 'dciv_serial_no',
+            5 => 'tp_no',
+            6 => 'plot_no',
+            7 => 'lga',
+            8 => 'location',
+            9 => 'created_by_name',
+            10 => 'commissioning_time',
+            11 => 'record_created_at',
+            12 => 'source_table',
         ];
         
         $orderColumn = $columns[$orderColumnIndex] ?? 'record_created_at';
@@ -159,12 +162,14 @@ class DcivGenerationController extends Controller
         // Part 2 as an INDEXED FILE instead.
         $dcivSql = "
             SELECT d.id, d.full_file_number, d.related_fileno, d.file_name,
+                   CAST(d.dciv_serial_no AS NVARCHAR(4000)) as dciv_serial_no,
                    d.plot_no, d.tp_no, d.location, d.lga, d.created_by,
                    ISNULL(CONCAT(u.first_name, ' ', u.last_name), 'System') as created_by_name,
                    d.commissioning_time,
                    d.commissioning_date,
                    d.created_at as record_created_at,
                    d.batch_no,
+                   d.origin,
                    'dciv_file_no' as source_table
             FROM dciv_file_no d
             LEFT JOIN users u ON d.created_by = u.id
@@ -189,13 +194,16 @@ class DcivGenerationController extends Controller
         // files imported/migrated into dciv_file_no still display correctly as INDEXED FILE here.
         $fiSql = "
             SELECT fi.id, fi.file_number as full_file_number, fi.related_fileno,
-                   fi.file_title as file_name, fi.plot_number as plot_no, fi.tp_no,
+                   fi.file_title as file_name,
+                   CAST(fi.dciv_serial_no AS NVARCHAR(4000)) as dciv_serial_no,
+                   fi.plot_number as plot_no, fi.tp_no,
                    fi.location, fi.lga, NULL as created_by,
                    ISNULL(fi.created_by, 'System') as created_by_name,
                    CONVERT(VARCHAR(8), fi.created_at, 108) as commissioning_time,
                    CAST(fi.created_at AS DATE) as commissioning_date,
                    fi.created_at as record_created_at,
                    NULL as batch_no,
+                   NULL as origin,
                    'file_indexings' as source_table
             FROM file_indexings fi
             WHERE fi.registry IN ('DCIV', 'LPCC')
@@ -210,26 +218,36 @@ class DcivGenerationController extends Controller
         // Total count (unfiltered)
         $totalRecords = $conn->select("SELECT COUNT(*) as cnt FROM ({$combinedSql}) as t")[0]->cnt;
 
-        // Build data query with optional search
+        // Build data query with optional search and Source filter
         $bindings = [];
-        $searchWhere = '';
+        $conditions = [];
 
         if ($search) {
-            $searchWhere = " WHERE (full_file_number LIKE ? OR file_name LIKE ? OR location LIKE ? OR plot_no LIKE ? OR lga LIKE ? OR created_by_name LIKE ?)";
-            $bindings = array_fill(0, 6, "%{$search}%");
-
-            $filteredRecords = $conn->select(
-                "SELECT COUNT(*) as cnt FROM ({$combinedSql}) as t {$searchWhere}",
-                $bindings
-            )[0]->cnt;
-        } else {
-            $filteredRecords = $totalRecords;
+            $conditions[] = "(full_file_number LIKE ? OR file_name LIKE ? OR location LIKE ? OR plot_no LIKE ? OR lga LIKE ? OR created_by_name LIKE ? OR dciv_serial_no LIKE ?)";
+            $bindings = array_fill(0, 7, "%{$search}%");
         }
 
-        // Fetch paginated records with ordering
-        // Priority Sort: 'dciv_file_no' (COMMISSIONED) records come first (0), then 'file_indexings' (INDEXED FILE) (1).
-        $prioritySort = "CASE WHEN source_table = 'dciv_file_no' THEN 0 ELSE 1 END ASC";
-        $dataSql = "SELECT * FROM ({$combinedSql}) as t {$searchWhere} ORDER BY {$prioritySort}, [{$orderColumn}] {$orderDir} OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
+        // Same rule as isCommissionedOrigin(): only a dciv_file_no row that is not a
+        // Manual serial or a File Indexing mirror is a commission.
+        $commissionedSql = "(source_table = 'dciv_file_no' AND ISNULL(origin, '') NOT IN ('manual', 'indexing'))";
+        $sourceFilter = strtolower((string) $request->input('source_filter', ''));
+        if ($sourceFilter === 'commissioned') {
+            $conditions[] = $commissionedSql;
+        } elseif ($sourceFilter === 'indexed') {
+            $conditions[] = "NOT {$commissionedSql}";
+        }
+
+        $searchWhere = $conditions ? ' WHERE ' . implode(' AND ', $conditions) : '';
+        $filteredRecords = $conditions
+            ? $conn->select("SELECT COUNT(*) as cnt FROM ({$combinedSql}) as t {$searchWhere}", $bindings)[0]->cnt
+            : $totalRecords;
+
+        // Fetch paginated records ordered by the chosen column only (newest first by
+        // default). Commissioned rows used to be forced to the top, which buried every
+        // indexed file under them whatever its date.
+        // Ties fall back to newest first (SQL Server refuses a column listed twice).
+        $tieBreak = $orderColumn === 'record_created_at' ? 'id DESC' : 'record_created_at DESC, id DESC';
+        $dataSql = "SELECT * FROM ({$combinedSql}) as t {$searchWhere} ORDER BY [{$orderColumn}] {$orderDir}, {$tieBreak} OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
         $records = $conn->select($dataSql, array_merge($bindings, [$start, $length]));
 
         // --- Batch pre-fetch: eliminates N+1 queries for related files and batch counts ---
@@ -311,6 +329,7 @@ class DcivGenerationController extends Controller
             // Use resilient source detection because SQL unions/casts may alter casing/format.
             $sourceTable = (string) ($record->source_table ?? '');
             $isFromFileIndexings = stripos($sourceTable, 'file_index') !== false;
+            $isCommissioned = !$isFromFileIndexings && self::isCommissionedOrigin($record->origin ?? null);
 
             // Related files button — uses pre-fetched maps (no per-row DB queries)
             // dciv_file_no rows use dciv_link; file_indexings rows use file_indexing_links.
@@ -375,7 +394,7 @@ class DcivGenerationController extends Controller
             }
 
             // Time & Date badges with source-specific colors
-            if ($isFromFileIndexings) {
+            if (!$isCommissioned) {
                 // Amber for File Indexing
                 $timeHtml = '<span class="px-2 py-1 bg-amber-50 rounded-md border border-amber-100 font-black text-amber-600 text-[11px]">' . e($formattedTime ?? '—') . '</span>';
                 $dateHtml = '<span class="px-2 py-1 bg-amber-50 rounded-md border border-amber-100 font-black text-amber-700 text-[11px]">' . e($formattedDate ?? '—') . '</span>';
@@ -390,13 +409,19 @@ class DcivGenerationController extends Controller
             // Actions: full menu for dciv_file_no, view-only for file_indexings
             $eventId = $isFromFileIndexings ? "'fi-{$record->id}'" : $record->id;
 
+            $masterDeleteHtml = view('dciv_generation.partials.master-delete', [
+                'recordId' => $isFromFileIndexings ? 'fi-' . $record->id : $record->id,
+                'fileNumber' => $record->full_file_number,
+            ])->render();
+
             if ($isFromFileIndexings) {
                 $actionsHtml = '<div class="relative inline-block dciv-action-menu">'
                     . '<button onclick="toggleDcivMenu(this)" class="p-1 hover:bg-slate-100 rounded-md transition-colors">'
                     . '<i data-lucide="more-vertical" class="h-4 w-4 text-slate-400"></i></button>'
-                    . '<div class="dciv-menu hidden absolute right-0 bottom-full mb-1 w-32 bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden">'
+                    . '<div class="dciv-menu hidden absolute right-0 bottom-full mb-1 w-44 bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden">'
                     . '<button onclick="this.closest(\'.dciv-action-menu\').querySelector(\'.dciv-menu\').classList.add(\'hidden\'); this.dispatchEvent(new CustomEvent(\'view-record\', {bubbles:true, detail:' . $eventId . '}))" class="w-full px-4 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-600 flex items-center gap-2">'
                     . '<i data-lucide="eye" class="h-3.5 w-3.5"></i> View</button>'
+                    . $masterDeleteHtml
                     . '</div></div>';
             } else {
                 $recordObj = (object) [
@@ -412,13 +437,14 @@ class DcivGenerationController extends Controller
                 $actionsHtml = '<div class="relative inline-block dciv-action-menu">'
                     . '<button onclick="toggleDcivMenu(this)" class="p-1 hover:bg-slate-100 rounded-md transition-colors">'
                     . '<i data-lucide="more-vertical" class="h-4 w-4 text-slate-400"></i></button>'
-                    . '<div class="dciv-menu hidden absolute right-0 bottom-full mb-1 w-32 bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden">'
+                    . '<div class="dciv-menu hidden absolute right-0 bottom-full mb-1 w-44 bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden">'
                     . '<button onclick="this.closest(\'.dciv-action-menu\').querySelector(\'.dciv-menu\').classList.add(\'hidden\'); this.dispatchEvent(new CustomEvent(\'edit-record\', {bubbles:true, detail:' . $record->id . '}))" class="w-full px-4 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-600 flex items-center gap-2">'
                     . '<i data-lucide="edit-3" class="h-3.5 w-3.5"></i> Edit</button>'
                     . '<button onclick="this.closest(\'.dciv-action-menu\').querySelector(\'.dciv-menu\').classList.add(\'hidden\'); this.dispatchEvent(new CustomEvent(\'view-record\', {bubbles:true, detail:' . $record->id . '}))" class="w-full px-4 py-2 text-left text-xs font-bold text-slate-700 hover:bg-blue-50 hover:text-blue-600 flex items-center gap-2">'
                     . '<i data-lucide="eye" class="h-3.5 w-3.5"></i> View</button>'
                     . '<button onclick="this.closest(\'.dciv-action-menu\').querySelector(\'.dciv-menu\').classList.add(\'hidden\'); this.dispatchEvent(new CustomEvent(\'open-printer-manager\', {bubbles:true, detail:' . $recordJson . '}))" class="w-full px-4 py-2 text-left text-[10px] font-black text-slate-700 hover:bg-green-50 hover:text-green-600 flex items-center gap-2 uppercase tracking-tighter">'
                     . '<i data-lucide="clipboard-check" class="h-3.5 w-3.5 text-green-500"></i> Printer Manager</button>'
+                    . $masterDeleteHtml
                     . '</div></div>';
             }
 
@@ -426,6 +452,8 @@ class DcivGenerationController extends Controller
                 'file_number' => $fileNumberHtml,
                 'related_fileno' => $relatedHtml,
                 'file_name' => strtoupper(Str::limit($record->file_name ?? '', 30)) ?: '—',
+                // Shown exactly as entered, no case change.
+                'dciv_serial_no' => e($record->dciv_serial_no ?? '') ?: '—',
                 'tp_no' => strtoupper($record->tp_no ?? '') ?: '—',
                 'plot_no' => strtoupper($record->plot_no ?? '') ?: '—',
                 'lga' => strtoupper($record->lga ?? '') ?: '—',
@@ -434,6 +462,7 @@ class DcivGenerationController extends Controller
                 'time' => $timeHtml,
                 'date' => $dateHtml,
                 'source_table' => $record->source_table,
+                'is_commissioned' => $isCommissioned,
                 'source' => $sourceHtml,
                 'actions' => $actionsHtml,
             ];
@@ -448,6 +477,17 @@ class DcivGenerationController extends Controller
     }
 
     /**
+     * Only an Auto serial from the Generate card is a new commission. A Manual serial
+     * captures a file that already carries its number, and 'indexing' rows were mirrored
+     * from File Indexing; both show as INDEXED FILE. NULL is an older row whose origin
+     * was never saved, shown as before (COMMISSIONED) until it is confirmed.
+     */
+    public static function isCommissionedOrigin(?string $origin): bool
+    {
+        return !in_array(strtolower(trim((string) $origin)), ['manual', 'indexing'], true);
+    }
+
+    /**
      * Fetch available GKN records for preview.
      */
     public function getAvailableDciv(Request $request)
@@ -459,7 +499,8 @@ class DcivGenerationController extends Controller
             // belongs to - instead of taking last_serial + 1 in the current year. Used
             // to fill a gap the counter has run past, including one in an earlier year.
             $requestedSerial = $request->query('serial');
-            $isManual = is_numeric($requestedSerial) && (int) $requestedSerial > 0;
+            // Digits only, never starting with 0 - the same rule store() applies.
+            $isManual = preg_match('/^[1-9][0-9]*$/', (string) $requestedSerial) === 1;
             // Honoured whenever one is supplied - the form only sends a year in manual
             // mode, and the counter for that year has to be read before a serial is
             // typed, not after.
@@ -506,13 +547,7 @@ class DcivGenerationController extends Controller
             // A manual serial may name a number that was already commissioned. The
             // grouping lookup above already excludes it (mapping = 1), but say so
             // plainly rather than leaving the form showing "Not Found".
-            $taken = [];
-            if ($isManual) {
-                $taken = DcivFileNo::whereIn('full_file_number', $constructedFileNos)
-                    ->where('is_deleted', 0)
-                    ->pluck('full_file_number')
-                    ->all();
-            }
+            $taken = $isManual ? $this->alreadyIssued($constructedFileNos) : [];
 
             Log::info("DCIV Strict Lookup ({$prefix}, {$year}): Constructing: " . implode(', ', $constructedFileNos) . " | Found: {$availableCount}");
 
@@ -533,6 +568,30 @@ class DcivGenerationController extends Controller
                 'message' => 'Error fetching available DCIV records'
             ], 500);
         }
+    }
+
+    /**
+     * The given numbers that already exist: commissioned here (dciv_file_no) or indexed
+     * as a file (file_indexings). 707 issued DCIV/LPCC numbers exist only as indexed
+     * files, still free in dciv_grouping, so checking dciv_file_no alone let a manual
+     * serial issue them a second time (user, 2026-11-16).
+     *
+     * @param  array<string>  $fileNumbers
+     * @return array<string>
+     */
+    private function alreadyIssued(array $fileNumbers, bool $lock = false): array
+    {
+        $commissioned = DcivFileNo::whereIn('full_file_number', $fileNumbers)
+            ->where('is_deleted', 0)
+            ->when($lock, fn ($q) => $q->lockForUpdate())
+            ->pluck('full_file_number');
+
+        $indexed = DB::connection('sqlsrv')->table('file_indexings')
+            ->whereIn('file_number', $fileNumbers)
+            ->where(fn ($q) => $q->where('is_deleted', 0)->orWhereNull('is_deleted'))
+            ->pluck('file_number');
+
+        return $commissioned->concat($indexed)->unique()->values()->all();
     }
 
     /**
@@ -568,7 +627,8 @@ class DcivGenerationController extends Controller
             // last_serial + 1 from dciv_serial_control. Absent = auto, so older
             // callers keep the behaviour they had.
             'serial_mode' => 'nullable|in:auto,manual',
-            'serial_number' => 'required_if:serial_mode,manual|nullable|integer|min:1',
+            // Digits only, never starting with 0 (user, 2026-11-16).
+            'serial_number' => ['required_if:serial_mode,manual', 'nullable', 'regex:/^[1-9][0-9]*$/'],
             // Only read in manual mode; an auto generate is always the current year.
             'year' => 'nullable|integer|min:1900|max:2100',
             'land_use_id' => 'nullable|integer',
@@ -591,6 +651,8 @@ class DcivGenerationController extends Controller
             'relatedFiles.*.file_number' => 'nullable|string|max:255',
             'relatedFiles.*.secondary_title' => 'nullable|string|max:500',
             'reason' => 'nullable|string|max:1000',
+        ], [
+            'serial_number.regex' => 'The serial number must be digits only and cannot start with 0.',
         ]);
 
         $batchMode = $validated['batch_mode'] ?? false;
@@ -623,6 +685,10 @@ class DcivGenerationController extends Controller
             if (!$initialized && !$manualSerial) {
                 throw new \Exception("Serial numbering for {$selectedPrefix} in {$currentYear} has not been initialized.");
             }
+            // The current year is Auto only; a typed serial is for earlier years (user, 2026-11-16).
+            if ($manualSerial && $currentYear >= (int) date('Y')) {
+                throw new \Exception("{$selectedPrefix} {$currentYear} numbers are issued by Auto only. Switch to Auto, or pick an earlier year for a manual serial.");
+            }
 
             $nextSerial = $manualSerial
                 ? (int) $validated['serial_number']
@@ -639,11 +705,7 @@ class DcivGenerationController extends Controller
             // grouping table's "insufficient records", which is what an already
             // mapped row would otherwise look like.
             if ($manualSerial) {
-                $alreadyIssued = DcivFileNo::whereIn('full_file_number', $constructedFileNos)
-                    ->where('is_deleted', 0)
-                    ->lockForUpdate()
-                    ->pluck('full_file_number')
-                    ->all();
+                $alreadyIssued = $this->alreadyIssued($constructedFileNos, true);
 
                 if (!empty($alreadyIssued)) {
                     throw new \Exception("Already commissioned: " . implode(', ', $alreadyIssued));
@@ -772,6 +834,11 @@ class DcivGenerationController extends Controller
                 'purpose_id' => $validated['purpose_id'] ?? null,
                 'related_fileno' => !empty($relatedFileNumbers) ? json_encode($relatedFileNumbers) : null,
                 'dciv_reason' => $dcivReason,
+                // Free-text attribute (not the file-number serial); deliberately unvalidated.
+                'dciv_serial_no' => $request->input('dciv_serial_no'),
+                // A manual serial captures a file that already carries its number,
+                // so only an auto serial is a new commission.
+                'origin' => $manualSerial ? 'manual' : 'auto',
             ]);
 
             // Persist the related-file links to dciv_link (general) + master_dciv_links,
@@ -821,7 +888,22 @@ class DcivGenerationController extends Controller
                 }
             }
 
-            FileIndexing::create([
+            // Every file captured or commissioned here shows on the DCIV Master Link Table
+            // (user, 2026-11-16): one with no related files gets the standalone row the
+            // table already lists with an empty related-files cell.
+            if (!MasterDcivLink::where('dciv_file_number', $dcivNumber)->exists()) {
+                MasterDcivLink::create([
+                    'dciv_file_no_id' => $dcivRecord->id,
+                    'dciv_file_number' => $dcivNumber,
+                    'dciv_reason' => $dcivReason,
+                    'related_file_number' => null,
+                    'created_by' => $userId,
+                ]);
+            }
+
+            // 'source' is not in FileIndexing::$fillable, so create() silently
+            // dropped it; forceFill makes the stamp actually land.
+            (new FileIndexing)->forceFill([
                 'tracking_id' => $trackingId,
                 'file_number' => $dcivNumber,
                 'file_title' => $entityName,
@@ -833,9 +915,10 @@ class DcivGenerationController extends Controller
                 'lga' => $currentLgaName,
                 'created_by' => $userName,
                 'workflow_status' => 'indexed',
-                'source' => 'DCIV FileNo Commissioning',
+                'source' => $manualSerial ? 'DCIV Manual Serial' : 'DCIV FileNo Commissioning',
                 'related_fileno' => !empty($relatedFileNumbers) ? json_encode($relatedFileNumbers) : null,
-            ]);
+                'dciv_serial_no' => $request->input('dciv_serial_no'),
+            ])->save();
 
 
                 $generatedNumbers[] = [
@@ -918,7 +1001,9 @@ class DcivGenerationController extends Controller
             ])->filter()->implode(' '));
 
             $record->created_by_name = $createdByName !== '' ? $createdByName : (string) ($record->created_by ?? 'System');
-            
+            // An INDEXED FILE (Manual) number may be corrected in the Edit form (user, 2026-12-04).
+            $record->number_editable = \App\Services\FileNumber\DcivFileRenumberService::editable($record);
+
             // Fetch related files from dciv_link
             $relatedFiles = DB::connection('sqlsrv')
                 ->table('dciv_link')
@@ -959,6 +1044,7 @@ class DcivGenerationController extends Controller
             'land_use_id' => null,
             'purpose_id' => null,
             'dciv_reason' => $record->dciv_reason ?? null,
+            'dciv_serial_no' => $record->dciv_serial_no ?? null,
             'tracking_id' => $record->tracking_id,
             'commissioning_date' => optional($record->created_at)->format('Y-m-d'),
             'commissioning_time' => optional($record->created_at)->format('H:i:s'),
@@ -1003,7 +1089,27 @@ class DcivGenerationController extends Controller
             'location' => 'required|string',
             'custom_district' => 'nullable|string|max:255',
             'reason' => 'nullable|string|max:1000',
+            'new_file_number' => 'nullable|string|max:60',
         ]);
+
+        // A corrected file number (INDEXED FILE only) moves the file to it everywhere first; the details below are then
+        // saved under the new number. The renumber runs its own short transaction (its footprint is read before it).
+        $renumbered = null;
+        $wanted = strtoupper(trim((string) ($validated['new_file_number'] ?? '')));
+        if ($wanted !== '') {
+            $current = DcivFileNo::findOrFail($id);
+            if (strcasecmp($wanted, (string) $current->full_file_number) !== 0) {
+                try {
+                    $renumbered = app(\App\Services\FileNumber\DcivFileRenumberService::class)
+                        ->renumber($current, $wanted, Auth::id(), Auth::user()->name ?? Auth::user()->email ?? 'System');
+                } catch (\Illuminate\Validation\ValidationException $e) {
+                    return response()->json(['success' => false, 'message' => collect($e->errors())->flatten()->first()], 422);
+                } catch (\Throwable $e) {
+                    Log::error('DCIV file number correction failed: ' . $e->getMessage());
+                    return response()->json(['success' => false, 'message' => 'The file number was not changed: ' . $e->getMessage()], 500);
+                }
+            }
+        }
 
         DB::connection('sqlsrv')->beginTransaction();
         try {
@@ -1031,10 +1137,13 @@ class DcivGenerationController extends Controller
                 'land_use_id' => $validated['land_use_id'] ?? $record->land_use_id,
                 'purpose_id' => $validated['purpose_id'] ?? $record->purpose_id,
                 'dciv_reason' => $validated['reason'] ?? $record->dciv_reason,
+                // Free-text attribute (not the file-number serial); deliberately unvalidated.
+                'dciv_serial_no' => $request->has('dciv_serial_no') ? $request->input('dciv_serial_no') : $record->dciv_serial_no,
             ]);
 
             // Sync with file_indexings
             FileIndexing::where('file_number', $oldFileNo)->update([
+                'dciv_serial_no' => $record->dciv_serial_no,
                 'file_title' => $validated['file_name'],
                 'plot_number' => $validated['plot_no'],
                 'tp_no' => $validated['tp_no'],
@@ -1066,11 +1175,14 @@ class DcivGenerationController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => 'Record updated successfully'
+                'message' => $renumbered
+                    ? "File number changed from {$renumbered['old_file_number']} to {$renumbered['new_file_number']} everywhere; tracking ID is now {$renumbered['new_tracking_id']}. Record updated."
+                    : 'Record updated successfully',
+                'renumbered' => $renumbered,
             ]);
         } catch (\Exception $e) {
             DB::connection('sqlsrv')->rollBack();
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+            return response()->json(['success' => false, 'message' => ($renumbered ? "The file number was changed to {$renumbered['new_file_number']}, but the other details were not saved: " : '') . $e->getMessage()], 500);
         }
     }
 
@@ -1196,42 +1308,50 @@ class DcivGenerationController extends Controller
     }
 
     /**
-     * Return EDMS files for a given DCIV file number from DCIV_Registry folder.
+     * Return EDMS files for a given DCIV file number: the EDMS upload folder (UPLOAD\DCIV_Registry) and, as well,
+     * the Blind Scan folder (BLIND_SCAN\DCIV_Registry_Raw), where e.g. LPCC-2021-404's scan sits (user 2026-11-25).
      */
     public function getEdmsFiles($fileNumber)
     {
         try {
             $fileNumber = strtoupper(trim($fileNumber));
-            $basePath = storage_path('app/public/EDMS/UPLOAD/DCIV_Registry');
-            $folderPath = $basePath . DIRECTORY_SEPARATOR . $fileNumber;
-
-            if (!is_dir($folderPath)) {
-                return response()->json(['has_files' => false, 'file_number' => $fileNumber, 'files' => []]);
-            }
+            $sources = [
+                'EDMS/UPLOAD/DCIV_Registry' => 'EDMS Upload',
+                'EDMS/BLIND_SCAN/DCIV_Registry_Raw' => 'Blind Scan',
+            ];
 
             $files = [];
-            $realBase = realpath($basePath);
+            foreach ($sources as $publicDir => $sourceLabel) {
+                $basePath = file_storage_path('app/public/' . $publicDir);
+                $folderPath = $basePath . DIRECTORY_SEPARATOR . $fileNumber;
+                $realBase = realpath($basePath);
+                if (!$realBase || !is_dir($folderPath)) {
+                    continue;
+                }
 
-            $iterator = new \RecursiveIteratorIterator(
-                new \RecursiveDirectoryIterator($folderPath, \RecursiveDirectoryIterator::SKIP_DOTS),
-                \RecursiveIteratorIterator::SELF_FIRST
-            );
+                $iterator = new \RecursiveIteratorIterator(
+                    new \RecursiveDirectoryIterator($folderPath, \RecursiveDirectoryIterator::SKIP_DOTS),
+                    \RecursiveIteratorIterator::SELF_FIRST
+                );
 
-            foreach ($iterator as $file) {
-                if ($file->isFile()) {
-                    $realPath = $file->getRealPath();
-                    // Security: ensure path stays within expected base directory
-                    if ($realBase && strpos($realPath, $realBase) !== 0) {
+                foreach ($iterator as $file) {
+                    if (!$file->isFile()) {
                         continue;
                     }
-                    $relativePath = str_replace($basePath . DIRECTORY_SEPARATOR, '', $realPath);
+                    $realPath = $file->getRealPath();
+                    // Security: ensure path stays within expected base directory
+                    if (strpos($realPath, $realBase) !== 0) {
+                        continue;
+                    }
+                    $relativePath = ltrim(substr($realPath, strlen($realBase)), '\\/');
                     $ext = strtolower(pathinfo($realPath, PATHINFO_EXTENSION));
-                    $url = asset('storage/EDMS/UPLOAD/DCIV_Registry/' . str_replace(DIRECTORY_SEPARATOR, '/', $relativePath));
+                    $url = asset('storage/' . $publicDir . '/' . implode('/', array_map('rawurlencode', preg_split('#[\\\\/]+#', $relativePath))));
                     $files[] = [
                         'name' => $file->getFilename(),
                         'url' => $url,
                         'type' => in_array($ext, ['jpg', 'jpeg', 'png', 'gif', 'webp']) ? 'image' : ($ext === 'pdf' ? 'pdf' : 'other'),
                         'ext' => $ext,
+                        'source' => $sourceLabel,
                     ];
                 }
             }

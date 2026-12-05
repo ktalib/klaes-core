@@ -64,12 +64,17 @@
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
                 <label class="block text-xs font-medium text-gray-700 mb-1">File Number <span class="text-red-500">*</span></label>
-                <div class="flex gap-2">
+                <div id="jsiFileNumberRow" class="flex gap-2">
                     <input type="text" name="file_number" id="jointInspectionFileNumber" value="" readonly class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm bg-gray-50 cursor-not-allowed" placeholder="File number from application" data-jsi-validate>
                     <button type="button" id="jsiSelectFileNumberBtn" class="hidden shrink-0 inline-flex items-center gap-1.5 px-3 py-2 bg-blue-600 text-white text-xs font-bold rounded-md hover:bg-blue-700 transition-colors shadow-sm" title="Select file number">
                         <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
                         Select
                     </button>
+                </div>
+                {{-- Conversion only: searchable list of CON- files from File Indexing. It fills
+                     the file_number field above, which is hidden in that context. --}}
+                <div id="jsiConversionFileWrapper" class="hidden">
+                    <select id="jsiConversionFileSelect" class="w-full" data-placeholder="Search Conversion (CON-) file number or title"></select>
                 </div>
                 <p id="jsiFileNumberHint" class="mt-1 text-[10px] text-gray-500">File number is locked to the current application.</p>
             </div>
@@ -328,6 +333,10 @@
                         <option value="Merger">Merger</option>
                         <option value="Private Layout">Private Layout</option>
                     </select>
+                    <div id="conversionPurposeOtherWrapper" class="hidden mt-2">
+                        <label class="block text-xs font-medium text-gray-700 mb-1">Service (Specify) <span class="text-red-500">*</span></label>
+                        <input type="text" id="conversionPurposeOther" maxlength="50" autocomplete="off" disabled class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-purple-500" placeholder="Specify service">
+                    </div>
                 </div>
                 <div id="privateLayoutWrapper" class="hidden">
                     <label class="block text-xs font-medium text-gray-700 mb-1">Private Layout Number <span class="text-red-500">*</span></label>
@@ -422,12 +431,7 @@
                 <div id="reservationDetailsWrapper" class="hidden grid grid-cols-1 md:grid-cols-4 gap-4">
                     <div>
                         <label class="block text-xs font-medium text-gray-700 mb-1">Existing Reservation <span class="text-red-500">*</span></label>
-                        <select id="conversionRightOfWay" class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-purple-500" data-jsi-validate>
-                            <option value="">Select existing reservation</option>
-                            @foreach($jsiReservations as $reservation)
-                                <option value="{{ $reservation->name }}">{{ $reservation->name }}</option>
-                            @endforeach
-                        </select>
+                        <input type="text" id="conversionRightOfWay" maxlength="1000" autocomplete="off" class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-purple-500" placeholder="Type the existing reservation on site" data-jsi-validate>
                     </div>
 
                     <div>
@@ -438,6 +442,10 @@
                                 <option value="{{ $reservation->name }}">{{ $reservation->name }}</option>
                             @endforeach
                         </select>
+                        <div id="conversionRecommendedReservationOtherWrapper" class="hidden mt-2">
+                            <label class="block text-xs font-medium text-gray-700 mb-1">Recommended Reservation (Specify) <span class="text-red-500">*</span></label>
+                            <input type="text" id="conversionRecommendedReservationOther" maxlength="1000" autocomplete="off" disabled class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-purple-500" placeholder="Specify recommended reservation">
+                        </div>
                     </div>
 
                     <div>
@@ -448,6 +456,10 @@
                                 <option value="Adequate">Adequate</option>
                                 <option value="Not Adequate">Not Adequate</option>
                             </select>
+                            <div id="recommendedCommentStatusOtherWrapper" class="hidden mt-2">
+                                <label class="block text-xs font-medium text-gray-700 mb-1">Comment (Specify) <span class="text-red-500">*</span></label>
+                                <input type="text" id="recommendedCommentStatusOther" maxlength="100" autocomplete="off" disabled class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-purple-500" placeholder="Specify comment">
+                            </div>
                         </div>
                     </div>
 
@@ -511,6 +523,36 @@
                         <div>
                             <label class="block text-[11px] font-medium text-gray-700 mb-1">Total Area Covered (m²)</label>
                             <input type="number" name="recommended_site_area" id="recommendedSiteArea" class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-purple-500" step="0.01" min="0" placeholder="Enter total area">
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            {{-- Extension (user, 2026-11-18): Yes reveals the extension's own measurement and area. --}}
+            <div class="space-y-3 border border-purple-200 rounded-md p-3 bg-white">
+                <p class="block text-xs font-medium text-gray-700">Is there an extension? <span class="text-red-500">*</span></p>
+                <div class="flex items-center space-x-4" id="hasExtensionRadioGroup">
+                    <label class="inline-flex items-center text-sm text-gray-700">
+                        <input type="radio" name="has_extension" value="1" class="text-purple-600 focus:ring-purple-500">
+                        <span class="ml-2">Yes</span>
+                    </label>
+                    <label class="inline-flex items-center text-sm text-gray-700">
+                        <input type="radio" name="has_extension" value="0" class="text-purple-600 focus:ring-purple-500">
+                        <span class="ml-2">No</span>
+                    </label>
+                </div>
+                <div id="extensionMeasurementWrapper" class="hidden space-y-2">
+                    <p class="text-xs font-medium text-gray-700">Extension Site Measurement</p>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-[11px] font-medium text-gray-700 mb-1">Dimensions (x-separated) <span class="text-red-500">*</span></label>
+                            <input type="text" id="extensionMeasurementInput" class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-purple-500" placeholder="e.g. 20x30" autocomplete="off" disabled>
+                            <input type="hidden" name="extension_site_length" id="extensionSiteLength" disabled>
+                            <input type="hidden" name="extension_site_width" id="extensionSiteWidth" disabled>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-medium text-gray-700 mb-1">Total Area Covered (m²) <span class="text-red-500">*</span></label>
+                            <input type="number" name="extension_site_area" id="extensionSiteArea" class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-purple-500" step="0.01" min="0" placeholder="Enter extension area" disabled>
                         </div>
                     </div>
                 </div>
@@ -637,6 +679,10 @@
                         @endforeach
                     @endif
                 </select>
+                <div id="jointInspectionPrevailingLandUseOtherWrapper" class="hidden mt-2">
+                    <label class="block text-xs font-medium text-gray-700 mb-1">Prevailing Land Use (Specify) <span class="text-red-500">*</span></label>
+                    <input type="text" id="jointInspectionPrevailingLandUseOther" maxlength="191" autocomplete="off" disabled class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-green-500" placeholder="Specify prevailing land use">
+                </div>
             </div>
             <div>
                 <label class="block text-xs font-medium text-gray-700 mb-1">Applied Land Use <span class="text-red-500">*</span></label>
@@ -653,6 +699,10 @@
                         <option value="Mixed Use">Mixed Use</option>
                     @endif
                 </select>
+                <div id="jointInspectionAppliedLandUseOtherWrapper" class="hidden mt-2">
+                    <label class="block text-xs font-medium text-gray-700 mb-1">Applied Land Use (Specify) <span class="text-red-500">*</span></label>
+                    <input type="text" id="jointInspectionAppliedLandUseOther" maxlength="191" autocomplete="off" disabled class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-green-500" placeholder="Specify applied land use">
+                </div>
             </div>
         </div>
 
@@ -669,6 +719,10 @@
                     <option value="obtainable">Obtainable</option>
                     <option value="not_obtainable">Not Obtainable</option>
                 </select>
+                <div id="jointInspectionComplianceOtherWrapper" class="hidden mt-2">
+                    <label class="block text-xs font-medium text-gray-700 mb-1">Compliance Status (Specify) <span class="text-red-500">*</span></label>
+                    <input type="text" id="jointInspectionComplianceOther" maxlength="191" autocomplete="off" disabled class="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-green-500" placeholder="Specify compliance status">
+                </div>
             </div>
             <div class="space-y-2">
                 <div>

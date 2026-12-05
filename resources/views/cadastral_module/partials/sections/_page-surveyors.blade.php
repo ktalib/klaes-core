@@ -25,16 +25,37 @@
     $sv = fn (string $field, $default = '') => old($field, $editing->{$field} ?? $default);
 @endphp
 
-@canDo('Cad - Records', $editing ? 'edit' : 'create')
+{{-- Add / Edit a Surveyor opens in a modal (user, 2026-10-12). It opens by itself when editing
+     (?edit=) or when a save came back with errors. --}}
+<div x-data="{ open: @js((bool) $editing || $errors->any()) }">
+@cadCan('create', 'ad_information')
+    <div style="display:flex;justify-content:flex-end;margin-bottom:16px;">
+        @if ($editing)
+            <a href="{{ route('cadastral-module.surveyors.index') }}" class="btn btn-primary"><i class="fas fa-user-plus"></i> Add a Surveyor</a>
+        @else
+            <button type="button" class="btn btn-primary" @click="open = true"><i class="fas fa-user-plus"></i> Add a Surveyor</button>
+        @endif
+    </div>
+@endcadCan
+@cadCan($editing ? 'edit' : 'create', 'ad_information')
+  <div x-show="open" x-cloak class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black bg-opacity-40 p-6"
+       @keydown.escape.window="{{ $editing ? "window.location = '" . route('cadastral-module.surveyors.index') . "'" : 'open = false' }}">
     <form method="POST"
           action="{{ $editing ? route('cadastral-module.surveyors.update', $editing) : route('cadastral-module.surveyors.store') }}"
-          class="form-container" style="margin-bottom:22px;">
+          class="form-container w-full" style="max-width:960px;margin:24px auto;">
         @csrf
         @if ($editing)
             @method('PUT')
             <input type="hidden" name="from_edit" value="1" />
         @endif
-        <div class="card-header">
+        <div class="card-header" style="position:relative;padding-right:56px;">
+            @if ($editing)
+                <a href="{{ route('cadastral-module.surveyors.index') }}" title="Close" aria-label="Close"
+                   style="position:absolute;top:14px;right:18px;font-size:22px;line-height:1;color:var(--gray-500);">&times;</a>
+            @else
+                <button type="button" @click="open = false" title="Close" aria-label="Close"
+                        style="position:absolute;top:14px;right:18px;font-size:22px;line-height:1;color:var(--gray-500);background:none;border:0;cursor:pointer;">&times;</button>
+            @endif
             <strong>{{ $editing ? 'Edit ' . $editing->full_name : 'Add a Surveyor' }}</strong>
             <span class="helper-text" style="margin:0;">
                 Only a current licence may receive an Instruction to Surveyor — the issue screen refuses otherwise.
@@ -101,11 +122,14 @@
                 <a class="btn btn-secondary" href="{{ route('cadastral-module.surveyors.index') }}">Cancel</a>
                 <button type="submit" class="btn btn-primary"><i class="fas fa-check"></i> Save Changes</button>
             @else
+                <button type="button" class="btn btn-secondary" @click="open = false">Cancel</button>
                 <button type="submit" class="btn btn-primary"><i class="fas fa-user-plus"></i> Add to the Directory</button>
             @endif
         </div>
     </form>
-@endcanDo
+  </div>
+@endcadCan
+</div>
 
 <form method="GET" class="table-toolbar">
     <div class="left">
@@ -129,6 +153,7 @@
         <table>
             <thead>
                 <tr>
+                    <th>S/N</th>
                     <th>Name</th>
                     <th>SURCON No.</th>
                     <th>Firm</th>
@@ -143,7 +168,12 @@
             <tbody>
                 @forelse ($surveyors as $surveyor)
                     <tr>
-                        <td><strong>{{ $surveyor->full_name }}</strong></td>
+                        <td>{{ $surveyors->firstItem() + $loop->index }}</td>
+                        <td><strong>{{ $surveyor->full_name }}</strong>
+                            @if (! empty($surveyor->surveyors_list_id))
+                                <div class="text-xs text-blue-700">Survey Dept staff (from Survey &gt; Surveyors)</div>
+                            @endif
+                        </td>
                         <td>{{ $surveyor->surcon_number ?: '—' }}</td>
                         <td>{{ $surveyor->firm_name ?: '—' }}</td>
                         {{-- Street, plot, district, LGA, state. --}}
@@ -157,43 +187,67 @@
                         <td>{{ optional($surveyor->licence_expires_on)->format('d M Y') ?: '—' }}</td>
                         <td>{{ $surveyor->jobs_count }}</td>
                         <td>
-                            <div class="action-icons">
-                                @canDo('Cad - Records', 'edit')
-                                    <a href="{{ route('cadastral-module.surveyors.index', ['edit' => $surveyor->id]) }}" title="Edit">
-                                        <i class="fas fa-pen"></i>
-                                    </a>
-                                @endcanDo
-                                <form method="POST" action="{{ route('cadastral-module.surveyors.update', $surveyor) }}" style="display:inline">
-                                    @csrf @method('PUT')
-                                    <input type="hidden" name="full_name" value="{{ $surveyor->full_name }}" />
-                                    <input type="hidden" name="surcon_number" value="{{ $surveyor->surcon_number }}" />
-                                    <input type="hidden" name="firm_name" value="{{ $surveyor->firm_name }}" />
-                                    <input type="hidden" name="licence_status"
-                                           value="{{ $surveyor->licence_status === 'Active' ? 'Suspended' : 'Active' }}" />
-                                    <input type="hidden" name="is_active" value="{{ $surveyor->is_active ? 1 : 0 }}" />
-                                    <button type="submit" title="{{ $surveyor->licence_status === 'Active' ? 'Suspend' : 'Reinstate' }}">
-                                        <i class="fas fa-{{ $surveyor->licence_status === 'Active' ? 'ban' : 'rotate-left' }}"></i>
-                                    </button>
-                                </form>
-
-                                @if ($surveyor->jobs_count === 0)
-                                    @canDo('Cad - Records', 'delete')
-                                        <form method="POST" action="{{ route('cadastral-module.surveyors.destroy', $surveyor) }}"
-                                              style="display:inline"
-                                              onsubmit="return confirm('Remove {{ $surveyor->full_name }} from the directory?');">
-                                            @csrf @method('DELETE')
-                                            <button type="submit" title="Remove"><i class="fas fa-trash"></i></button>
-                                        </form>
-                                    @endcanDo
-                                @endif
+                            {{-- One three-dots menu (app standard). --}}
+                            @php
+                              $svItem = 'flex items-center gap-2 w-full px-3 py-2 text-sm text-left text-gray-700 hover:bg-gray-50';
+                            @endphp
+                            <div class="inline-block text-left" x-data="{ open: false, top: 0, left: 0 }" @keydown.escape.window="open = false">
+                                <button type="button" x-ref="btn" title="Actions" aria-label="Actions"
+                                        @click.stop="const r = $refs.btn.getBoundingClientRect(); top = r.bottom + 4; left = Math.max(8, r.right - 224); open = !open"
+                                        class="inline-flex items-center justify-center w-8 h-8 rounded-full text-gray-600 hover:bg-gray-100">
+                                    <i data-lucide="more-vertical" class="w-5 h-5"></i>
+                                </button>
+                                <div x-show="open" x-cloak @click.outside="open = false" @scroll.window="open = false"
+                                     :style="'top:' + top + 'px; left:' + left + 'px'"
+                                     class="fixed z-50 w-56 rounded-lg border border-gray-200 bg-white shadow-lg py-1">
+                                    @if ($surveyor->jobs_count)
+                                        <a href="{{ route('cadastral-module.survey-jobs.index', ['q' => $surveyor->full_name]) }}" class="{{ $svItem }}">
+                                            <i data-lucide="list" class="w-4 h-4 text-gray-500"></i> View jobs ({{ $surveyor->jobs_count }})
+                                        </a>
+                                    @endif
+                                    @if (! empty($surveyor->surveyors_list_id))
+                                        {{-- Copied from the Survey staff list (SurveyStaffSync): edited there, so the next sync keeps it. --}}
+                                        <a href="{{ route('survey-module.records.surveyors.index', ['edit' => $surveyor->surveyors_list_id]) }}" class="{{ $svItem }}">
+                                            <i data-lucide="external-link" class="w-4 h-4 text-gray-500"></i> Edit in Survey
+                                        </a>
+                                    @else
+                                    @cadCan('edit', 'ad_information')
+                                        <a href="{{ route('cadastral-module.surveyors.index', ['edit' => $surveyor->id]) }}" class="{{ $svItem }}">
+                                            <i data-lucide="pencil" class="w-4 h-4 text-gray-500"></i> Edit
+                                        </a>
+                                    @endcadCan
+                                    @endif
+                                    <form method="POST" action="{{ route('cadastral-module.surveyors.update', $surveyor) }}">
+                                        @csrf @method('PUT')
+                                        <input type="hidden" name="full_name" value="{{ $surveyor->full_name }}" />
+                                        <input type="hidden" name="surcon_number" value="{{ $surveyor->surcon_number }}" />
+                                        <input type="hidden" name="firm_name" value="{{ $surveyor->firm_name }}" />
+                                        <input type="hidden" name="licence_status"
+                                               value="{{ $surveyor->licence_status === 'Active' ? 'Suspended' : 'Active' }}" />
+                                        <input type="hidden" name="is_active" value="{{ $surveyor->is_active ? 1 : 0 }}" />
+                                        <button type="submit" class="{{ $svItem }}">
+                                            <i data-lucide="{{ $surveyor->licence_status === 'Active' ? 'ban' : 'rotate-ccw' }}" class="w-4 h-4 text-gray-500"></i>
+                                            {{ $surveyor->licence_status === 'Active' ? 'Suspend' : 'Reinstate' }}
+                                        </button>
+                                    </form>
+                                    @if ($surveyor->jobs_count === 0 && empty($surveyor->surveyors_list_id))
+                                        @canDo('Cad - Records', 'delete')
+                                            <form method="POST" action="{{ route('cadastral-module.surveyors.destroy', $surveyor) }}"
+                                                  onsubmit="return confirm('Remove {{ $surveyor->full_name }} from the directory?');">
+                                                @csrf @method('DELETE')
+                                                <button type="submit" class="{{ $svItem }} text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i> Remove</button>
+                                            </form>
+                                        @endcanDo
+                                    @endif
+                                </div>
                             </div>
                         </td>
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="9" style="text-align:center;padding:28px;color:var(--gray-500);">
+                        <td colspan="10" style="text-align:center;padding:28px;color:var(--gray-500);">
                             <i class="fas fa-users" style="font-size:24px;display:block;margin-bottom:8px;opacity:.4;"></i>
-                            The directory is empty. Add a surveyor using the form above.
+                            The directory is empty. Add one with the Add a Surveyor button.
                         </td>
                     </tr>
                 @endforelse

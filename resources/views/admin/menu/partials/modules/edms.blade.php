@@ -108,17 +108,32 @@
               <i data-lucide="folder-minus" class="h-3.5 w-3.5 text-emerald-400"></i>
               <span>Indexing Duplicates</span>
             </a>
+            <a href="{{route('moved-transactions.index')}}"
+              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('moved-transactions.*') ? 'active' : '' }}">
+              <i data-lucide="file-output" class="h-3.5 w-3.5 text-emerald-400"></i>
+              <span>Moved Transactions</span>
+            </a>
             {{-- <a href="#"
               class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 opacity-60 cursor-not-allowed pointer-events-none">
               <i data-lucide="file-search" class="h-3.5 w-3.5 text-emerald-400"></i>
               <span>File Indexing Assistant (old)</span>
             </a> --}}
 
+            {{-- Supervisor Monitor: indexers for the day, each one's files folded under the name. Removed
+                 2026-11-01 for Activity Monitoring, restored 2026-11-16 (user could not find the list). --}}
             @if($hasRole('Indexing Activity Log'))
               <a href="{{route('fileindexing.activity-log')}}"
                 class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('fileindexing.activity-log') ? 'active' : '' }}">
                 <i data-lucide="activity" class="h-3.5 w-3.5 text-emerald-400"></i>
-                <span>Indexing Activity Log</span>
+                <span>Supervisor Monitor</span>
+              </a>
+            @endif
+            {{-- Indexing piece-rate pay: indexers' own progress & earnings (admins: any indexer's). --}}
+            @if(\App\Http\Controllers\IndexingPay\IndexingEarningsController::canSeeProgress(auth()->user()))
+              <a href="{{ route('indexing-earnings.me') }}"
+                class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('indexing-earnings.me') ? 'active' : '' }}">
+                <i data-lucide="wallet" class="h-3.5 w-3.5 text-emerald-400"></i>
+                <span>My Earnings</span>
               </a>
             @endif
           </div>
@@ -181,6 +196,7 @@
         </a>
       @endif
 
+
       <!-- e. Scanning -->
       @if($hasRole('Scanning'))
         <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
@@ -221,7 +237,7 @@
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="documentPageTypes">
           <a href="{{route('pagetyping.index')}}"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('pagetyping.index') ? 'active' : '' }}">
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('pagetyping.index') && request('url') !== 'ptmore' ? 'active' : '' }}">
             <i data-lucide="type" class="h-3.5 w-3.5 text-emerald-400"></i>
             <span>PageTyping</span>
           </a>
@@ -252,14 +268,16 @@
         </div>
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="edmsUpdate">
-          <a href="/scanning?url=scmore"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
+          {{-- from=dms keeps these under DMS: the same screens are on Land's sidebar, which
+               otherwise claims the URL and opens the page under Land. --}}
+          <a href="/scanning?url=scmore&from=dms"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('scanning') && request()->query('url') === 'scmore' && request()->query('from') === 'dms' ? 'active' : '' }}">
             <i data-lucide="scan-line" class="h-3.5 w-3.5 text-emerald-400"></i>
             <span>Scan More</span>
           </a>
 
-          <a href="/pagetyping?url=ptmore"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
+          <a href="/pagetyping?url=ptmore&from=dms"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('pagetyping') && request()->query('url') === 'ptmore' && request()->query('from') === 'dms' ? 'active' : '' }}">
             <i data-lucide="file-text" class="h-3.5 w-3.5 text-emerald-400"></i>
             <span>Type More</span>
           </a>

@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\LandsOneStopShop;
 
+use App\Support\OssOwnershipFilter;
+
 use App\Rules\NigerianPhone;
 
 use App\Http\Controllers\Controller;
@@ -9,6 +11,7 @@ use App\Models\Billing;
 use App\Models\LandRecommendation;
 use App\Models\LandsOneStopShopApplication;
 use App\Models\StreetName;
+use App\Services\ApplicantContactResolver;
 use App\Services\Pra\PraRecordService;
 use App\Services\Pra\RofoPraSyncer;
 use App\Support\OssRecommendationLocation;
@@ -271,6 +274,7 @@ class ApplicationController extends Controller
                 $q->where('oa.system_source', 'OSSOPCHANGEOFNAME');
             })
             ->when($isNoChangeOfNamePage, function ($q) {
+                $q->whereRaw(OssOwnershipFilter::noChangeSql('oa.file_no'));
                 $q->where(function ($sub) {
                     $sub->whereNull('oa.system_source')
                         ->orWhere('oa.system_source', '!=', 'OSSOPCHANGEOFNAME');
@@ -309,6 +313,7 @@ class ApplicationController extends Controller
         if ($isChangeOfNamePage) {
             $cardCountsQuery->where('system_source', 'OSSOPCHANGEOFNAME');
         } elseif ($isNoChangeOfNamePage) {
+            $cardCountsQuery->whereRaw(OssOwnershipFilter::noChangeSql('oss_applications.file_no'));
             $cardCountsQuery->where(function ($sub) {
                 $sub->whereNull('system_source')
                     ->orWhere('system_source', '!=', 'OSSOPCHANGEOFNAME');
@@ -328,6 +333,7 @@ class ApplicationController extends Controller
         // still represented on the Total Records card even if it has no category card.
         $cardTotalQuery = LandsOneStopShopApplication::query();
         if ($isNoChangeOfNamePage) {
+            $cardTotalQuery->whereRaw(OssOwnershipFilter::noChangeSql('oss_applications.file_no'));
             $cardTotalQuery->where(function ($sub) {
                 $sub->whereNull('system_source')
                     ->orWhere('system_source', '!=', 'OSSOPCHANGEOFNAME');
@@ -344,6 +350,7 @@ class ApplicationController extends Controller
         if ($isChangeOfNamePage) {
             $dailyQuery->where('system_source', 'OSSOPCHANGEOFNAME');
         } elseif ($isNoChangeOfNamePage) {
+            $dailyQuery->whereRaw(OssOwnershipFilter::noChangeSql('oss_applications.file_no'));
             $dailyQuery->where(function ($sub) {
                 $sub->whereNull('system_source')
                     ->orWhere('system_source', '!=', 'OSSOPCHANGEOFNAME');
@@ -737,6 +744,22 @@ class ApplicationController extends Controller
             ]);
         });
 
+        // Applicant phone and address: what FC / FEFR saved, where the application has
+        // none. Looked up once for the whole page rather than per row.
+        $contacts = app(ApplicantContactResolver::class)->forFiles($records->getCollection()->pluck('file_no'));
+        foreach ($records->getCollection() as $record) {
+            $contact = $contacts[ApplicantContactResolver::key($record->file_no)] ?? null;
+            if (!$contact) {
+                continue;
+            }
+            $record->phone = trim((string) $record->phone) !== '' ? $record->phone : $contact['phone'];
+            foreach (['address', 'residential_address', 'correspondence_address'] as $field) {
+                if (trim((string) $record->{$field}) === '') {
+                    $record->{$field} = $contact['address'];
+                }
+            }
+        }
+
         if ($request->query('format') === 'json') {
             $columns = [
                 ['key' => 'sn', 'label' => 'S/N'],
@@ -961,10 +984,29 @@ class ApplicationController extends Controller
         unset($data['occupancy_permit'], $data['has_occupancy_permit'], $data['op_from_record']);
 
         $data = \App\Support\OpSerial::guard($data, $record->getAttributes());
-        DB::connection('sqlsrv')->transaction(function () use ($record, $data, $request) {
+        $oldApplicant = trim((string) $record->applicant_name);
+        $oldPlanNo = trim((string) $record->plan_no);
+        DB::connection('sqlsrv')->transaction(function () use ($record, $data, $request, $oldApplicant, $oldPlanNo) {
             $record->update($data);
+            // The applicant is the file's title: a renamed file is renamed on its other records too (2026-11-19).
+            $newApplicant = trim((string) ($data['applicant_name'] ?? ''));
+            if ($newApplicant !== '' && $newApplicant !== $oldApplicant) {
+                app(\App\Services\FileTitleSync::class)->apply([(string) ($record->file_no ?? '')], $newApplicant);
+            }
+            // Plan No. is the file's TP No.: a corrected one reaches its other records too (2026-11-19).
+            $newPlanNo = trim((string) ($data['plan_no'] ?? ''));
+            if ($newPlanNo !== '' && $newPlanNo !== $oldPlanNo) {
+                app(\App\Services\FileTpSync::class)->apply([(string) ($record->file_no ?? '')], $newPlanNo);
+            }
             $this->syncOccupancyPermitToPra($request, (string) ($record->file_no ?? ''));
             $this->syncApplicationOpSerial($record, $request, true);
+            // The file's cadastral cases keep their own copy of title / plot / district / LGA (2026-11-19).
+            app(\App\Services\CadastralDept\CadastralCaseSync::class)->sync((string) ($record->file_no ?? ''), [
+                'file_title' => $data['applicant_name'] ?? null,
+                'plot_no' => $data['plot_no'] ?? null,
+                'district' => $data['district'] ?? null,
+                'lga' => $data['lga'] ?? null,
+            ]);
         });
 
         return response()->json([
@@ -1108,7 +1150,8 @@ class ApplicationController extends Controller
 
         $rates = $billRates[$type] ?? $billRates['residential'];
 
-        $refId = $this->generateOssBillRefId();
+        // KLAES REV-M: the bill's reference is its Bill Ref ID, issued by Bill Master.
+        $refId = \App\Services\Billing\BillRef::next(\App\Services\Billing\BillRef::SYSTEM);
 
         $bill = Billing::create([
             'Change_of_Name' => $rates['Change_of_Name'],
@@ -1122,6 +1165,9 @@ class ApplicationController extends Controller
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+
+        // KLAES REV-M: the same bill in Bill Master, unpaid there until paid under REV-M.
+        app(\App\Services\Billing\Modules\OssBillMirror::class)->sync($bill);
 
         return response()->json([
             'success' => true,
@@ -1698,6 +1744,13 @@ class ApplicationController extends Controller
             ->orderByDesc('id')
             ->first();
 
+        // The modal carries no phone field, so the phone reaches the RofO from here. It
+        // fills blanks only: a phone already on the recommendation stays.
+        $contact = app(ApplicantContactResolver::class)->forApplication($fileRef);
+        $applicantPhone = trim((string) ($existing->applicant_phone ?? '')) !== ''
+            ? $existing->applicant_phone
+            : NigerianPhone::normalize($contact['phone']);
+
         // No serial is minted here, or anywhere else in OSS.
         //
         // land_rofo_serial_no holds the SECURITY PAPER CODE: a real sheet drawn
@@ -1731,7 +1784,9 @@ class ApplicationController extends Controller
             'recommendation' => (string) ($validated['director_reasons'] ?? ''),
             'land_use' => (string) ($validated['purpose'] ?? ''),
             'application_date' => $validated['application_date'] ?? null,
-            'applicant_address' => $validated['applicant_address'] ?? null,
+            'applicant_address' => collect([$validated['applicant_address'] ?? null, $existing->applicant_address ?? null, $contact['address']])
+                ->first(fn ($value) => trim((string) $value) !== ''),
+            'applicant_phone' => $applicantPhone,
             'updated_by' => Auth::id(),
         ];
 
@@ -2304,6 +2359,10 @@ class ApplicationController extends Controller
                 'district' => data_get($opRecord, 'district'),
                 'lga' => $lgaValue,
                 'land_use' => $validated['land_use'] ?? data_get($opRecord, 'land_use'),
+                'address' => $validated['residence_address'] ?? null,
+                'phone_no' => $validated['phone'] ?? null,
+                // Required on a change-of-name row; without it this mirror failed outright.
+                'op_serial_number' => $validated['op_serial_number'] ?? data_get($opRecord, 'op_serial_number'),
                 // Both halves of the OSS gate in MlsCommissioningOssApplicationService:
                 // OSS entry point, and OP-backed via the "OP " sub_source prefix.
                 // Without both it would be filed as a plain generator record and never
@@ -2732,6 +2791,9 @@ class ApplicationController extends Controller
                         'land_use' => $resolvedLandUse,
                         'purpose' => $purpose,
                         'is_updated' => 1,
+                        // The indexing row needs its own prop_id too; this raw insert bypasses the model hook.
+                        'prop_id' => $ffrFirstPraPropId ?: app(\App\Services\PropertyIdAllocationService::class)
+                            ->resolveOwnPropId($sourceFileNo),
                         'created_by' => $userId,
                         'updated_by' => $userId,
                         'created_at' => $now,
@@ -2919,6 +2981,8 @@ class ApplicationController extends Controller
                 'district' => data_get($motherOpRecord, 'district'),
                 'lga' => $resolvedLga ?: data_get($motherOpRecord, 'lga'),
                 'land_use' => $resolvedLandUse ?: data_get($motherOpRecord, 'land_use'),
+                'address' => $address ?: null,
+                'phone_no' => $phoneNo ?: null,
                 // A change-of-name row must carry its OP serial (OpSerialSourceResolver);
                 // without it every FEFR capture's mirror failed and the file never
                 // reached Applications -> Change of Ownership.
@@ -3311,6 +3375,8 @@ class ApplicationController extends Controller
                 'district' => null,
                 'lga' => $lga ?: null,
                 'land_use' => $landUse ?: null,
+                // Required on a change-of-name row; without it this mirror failed outright.
+                'op_serial_number' => $opSerialNumber,
                 'system_sub_type' => \App\Support\OssOpCommissionFilter::OSS,
                 'sub_source' => 'OP Change of Ownership',
                 'created_at' => now(),
@@ -4136,6 +4202,12 @@ class ApplicationController extends Controller
             'party_1_phone',
             'party_2_phone',
         ]) ?? trim((string) ($indexingRow->idx_phone ?? '')));
+        // The application form fills blanks from what FC / FEFR saved.
+        $contact = app(ApplicantContactResolver::class)->forFiles([$fileNumber])[ApplicantContactResolver::key($fileNumber)]
+            ?? ['phone' => null, 'address' => null];
+        if (trim($phone) === '') {
+            $phone = (string) ($contact['phone'] ?? '');
+        }
         $purpose = strtoupper((string) ($this->firstFilledValue($row, ['purpose', 'transaction_type', 'instrument_type']) ?? ''));
         $tpNo = strtoupper((string) ($this->firstFilledValue($row, ['tp_no', 'tpNo']) ?? ($idx($indexingRow, 'idx_tp_no') ?: $fnr($fileNumberRow, 'tp_no'))));
 
@@ -4158,6 +4230,7 @@ class ApplicationController extends Controller
                 'registration_number' => $registrationNo,
                 'op_serial_number' => $opSerialNo,
                 'phone' => $phone,
+                'address' => (string) ($contact['address'] ?? ''),
                 'purpose' => $purpose,
                 'customer_type' => strtoupper(trim((string) (($indexingRow->applicant_customer_type ?? '') ?: ($mlsRow->mls_customer_type ?? '')))),
                 'has_transfer_of_title' => $hasTransferOfTitle,
@@ -4176,6 +4249,9 @@ class ApplicationController extends Controller
                 'op_land_use'          => $opLandUse,
                 'grantor'              => $opGrantor,
                 'grantee'              => $opGrantee,
+                // A ToT hangs off this OP, so its Grantee (the original allottee) is read-only.
+                'op_grantee_fixed'     => $opRecordId > 0
+                    && !empty(\App\Support\OpAllottee::transferParty1Names('pra', $opRecordId, $opPropId)),
                 'transaction_date'     => $opTxnDate,
                 'deed_serial_no'       => $opDeedSerial,
                 'deed_page_no'         => $opDeedPage,
@@ -4561,6 +4637,21 @@ class ApplicationController extends Controller
         $vol = $updates['volumeNo'] ?? null;
         if ($serial !== null && $page !== null && $vol !== null) {
             $updates['regNo'] = $serial . '/' . $page . '/' . $vol;
+        }
+
+        // With a Transfer of Title on it, the OP's Grantee is the original allottee.
+        // Clerks typed the new owner into this box, overwriting the allottee on dozens
+        // of OPs; refuse that, but let a Grantee be corrected to the ToT's Party 1.
+        if (isset($updates['Grantee'])) {
+            $transferParty1 = \App\Support\OpAllottee::transferParty1Names('pra', $recordId, $source->prop_id ?? null);
+            $submitted = \App\Support\OpAllottee::norm($updates['Grantee']);
+            $stored = \App\Support\OpAllottee::norm(($source->Grantee ?? '') ?: ($source->party_2 ?? ''));
+            if ($transferParty1 && $stored !== '' && $submitted !== $stored && !in_array($submitted, $transferParty1, true)) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'occupancy_permit.grantee' => 'This OP already has a Transfer of Title, so its Grantee stays the original allottee ('
+                        . $stored . '). The new owner belongs on the Transfer of Title, not the OP.',
+                ]);
+            }
         }
 
         if (empty($updates)) {

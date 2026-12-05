@@ -150,23 +150,37 @@
                     <table class="w-full text-sm">
                         <thead>
                             <tr class="text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-slate-50/80">
-                                <th class="px-4 py-3 text-left">S/N</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap"><input type="checkbox" class="pu-batch-all h-3.5 w-3.5 mr-1.5 align-middle rounded border-slate-300 text-violet-600" aria-label="Select all on this page">S/N</th>
                                 <th class="px-4 py-3 text-left">Applicant</th>
                                 <th class="px-4 py-3 text-left whitespace-nowrap">File No</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap">New FileNo(s)</th>
                                 <th class="px-4 py-3 text-left">File Title</th>
                                 <th class="px-4 py-3 text-left">Plots</th>
                                 <th class="px-4 py-3 text-left">Location</th>
                                 <th class="px-4 py-3 text-left">Source</th>
                                 <th class="px-4 py-3 text-left">Date</th>
+                                <th class="px-4 py-3 text-left">Created By</th>
                                 <th class="px-4 py-3 text-center">Actions</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
+                            @php
+                                // File numbers each application produced once commissioned.
+                                $newFileNos = app(\App\Services\ParcelUpdateNewFiles::class)
+                                    ->forApplications($records, 'Separation', fn ($r) => [$r->file_no]);
+                            @endphp
                             @forelse($records as $record)
+                                @php
+                                    // Same conditions as this row's menu: KAMMA until approved;
+                                    // reject while open; approve also needs the Master JSI.
+                                    $batchOpen = !in_array($record->status, ['approved', 'rejected', 'commissioned'], true);
+                                    $batchKammaDone = strcasecmp(trim((string) ($record->knupda_status ?? '')), 'Approved') === 0;
+                                @endphp
                                 <tr>
-                                    <td class="px-4 py-3 font-mono text-xs text-slate-400">{{ $records->firstItem() + $loop->index }}</td>
+                                    <td class="px-4 py-3 font-mono text-xs text-slate-400 whitespace-nowrap">@include('deeds.parcel_update.partials.batch_check', ['canKnupda' => !$batchKammaDone, 'canApprove' => $batchOpen && ($jsiCleared[$record->id] ?? false), 'canReject' => $batchOpen]){{ $records->firstItem() + $loop->index }}</td>
                                     <td class="px-4 py-3 text-slate-700 font-bold">{{ $record->applicant_name ?: '—' }}</td>
                                     <td class="px-4 py-3 font-bold text-slate-700 whitespace-nowrap">{{ $record->file_no }}</td>
+                                    @include('deeds.parcel_update.partials.new_file_nos_cell', ['newFiles' => $newFileNos[$record->id] ?? [], 'newFilesFrom' => $record->file_no])
                                     <td class="px-4 py-3 text-slate-600">{{ $record->file_title }}</td>
                                     <td class="px-4 py-3 text-slate-600">{{ $record->num_plots }}</td>
                                     <td class="px-4 py-3 text-slate-600 text-xs">
@@ -186,6 +200,7 @@
                                         </span>
                                     </td>
                                     <td class="px-4 py-3 text-slate-500 text-xs">{{ $record->created_at->format('M d, Y') }}</td>
+                                    <td class="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">@include('deeds.parcel_update.partials.created_by_cell', ['userId' => $record->captured_by])</td>
                                     <td class="px-4 py-3 text-center">
                                         <div class="relative inline-block text-left" id="dropdown-{{ $record->id }}">
                                             <button type="button" onclick="toggleDropdown({{ $record->id }})" class="p-2 hover:bg-slate-100 text-slate-600 rounded-full transition">
@@ -287,8 +302,9 @@
                                                     @endif
                                                 </div>
                                                 <div class="py-1">
-                                                    @if($record->status === 'approved')
-                                                        <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50" title="Approved applications cannot be deleted">
+                                                    @php $delBlocked = \App\Services\ParcelUpdateMasterDelete::commissionedReason('separation', $record); @endphp
+                                                    @if($record->status === 'approved' || $delBlocked)
+                                                        <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50" title="{{ $delBlocked ?: 'Approved applications cannot be deleted' }}">
                                                             <i data-lucide="trash-2" class="w-4 h-4 text-slate-300"></i> Delete
                                                         </button>
                                                     @else
@@ -296,6 +312,7 @@
                                                             <i data-lucide="trash-2" class="w-4 h-4"></i> Delete
                                                         </button>
                                                     @endif
+                                                    @include('deeds.parcel_update.partials.master_delete_item', ['mdType' => 'separation', 'mdRecord' => $record])
                                                 </div>
                                             </div>
                                         </div>
@@ -303,7 +320,7 @@
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="9" class="px-4 py-10 text-center text-slate-400">No records found.</td>
+                                    <td colspan="11" class="px-4 py-10 text-center text-slate-400">No records found.</td>
                                 </tr>
                             @endforelse
                         </tbody>
@@ -334,6 +351,9 @@
 
             <form id="create-form" class="flex-1 overflow-y-auto p-8">
                 @csrf
+                {{-- Which sidebar raised it: the form posts to a bare route URL, so
+                     without this field every capture was stamped Deeds. --}}
+                <input type="hidden" name="mode" value="{{ \App\Support\ParcelUpdateSource::normalise(request('mode')) }}">
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
                     <div class="md:col-span-1">
                         <label class="block text-xs font-bold text-slate-600 uppercase mb-2">File No <span class="text-red-500">*</span></label>
@@ -400,6 +420,7 @@
                                         <select name="location_details[1][street_name]" id="loc_street_name" onchange="toggleOtherInput(this); updateLocationPreview(1)" class="searchable-select w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-sm">
                                             <option value="">Select Street</option>
                                             @foreach($streetNames as $street)
+                                                @continue(in_array(strtolower(trim((string) $street->name)), ['other', 'others'], true))
                                                 <option value="{{ $street->name }}">{{ strtoupper($street->name) }}</option>
                                             @endforeach
                                             <option value="OTHER">OTHER</option>
@@ -411,6 +432,7 @@
                                         <select name="location_details[1][district]" id="loc_district" onchange="toggleOtherInput(this); updateLocationPreview(1)" class="searchable-select w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-sm">
                                             <option value="">Select District</option>
                                             @foreach($districts as $district)
+                                                @continue(in_array(strtolower(trim((string) $district->name)), ['other', 'others'], true))
                                                 <option value="{{ $district->name }}">{{ strtoupper($district->name) }}</option>
                                             @endforeach
                                             <option value="OTHER">OTHER</option>
@@ -679,7 +701,6 @@
     function updateLocationPreview(index) {
         const card = document.getElementById(`location_card_${index}`);
         if (!card) return;
-        const plot  = card.querySelector(`[name="location_details[${index}][plot_no]"]`)?.value  || '';
         const house = card.querySelector(`[name="location_details[${index}][house_no]"]`)?.value || '';
         let street  = card.querySelector(`[name="location_details[${index}][street_name]"]`)?.value || '';
         if (street.toUpperCase() === 'OTHER') street = card.querySelector(`[name="location_details[${index}][street_name_other]"]`)?.value || 'OTHER';
@@ -688,7 +709,6 @@
         const lga   = card.querySelector(`[name="location_details[${index}][lga]"]`)?.value   || '';
         const state = card.querySelector(`[name="location_details[${index}][state]"]`)?.value || '';
         const parts = [];
-        if (plot)     parts.push(plot);
         if (house)    parts.push(`House No. ${house}`);
         if (street)   parts.push(street);
         if (district) parts.push(district);
@@ -766,7 +786,8 @@
             if (result.success) {
                 const data = result.data;
                 Swal.fire({
-                    title: 'KAMMA Handshake',
+                    title: 'KAMMA/Physical Planning Handshake',
+                    allowOutsideClick: false, // typed input: a stray click must not discard it
                     html: `
                         <div class="text-left text-sm space-y-4 p-2">
                             <div class="bg-blue-50/50 rounded-2xl p-4 border border-blue-100 space-y-4">
@@ -775,14 +796,14 @@
                                     <div><label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">Application Fee (NGN)</label><input type="text" id="view_knupda_fee_input" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm font-bold bg-white" value="${data.knupda_fee || '0.00'}" readonly></div>
                                 </div>
                                 <div>
-                                    <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">KAMMA Approval</label>
+                                    <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">KAMMA/Physical Planning Approval</label>
                                     <div class="flex items-center gap-4 mt-2">
                                         <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="knupda_status" value="Approved" ${data.knupda_status === 'Approved' ? 'checked' : ''} class="w-4 h-4 text-emerald-600"><span class="text-xs font-medium text-slate-700">Approve</span></label>
                                         <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="knupda_status" value="Declined" ${data.knupda_status === 'Declined' ? 'checked' : ''} class="w-4 h-4 text-red-600"><span class="text-xs font-medium text-slate-700">Decline</span></label>
                                     </div>
                                 </div>
-                                <div><label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">Remarks</label><textarea id="knupda_remarks_input" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm bg-white" rows="2" placeholder="KAMMA feedback...">${data.knupda_remarks || ''}</textarea></div>
-                                <button onclick="saveKnupda(${data.id})" class="w-full py-2.5 bg-blue-600 text-white rounded-xl text-[10px] font-black uppercase hover:bg-blue-700 transition shadow-lg shadow-blue-500/20">Update KAMMA Status</button>
+                                <div><label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">Remarks</label><textarea id="knupda_remarks_input" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm bg-white" rows="2" placeholder="KAMMA/Physical Planning feedback...">${data.knupda_remarks || ''}</textarea></div>
+                                <button onclick="saveKnupda(${data.id})" class="w-full py-2.5 bg-blue-600 text-white rounded-xl text-[10px] font-black uppercase hover:bg-blue-700 transition shadow-lg shadow-blue-500/20">Update KAMMA/Physical Planning Status</button>
                             </div>
                         </div>`,
                     width: 500,
@@ -808,10 +829,10 @@
             });
             const result = await response.json();
             if (result.success) {
-                await Swal.fire({ icon: 'success', title: 'Updated', text: 'KAMMA status updated successfully.', timer: 1500, showConfirmButton: false });
+                await Swal.fire({ icon: 'success', title: 'Updated', text: 'KAMMA/Physical Planning status updated successfully.', timer: 1500, showConfirmButton: false });
                 location.reload();
             } else {
-                Swal.fire('Error', 'Failed to update KAMMA status', 'error');
+                Swal.fire('Error', 'Failed to update KAMMA/Physical Planning status', 'error');
             }
         } catch (error) {
             Swal.fire('Error', 'An error occurred', 'error');
@@ -861,6 +882,7 @@
     async function openApprovalDecision(id, canApprove = true) {
         const result = await Swal.fire({
             title: 'Approval decision',
+            allowOutsideClick: false, // typed input: a stray click must not discard it
             text: canApprove ? 'Choose whether to approve or reject this application.' : 'The Master JSI is not approved, so only rejection is available.',
             input: 'radio',
             inputOptions: canApprove ? { approve: 'Approve', reject: 'Reject' } : { reject: 'Reject' },
@@ -910,6 +932,7 @@
     async function rejectRecord(id) {
         const { value: reason } = await Swal.fire({
             title: 'Reject Application',
+            allowOutsideClick: false, // typed input: a stray click must not discard it
             input: 'textarea',
             inputLabel: 'Reason for rejection',
             inputPlaceholder: 'Enter reason here...',
@@ -1034,4 +1057,15 @@
         if (window.GlobalFileNoModal) GlobalFileNoModal.init();
     });
 </script>
+
+@include('deeds.parcel_update.partials.batch_decisions', [
+    'batchLabel' => 'Plot Separation',
+    'batchRoutes' => [
+        'knupda' => route('plot-separation.knupda', '__ID__'),
+        'approve' => route('plot-separation.approve', '__ID__'),
+        'reject' => route('plot-separation.reject', '__ID__'),
+    ],
+])
+@include('partials.decommissioned_before', ['dbSource' => '#file_no'])
+@include('deeds.parcel_update.partials.master_delete_script')
 @endsection

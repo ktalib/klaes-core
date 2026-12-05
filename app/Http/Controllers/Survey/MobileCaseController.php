@@ -10,6 +10,7 @@ use App\Models\Survey\SurveyProject;
 use App\Models\User;
 use App\Services\LoginOtpService;
 use App\Support\AddressBuilder;
+use App\Support\SurveyMobileApps;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
@@ -28,13 +29,15 @@ class MobileCaseController extends CaseController
     /** Modules that may use the field register; the route gate maps survey-module.* to the first. */
     private const MODULES = ['Survey - Records', 'Supper Admin'];
 
-    public function loginForm()
+    public function loginForm(Request $r)
     {
+        // Each field app opens this page with ?app=<key> (SurveyMobileApps).
+        SurveyMobileApps::remember($r->query('app'));
         if (Auth::check()) {
-            return redirect()->route('survey-module.mobile.index');
+            return redirect(SurveyMobileApps::home());
         }
 
-        return view('survey_module.mobile.login');
+        return view('survey_module.mobile.login', ['app' => SurveyMobileApps::get()]);
     }
 
     /**
@@ -48,6 +51,7 @@ class MobileCaseController extends CaseController
             'identifier' => 'required|string',
             'password'   => 'required|string',
         ]);
+        SurveyMobileApps::remember($r->input('app'));
 
         $identifier = trim($r->input('identifier'));
         $user = User::where('username', $identifier)->orWhere('email', $identifier)->first();
@@ -69,7 +73,7 @@ class MobileCaseController extends CaseController
                 ->withErrors(['identifier' => 'Your account does not have access to the Survey module.']);
         }
 
-        $r->session()->put('url.intended', route('survey-module.mobile.index'));
+        $r->session()->put('url.intended', SurveyMobileApps::home());
 
         $otp = app(LoginOtpService::class);
         if ($otp->requiredFor($user)) {
@@ -85,11 +89,12 @@ class MobileCaseController extends CaseController
 
     public function logout(Request $r)
     {
+        $app = SurveyMobileApps::fromRequest($r);
         Auth::logout();
         $r->session()->invalidate();
         $r->session()->regenerateToken();
 
-        return redirect()->route('survey-module.mobile.login');
+        return redirect()->route('survey-module.mobile.login', ['app' => $app]);
     }
 
     /**
@@ -138,7 +143,8 @@ class MobileCaseController extends CaseController
             ->paginate(12)
             ->withQueryString();
 
-        $projects = SurveyProject::where('status', 'Active')
+        // New projects only (user, 2026-11-18): the dashboard's projects open a new farm.
+        $projects = SurveyProject::where('status', 'Active')->newInKlaes()
             ->withCount('cases')
             ->orderBy('name')
             ->limit(12)
@@ -154,6 +160,8 @@ class MobileCaseController extends CaseController
 
         $case = new SurveyCompCase([
             'survey_project_id'   => $project?->id,
+            'survey_project_surveyor_id' => $r->old('survey_project_surveyor_id', $r->query('allocation')),
+            'portion_no'          => $r->old('portion_no', $r->query('portion')),
             'scheme_type'         => $project?->scheme_type,
             'purpose'             => $project?->purpose,
             'status'              => self::STATUS_DRAFT,
@@ -176,10 +184,43 @@ class MobileCaseController extends CaseController
         // The field register always starts a case as a draft; Save & Submit moves it on.
         $r->merge(['status' => self::STATUS_DRAFT]);
 
-        [$case, $msg, $error] = $this->registerCase($r);
+        // Offline sync (2026-10-25): the phone sends its own id for the case, so a sync that is
+        // retried after a dropped connection finds the case it already saved.
+        $uuid = mb_substr(trim((string) $r->input('client_uuid', '')), 0, 40) ?: null;
+        if ($uuid && ($done = SurveyCompCase::where('client_uuid', $uuid)->first())) {
+            return $this->stored($r, $done, "Farm Assessment {$done->case_ref} was already saved.", false);
+        }
+
+        try {
+            [$case, $msg, $error] = $this->registerCase($r);
+        } catch (\Illuminate\Database\QueryException $e) {
+            if ($uuid && ($done = SurveyCompCase::where('client_uuid', $uuid)->first())) {
+                return $this->stored($r, $done, "Farm Assessment {$done->case_ref} was already saved.", false);
+            }
+            throw $e;
+        }
+        if ($uuid) $case->forceFill(['client_uuid' => $uuid])->save();
+
+        return $this->stored($r, $case, $msg, $error);
+    }
+
+    /** The answer to a save: JSON for the offline sync, a redirect for the form. */
+    private function stored(Request $r, SurveyCompCase $case, string $msg, bool $error)
+    {
+        if ($r->expectsJson()) {
+            return response()->json([
+                'ok'       => true,
+                'id'       => $case->id,
+                'case_ref' => $case->case_ref,
+                'message'  => $msg,
+                'warning'  => $error,
+                'photos'   => route('survey-module.mobile.cases.photos.store', [$case, 'app' => SurveyMobileApps::current()]),
+                'redirect' => SurveyMobileApps::home(),
+            ]);
+        }
 
         return redirect()
-            ->route('survey-module.mobile.index')
+            ->route('survey-module.mobile.index', ['app' => SurveyMobileApps::current()])
             ->with($error ? 'error' : 'success', $msg)
             ->with('saved_ref', $case->case_ref)
             ->with('saved_id', $case->id);
@@ -188,7 +229,7 @@ class MobileCaseController extends CaseController
     /** Read-only case card. Editing stays on the desktop register. */
     public function show(SurveyCompCase $case)
     {
-        $case->load(['project', 'beneficiaries', 'trees']);
+        $case->load(['project', 'beneficiaries', 'trees', 'photos']);
 
         return view('survey_module.mobile.case_show', [
             'case'      => $case,
@@ -202,10 +243,10 @@ class MobileCaseController extends CaseController
     /** Send a complete draft for review, from the case card. */
     public function submit(Request $r, SurveyCompCase $case)
     {
-        $back = redirect()->route('survey-module.mobile.cases.show', $case);
+        $back = redirect()->route('survey-module.mobile.cases.show', [$case, 'app' => SurveyMobileApps::current()]);
 
         if (! $this->owns($case)) {
-            return $back->with('error', 'Only the officer who registered this case can submit it from here.');
+            return $back->with('error', 'Only the officer who registered this Farm Assessment can submit it from here.');
         }
         if ($case->status !== self::STATUS_DRAFT) {
             return $back->with('error', "{$case->case_ref} is not a draft, so there is nothing to submit.");
@@ -215,6 +256,7 @@ class MobileCaseController extends CaseController
         }
 
         $case->update(['status' => self::STATUS_REVIEW]);
+        $this->tellFarmers($case);
 
         return $back->with('success', "{$case->case_ref} submitted. It is now Pending Review.");
     }

@@ -48,6 +48,16 @@ class InstrumentRegistrationService
             $next = $this->nextFromVault($vault);
             ['volume' => $volume, 'page' => $page, 'serial' => $serial] = $next;
 
+            // Checked under the vault lock, before anything is written, so a
+            // blocked registration neither saves nor burns a number.
+            if ($clash = $this->registrationNumberClash($vaultName, $next)) {
+                Log::warning("Vault [{$vaultName}] blocked at {$next['formatted']}: already held by deed_registrations #{$clash->id} ({$clash->fileno})", [
+                    'user_id' => Auth::id(),
+                ]);
+
+                throw new \RuntimeException($this->clashBlockMessage($vaultName, $next, $clash));
+            }
+
             $vaultUpdate = [
                 'current_volume' => $volume,
                 'current_page' => $page,
@@ -233,8 +243,11 @@ class InstrumentRegistrationService
         // exists to prevent - and it would have shown a Land Registration
         // preview under the Deeds rules, so the number an officer was promised
         // and the number the capture burned would disagree.
+        $next = $this->nextFromVault($vault);
+
         return array_merge(
-            $this->nextFromVault($vault),
+            $next,
+            $this->clashGuardStatus($vaultName, $next),
             [
                 'deeds_date' => date('d F Y'), // e.g., 12 February 2026
                 'deeds_time' => date('g:i A'), // e.g., 8:22 PM
@@ -491,6 +504,118 @@ class InstrumentRegistrationService
         return "{$prefix}/{$year}/{$random}";
     }
 
+    /*
+    |--------------------------------------------------------------------------
+    | Clash guard (config instrument_workflow.registration.clash_guard)
+    |--------------------------------------------------------------------------
+    |
+    | A guarded vault refuses to issue a number that a live registration of the
+    | same vault already holds, and warns as its volume nears a volume that is
+    | already occupied. Deed of Assignment needs it because staff once gave a
+    | wrong volume and 1/1/76-4/4/76 were registered and printed while the
+    | register was still in volume 73; the register must stop at volume 76 so
+    | the Registry can decide, rather than print those numbers a second time.
+    */
+
+    public function clashGuarded(string $vaultName): bool
+    {
+        $guarded = (array) config('instrument_workflow.registration.clash_guard.vaults', []);
+
+        foreach ($guarded as $name) {
+            if (strcasecmp(trim((string) $name), trim($vaultName)) === 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Live registrations of this vault in one volume, optionally at one serial. */
+    private function vaultRegistrationsIn(string $vaultName, int $volume, ?int $serial = null)
+    {
+        $query = DB::connection('sqlsrv')->table('deed_registrations')
+            ->where('volume_no', $volume)
+            ->where(function ($q) {
+                $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
+            })
+            ->select('id', 'fileno', 'instrument_type', 'registration_number', 'serial_no', 'deeds_date', 'data')
+            ->orderByRaw('TRY_CAST(serial_no AS int)');
+
+        if ($serial !== null) {
+            $query->where('serial_no', $serial);
+        }
+
+        return $query->get()->filter(function ($row) use ($vaultName) {
+            $opType = null;
+            if (stripos((string) $row->instrument_type, 'Occupancy Permit') !== false && !empty($row->data)) {
+                $opType = json_decode($row->data)->op_type ?? null;
+            }
+
+            return strcasecmp($this->resolveVaultName((string) $row->instrument_type, $opType), $vaultName) === 0;
+        })->values();
+    }
+
+    /** The registration already holding this number in a guarded vault, or null. */
+    public function registrationNumberClash(string $vaultName, array $next): ?object
+    {
+        if (!$this->clashGuarded($vaultName) || empty($next['volume']) || empty($next['serial'])) {
+            return null;
+        }
+
+        return $this->vaultRegistrationsIn($vaultName, (int) $next['volume'], (int) $next['serial'])->first();
+    }
+
+    public function clashBlockMessage(string $vaultName, array $next, object $clash): string
+    {
+        $held = $this->vaultRegistrationsIn($vaultName, (int) $next['volume']);
+        $range = $held->count() > 1
+            ? $held->first()->registration_number . ' to ' . $held->last()->registration_number
+            : $clash->registration_number;
+        $date = $clash->deeds_date ? date('j M Y', strtotime($clash->deeds_date)) : 'an earlier date';
+
+        return "Registration is paused for {$vaultName}: the next number {$next['formatted']} is already held by "
+            . "file {$clash->fileno} (registered {$date}). Volume {$next['volume']} already contains {$range}. "
+            . 'Contact the Registry administrator to resolve the volume before registering.';
+    }
+
+    /**
+     * Guard state for the preview: blocked when the next number is taken,
+     * warning when the volume is about to roll into an occupied volume.
+     *
+     * @return array{blocked:bool, block_message:?string, warning:?string}
+     */
+    public function clashGuardStatus(string $vaultName, array $next): array
+    {
+        $status = ['blocked' => false, 'block_message' => null, 'warning' => null];
+
+        if (!$this->clashGuarded($vaultName) || empty($next['volume'])) {
+            return $status;
+        }
+
+        if ($clash = $this->registrationNumberClash($vaultName, $next)) {
+            $status['blocked'] = true;
+            $status['block_message'] = $this->clashBlockMessage($vaultName, $next, $clash);
+
+            return $status;
+        }
+
+        // Deeds roll at 300 (see nextFromVault); numbers left including the next one.
+        $left = 300 - (int) $next['serial'] + 1;
+        $warnWithin = (int) config('instrument_workflow.registration.clash_guard.warn_within', 20);
+
+        if ($left <= $warnWithin) {
+            $ahead = $this->vaultRegistrationsIn($vaultName, (int) $next['volume'] + 1);
+            if ($ahead->isNotEmpty()) {
+                $status['warning'] = "Volume {$next['volume']} has {$left} number(s) left. Volume " . ((int) $next['volume'] + 1)
+                    . ' already contains ' . $ahead->first()->registration_number
+                    . ($ahead->count() > 1 ? ' to ' . $ahead->last()->registration_number : '')
+                    . "; {$vaultName} registration will stop when it reaches them. Inform the Registry administrator.";
+            }
+        }
+
+        return $status;
+    }
+
     /**
      * The next number a vault row would issue — pure arithmetic, no writes.
      *
@@ -634,9 +759,12 @@ class InstrumentRegistrationService
             return ['vault' => $vaultName, 'configured' => false];
         }
 
+        $next = $this->nextFromVault($vault);
+
         return array_merge(
             ['vault' => $vaultName, 'configured' => true],
-            $this->nextFromVault($vault)
+            $next,
+            $this->clashGuardStatus($vaultName, $next)
         );
     }
 
@@ -909,105 +1037,105 @@ class InstrumentRegistrationService
             return $result;
         }
 
-        Log::info("Propagating party_2 name update for {$fileNo}", [
+        // RECORD ONLY (user, 2026-11-17). A Deed of Assignment / Gift / Power of Attorney
+        // never renames the file: file_indexings.file_title, fileNumber.FileName,
+        // customers/entities staging and mls_file_no keep the name they have. The new
+        // holder is only written to file_indexing_history (old_name = the title on the
+        // file, new_name = the grantee). Until 2026-11-17 this method overwrote all of
+        // those columns; the history rows from before then are real renames.
+        Log::info("Recording party_2 name for {$fileNo} (file title not changed)", [
             'instrument_type' => $instrumentType,
             'new_name' => $party2Name
         ]);
 
         // An instrument may be registered against a temporary "(T)" number while the file's
         // core records are keyed to the base number (file_indexings holds the "(T)" in
-        // temp_file_no, not file_number) — or the reverse. Matching the literal number alone
-        // silently updated ZERO rows for every deed filed under a "(T)", leaving the file
-        // title showing the previous owner. Match all variants of the same physical file.
+        // temp_file_no, not file_number) — or the reverse. Match all variants of the same
+        // physical file.
         $fileNoVariants = $this->fileNumberVariants($fileNo);
 
-        // Every table the file title is mirrored to: name column, the columns that can
-        // hold the file number, and whether the table has an updated_at to stamp.
+        // Where the file's title is read from, in order: name column and the columns that
+        // can hold the file number. The first table with a row is the one recorded against.
         $targets = [
-            'file_indexings'    => ['file_title', ['file_number', 'mls_file_no', 'temp_file_no'], true],
-            'customers_staging' => ['customer_name', ['file_number'], true],
-            'entities_staging'  => ['entity_name', ['file_number'], true],
-            'fileNumber'        => ['FileName', ['mlsfNo', 'kangisFileNo', 'NewKANGISFileNo'], false],
-            'mls_file_no'       => ['file_name', ['full_file_number', 'old_fileno'], true],
+            'file_indexings' => ['file_title', ['file_number', 'mls_file_no', 'temp_file_no']],
+            'fileNumber'     => ['FileName', ['mlsfNo', 'kangisFileNo', 'NewKANGISFileNo']],
+            'mls_file_no'    => ['file_name', ['full_file_number', 'old_fileno']],
         ];
 
+        $result['title_changed'] = false;
+        $result['recorded'] = false;
+
         try {
-            return DB::transaction(function () use ($targets, $fileNoVariants, $fileNo, $instrumentType, $party2Name, $context, &$result) {
-                $conn = DB::connection('sqlsrv');
-                $logChanges = Schema::connection('sqlsrv')->hasTable('file_indexing_history');
-                $matched = 0;
-                $affected = 0;
-                $changes = [];
+            $conn = DB::connection('sqlsrv');
+            $logChanges = Schema::connection('sqlsrv')->hasTable('file_indexing_history');
+            $matched = 0;
+            $records = [];
 
-                foreach ($targets as $table => [$nameColumn, $keyColumns, $hasUpdatedAt]) {
-                    $rows = $conn->table($table)
-                        ->where(function ($q) use ($keyColumns, $fileNoVariants) {
-                            foreach ($keyColumns as $column) {
-                                $q->orWhereIn($column, $fileNoVariants);
-                            }
-                        })
-                        ->get(['id', $nameColumn]);
+            foreach ($targets as $table => [$nameColumn, $keyColumns]) {
+                $rows = $conn->table($table)
+                    ->where(function ($q) use ($keyColumns, $fileNoVariants) {
+                        foreach ($keyColumns as $column) {
+                            $q->orWhereIn($column, $fileNoVariants);
+                        }
+                    })
+                    ->orderBy('id')
+                    ->get(['id', $nameColumn]);
 
-                    $matched += $rows->count();
+                if ($rows->isEmpty()) {
+                    continue;
+                }
 
-                    // file_indexings is the primary source of the old name for feedback
-                    if ($table === 'file_indexings' && $rows->isNotEmpty()) {
-                        $result['old_name'] = $rows->first()->{$nameColumn};
-                    }
+                $matched += $rows->count();
+                $result['old_name'] = $rows->first()->{$nameColumn};
 
-                    // Only rows whose name actually differs are rewritten and logged, so
-                    // a re-registration does not bury the real previous owner in history.
-                    $changed = $rows->filter(fn ($row) => trim((string) $row->{$nameColumn}) !== $party2Name);
-                    if ($changed->isEmpty()) {
+                foreach ($rows as $row) {
+                    if (trim((string) $row->{$nameColumn}) === $party2Name) {
                         continue;
                     }
-
-                    $payload = [$nameColumn => $party2Name];
-                    if ($hasUpdatedAt) {
-                        $payload['updated_at'] = now();
-                    }
-
-                    $affected += $conn->table($table)
-                        ->whereIn('id', $changed->pluck('id')->all())
-                        ->update($payload);
-
-                    foreach ($changed as $row) {
-                        $changes[] = [
-                            'file_number' => $fileNo,
-                            'table_name' => $table,
-                            'record_id' => $row->id,
-                            'old_name' => $row->{$nameColumn},
-                            'new_name' => $party2Name,
-                            'instrument_type' => $instrumentType,
-                            'deed_registration_id' => $context['deed_registration_id'] ?? null,
-                            'instrument_capture_id' => $context['instrument_capture_id'] ?? null,
-                            'source' => $context['source'] ?? null,
-                            'changed_by' => Auth::id(),
-                            'created_at' => now(),
-                        ];
-                    }
-                }
-
-                if ($logChanges && $changes) {
-                    $conn->table('file_indexing_history')->insert($changes);
-                } elseif ($changes) {
-                    Log::warning('file_indexing_history table missing; title history not recorded', [
-                        'changes' => $changes,
-                    ]);
-                }
-
-                // Report the truth: matching nothing is a silent failure, not a sync.
-                $result['rows_matched'] = $matched;
-                $result['rows_updated'] = $affected;
-                $result['synced'] = $matched > 0;
-                if ($matched === 0) {
-                    Log::warning('syncPartyNames matched no core records', [
-                        'file_no_variants' => $fileNoVariants,
+                    $records[] = [
+                        'file_number' => $fileNo,
+                        'table_name' => $table,
+                        'record_id' => $row->id,
+                        'old_name' => $row->{$nameColumn},
                         'new_name' => $party2Name,
-                    ]);
+                        'instrument_type' => $instrumentType,
+                        'deed_registration_id' => $context['deed_registration_id'] ?? null,
+                        'instrument_capture_id' => $context['instrument_capture_id'] ?? null,
+                        'source' => substr(($context['source'] ?? 'registration') . ':recorded', 0, 30),
+                        'changed_by' => Auth::id(),
+                        'created_at' => now(),
+                    ];
                 }
-                return $result;
-            });
+                break;
+            }
+
+            if ($records && $logChanges) {
+                // A re-save of the same deed must not add the same name again.
+                $records = array_values(array_filter($records, fn ($r) => !$conn->table('file_indexing_history')
+                    ->where('table_name', $r['table_name'])
+                    ->where('record_id', $r['record_id'])
+                    ->where('new_name', $r['new_name'])
+                    ->where('source', 'like', '%:recorded')
+                    ->exists()));
+                if ($records) {
+                    $conn->table('file_indexing_history')->insert($records);
+                }
+                $result['recorded'] = true;
+            } elseif ($records) {
+                Log::warning('file_indexing_history table missing; new holder not recorded', [
+                    'records' => $records,
+                ]);
+            }
+
+            $result['rows_matched'] = $matched;
+            $result['rows_updated'] = 0;
+            if ($matched === 0) {
+                Log::warning('syncPartyNames matched no core records', [
+                    'file_no_variants' => $fileNoVariants,
+                    'new_name' => $party2Name,
+                ]);
+            }
+            return $result;
         } catch (\Exception $e) {
             Log::error("Failed to sync party names for {$fileNo}: " . $e->getMessage());
             // We return the result as is if it fails (or rethrow if critical)

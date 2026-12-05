@@ -69,6 +69,7 @@ class UserController extends Controller
         'user_level' => ['user_level'],
         'staff_type' => ['staff_type_category'],
         'created_at' => ['created_at'],
+        'details_updated_at' => ['details_updated_at'],
     ];
 
     private const PER_PAGE_OPTIONS = [10, 25, 50, 100];
@@ -80,30 +81,35 @@ class UserController extends Controller
         $PageTitle = __('User');
         $PageDescription = __('User List');
 
-        $parentId = parentId();
-        $currentUser = Auth::user();
-        // Some long-standing administrator accounts (including System Admin #2)
-        // have type "Management" but carry the actual whole-system grant in
-        // assign_role. Looking only at type made the User List show that account
-        // only its parent's users. Honour either representation of the admin role.
-        $assignedRoles = collect(explode(',', (string) ($currentUser->assign_role ?? '')))
-            ->map(fn ($role) => trim($role))
-            ->filter();
-        $hasSystemUserAccess = $currentUser && (
-            in_array(strtolower(trim((string) $currentUser->type)), ['super admin', 'owner'], true)
-            || $assignedRoles->contains(fn ($role) => strcasecmp($role, self::SUPPER_ADMIN_ROLE) === 0)
-        );
-        $shouldFilterByParent = !empty($parentId) && $currentUser && !$hasSystemUserAccess;
-
-        $scope = function () use ($shouldFilterByParent, $parentId) {
-            return User::query()->when($shouldFilterByParent, function ($query) use ($parentId) {
-                $query->where('parent_id', $parentId);
-            });
-        };
+        $scope = fn () => $this->visibleUsersQuery();
 
         $activeTab = $request->query('tab') === 'mlpp' ? 'mlpp' : 'mdc';
 
         $search = trim((string) $request->query('search', ''));
+
+        // Department filter (Change Request 22102026, item 19): e.g. all Cadastral staff.
+        $departments = Department::where('is_active', 1)->orderBy('name')->get(['id', 'name']);
+        $departmentId = (int) $request->query('department', 0);
+        // MDC users are not filtered by department, so the filter only applies on the MLPP tab.
+        if ($activeTab === 'mdc' || !$departments->contains('id', $departmentId)) {
+            $departmentId = 0;
+        }
+
+        // Unit filter on the MDC tab (user, 2026-11-05): an MDC user's unit is their
+        // work station (PRA, File Indexing, Page Typing...). The list is the configured
+        // stations plus any other value MDC users hold, matched ignoring case/spaces.
+        $unitOptions = $activeTab === 'mdc' ? $this->mdcUnitOptions($scope) : [];
+        $unit = trim((string) $request->query('unit', ''));
+        if ($activeTab !== 'mdc' || ($unit !== self::UNIT_NOT_SET && !array_key_exists(mb_strtolower($unit), $unitOptions))) {
+            $unit = '';
+        }
+        $unitFilter = function ($query) use ($unit) {
+            if ($unit === self::UNIT_NOT_SET) {
+                $query->whereRaw("LTRIM(RTRIM(ISNULL([work_station], ''))) = ''");
+            } elseif ($unit !== '') {
+                $query->whereRaw('LOWER(LTRIM(RTRIM([work_station]))) = ?', [mb_strtolower($unit)]);
+            }
+        };
 
         $sort = $request->query('sort', 'name');
         if (!array_key_exists($sort, self::SORTABLE_COLUMNS)) {
@@ -137,11 +143,17 @@ class UserController extends Controller
                 'man_hours_per_day',
                 'staff_type_category',
                 'created_at',
+                // Users list: Created By / Updated By / Date Updated (2026-11-15).
+                'created_by',
+                'updated_by',
+                'details_updated_at',
                 'parent_id',
                 'is_active',
             ])
             ->with(['department:id,name'])
             ->whereRaw(self::TAB_PREDICATES[$activeTab])
+            ->when($departmentId, fn ($query) => $query->where('department_id', $departmentId))
+            ->tap($unitFilter)
             ->when($search !== '', function ($query) use ($search) {
                 $like = '%' . $search . '%';
                 $query->where(function ($match) use ($like) {
@@ -178,11 +190,21 @@ class UserController extends Controller
             ->first()
             ->getAttributes();
 
+        $mdcCount = $unit !== ''
+            ? $scope()->whereRaw(self::TAB_PREDICATES['mdc'])->tap($unitFilter)->count()
+            : null;
+
         $tabCounts = (array) $scope()
             ->selectRaw('SUM(CASE WHEN ' . self::TAB_PREDICATES['mdc'] . ' THEN 1 ELSE 0 END) as mdc')
-            ->selectRaw('SUM(CASE WHEN ' . self::TAB_PREDICATES['mlpp'] . ' THEN 1 ELSE 0 END) as mlpp')
+            ->selectRaw(
+                'SUM(CASE WHEN ' . self::TAB_PREDICATES['mlpp'] . ($departmentId ? ' AND [department_id] = ?' : '') . ' THEN 1 ELSE 0 END) as mlpp',
+                $departmentId ? [$departmentId] : []
+            )
             ->first()
             ->getAttributes();
+        if ($mdcCount !== null) {
+            $tabCounts['mdc'] = $mdcCount;
+        }
 
         return view('user.index', compact(
             'users',
@@ -190,12 +212,207 @@ class UserController extends Controller
             'tabCounts',
             'activeTab',
             'search',
+            'departments',
+            'departmentId',
+            'unit',
+            'unitOptions',
             'sort',
             'direction',
             'perPage',
             'PageTitle',
             'PageDescription'
-        ) + ['perPageOptions' => self::PER_PAGE_OPTIONS]);
+        ) + ['perPageOptions' => self::PER_PAGE_OPTIONS, 'unitNotSet' => self::UNIT_NOT_SET]);
+    }
+
+    /**
+     * Rows for the MLPP tab's Export modal (exports.records_export_modal): MLPP staff by
+     * department, then unit, with the date onboarded and first / last login. A user's
+     * unit is their work station, as on the MDC tab's Unit filter. Filters: search,
+     * status = department name, start_date / end_date on the date onboarded.
+     */
+    public function mlppDepartmentUnitReport(Request $request)
+    {
+        $this->authorizeModule(self::MODULE, 'view');
+
+        $users = $this->mlppReportRows($request);
+        $loggedIn = $users->filter(fn ($user) => !empty($user->first_login))->count();
+        // Logins before the log's first entry were never recorded.
+        $loginLogStart = DB::connection('sqlsrv')->table('user_activity_logs')->min('login_time');
+        $dateTime = fn ($value) => $value ? \Illuminate\Support\Carbon::parse($value)->format('d M Y, H:i') : '';
+        // Everything in full caps (user, 2026-11-10), except the email, which keeps its exact form.
+        $caps = fn ($value) => mb_strtoupper(preg_replace('/\s+/u', ' ', trim((string) $value)));
+
+        return response()->json([
+            'success' => true,
+            'columns' => [
+                ['key' => 'sn', 'label' => 'S/N', 'pdfWidth' => 10],
+                ['key' => 'department', 'label' => 'Department', 'pdfWidth' => 26],
+                ['key' => 'unit', 'label' => 'Unit', 'pdfWidth' => 30],
+                ['key' => 'name', 'label' => 'Name', 'pdfWidth' => 36],
+                ['key' => 'username', 'label' => 'Username', 'pdfWidth' => 28],
+                ['key' => 'email', 'label' => 'Email'],
+                ['key' => 'phone', 'label' => 'Phone', 'pdfWidth' => 22, 'wrap' => false],
+                ['key' => 'onboarded', 'label' => 'Date Onboarded', 'pdfWidth' => 20],
+                ['key' => 'first_login', 'label' => 'First Login', 'pdfWidth' => 26],
+                ['key' => 'last_login', 'label' => 'Last Login', 'pdfWidth' => 26],
+                ['key' => 'status', 'label' => 'Status', 'pdfWidth' => 14],
+            ],
+            'data' => $users->values()->map(fn ($user, $index) => [
+                'sn' => $index + 1,
+                'department' => $caps($user->department_name),
+                // Users are not mapped to their proper unit yet (user, 2026-11-10): the work
+                // station is not the unit, so the column shows "-" until that mapping exists.
+                'unit' => '-',
+                'name' => $caps($user->first_name . ' ' . $user->last_name),
+                'username' => $caps($user->username),
+                'email' => $user->email,
+                'phone' => $user->phone_number,
+                'onboarded' => $caps($user->created_at ? $user->created_at->format('d M Y') : ''),
+                'first_login' => $caps($dateTime($user->first_login) ?: 'Never'),
+                'last_login' => $caps($dateTime($user->last_login)),
+                'status' => $user->is_active ? 'ACTIVE' : 'INACTIVE',
+            ]),
+            'summary' => array_values(array_filter([
+                ['Have logged in', $loggedIn],
+                ['Never logged in', $users->count() - $loggedIn],
+                ['Inactive', $users->filter(fn ($user) => !$user->is_active)->count()],
+                $loginLogStart ? ['Logins recorded from', \Illuminate\Support\Carbon::parse($loginLogStart)->format('d M Y')] : null,
+            ])),
+        ]);
+    }
+
+    private function visibleUsersQuery()
+    {
+        $parentId = parentId();
+        $currentUser = Auth::user();
+        $assignedRoles = collect(explode(',', (string) ($currentUser->assign_role ?? '')))
+            ->map(fn ($role) => trim($role))
+            ->filter();
+        $hasSystemUserAccess = $currentUser && (
+            in_array(strtolower(trim((string) $currentUser->type)), ['super admin', 'owner'], true)
+            || $assignedRoles->contains(fn ($role) => strcasecmp($role, self::SUPPER_ADMIN_ROLE) === 0)
+        );
+
+        return User::query()->when(!empty($parentId) && $currentUser && !$hasSystemUserAccess, function ($query) use ($parentId) {
+            $query->where('users.parent_id', $parentId);
+        });
+    }
+
+    private const MLPP_NO_DEPARTMENT = 'No department';
+    private const MLPP_NO_UNIT = 'No unit set';
+
+    /**
+     * MLPP users for the Export modal, filtered and ordered by department, then unit
+     * (case variants of a name are one), then name. "No department" / "No unit set" go last.
+     */
+    private function mlppReportRows(Request $request): \Illuminate\Support\Collection
+    {
+        $reportUserIds = $this->visibleUsersQuery()
+            ->whereRaw(self::TAB_PREDICATES['mlpp'])
+            ->select('users.id');
+
+        $loginStats = DB::connection('sqlsrv')->table('user_activity_logs')
+            ->select('user_id')
+            ->selectRaw('MIN(login_time) as first_login, MAX(login_time) as last_login')
+            ->whereNotNull('login_time')
+            ->whereIn('user_id', $reportUserIds)
+            ->groupBy('user_id');
+
+        $users = $this->visibleUsersQuery()
+            ->leftJoin('departments as report_department', 'users.department_id', '=', 'report_department.id')
+            ->leftJoinSub($loginStats, 'report_logins', function ($join) {
+                $join->on('report_logins.user_id', '=', 'users.id');
+            })
+            ->whereRaw(self::TAB_PREDICATES['mlpp'])
+            ->select([
+                'users.id',
+                'users.first_name',
+                'users.last_name',
+                'users.username',
+                'users.email',
+                'users.phone_number',
+                'users.created_at',
+                'users.is_active',
+                'report_logins.first_login',
+                'report_logins.last_login',
+            ])
+            ->selectRaw("LTRIM(RTRIM(ISNULL(report_department.name, ''))) as department_name")
+            ->selectRaw("LTRIM(RTRIM(ISNULL(users.work_station, ''))) as unit_name")
+            ->orderBy('users.first_name')
+            ->orderBy('users.last_name')
+            ->orderBy('users.id')
+            ->get();
+
+        foreach ($users as $user) {
+            $user->department_name = $user->department_name !== '' ? $user->department_name : self::MLPP_NO_DEPARTMENT;
+            $user->unit_name = $user->unit_name !== '' ? $user->unit_name : self::MLPP_NO_UNIT;
+        }
+
+        $department = mb_strtolower(trim((string) $request->query('status', '')));
+        $search = trim((string) $request->query('search', ''));
+        $date = fn ($key) => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $request->query($key)) ? $request->query($key) : null;
+        $startDate = $date('start_date');
+        $endDate = $date('end_date');
+
+        $noDepartment = mb_strtolower(self::MLPP_NO_DEPARTMENT);
+
+        return $users
+            ->when($department !== '', fn ($rows) => $rows->filter(fn ($user) => mb_strtolower($user->department_name) === $department))
+            ->when($startDate, fn ($rows) => $rows->filter(fn ($user) => $user->created_at && $user->created_at->format('Y-m-d') >= $startDate))
+            ->when($endDate, fn ($rows) => $rows->filter(fn ($user) => $user->created_at && $user->created_at->format('Y-m-d') <= $endDate))
+            ->when($search !== '', fn ($rows) => $rows->filter(function ($user) use ($search) {
+                $haystack = implode(' ', [$user->first_name, $user->last_name, $user->username, $user->email, $user->phone_number]);
+
+                return mb_stripos($haystack, $search) !== false;
+            }))
+            ->sort(function ($a, $b) use ($noDepartment) {
+                $key = fn ($user) => [
+                    mb_strtolower($user->department_name) === $noDepartment,
+                    mb_strtolower($user->department_name),
+                    // No unit in the sort while the Unit column shows "-" (2026-11-10).
+                    mb_strtolower(trim($user->first_name . ' ' . $user->last_name)),
+                    $user->id,
+                ];
+
+                return $key($a) <=> $key($b);
+            })
+            ->values();
+    }
+
+    /** The Unit filter's value for MDC users with no work station. */
+    private const UNIT_NOT_SET = '__none';
+
+    /**
+     * Units for the MDC tab's filter: lower-cased name => [label, count]. The configured
+     * work stations come first in their configured order, then any other value MDC users
+     * hold. Case/space variants of one name are one option.
+     */
+    private function mdcUnitOptions(\Closure $scope): array
+    {
+        $counts = $scope()
+            ->whereRaw(self::TAB_PREDICATES['mdc'])
+            ->whereRaw("LTRIM(RTRIM(ISNULL([work_station], ''))) <> ''")
+            ->selectRaw('LTRIM(RTRIM([work_station])) as unit, COUNT(*) as total')
+            ->groupByRaw('LTRIM(RTRIM([work_station]))')
+            ->toBase()
+            ->get();
+
+        $options = [];
+        foreach (array_keys($this->workStationOptions()) as $label) {
+            $options[mb_strtolower($label)] = ['label' => $label, 'count' => 0];
+        }
+        $extra = [];
+        foreach ($counts as $row) {
+            $key = mb_strtolower((string) $row->unit);
+            if (isset($options[$key])) {
+                $options[$key]['count'] += (int) $row->total;
+            } else {
+                $extra[$key] = ['label' => $row->unit, 'count' => ($extra[$key]['count'] ?? 0) + (int) $row->total];
+            }
+        }
+        uasort($extra, fn ($a, $b) => strcasecmp($a['label'], $b['label']));
+
+        return $options + $extra;
     }
 
 
@@ -475,6 +692,7 @@ class UserController extends Controller
                     $user->profile = 'avatar.png';
                 }
 
+                $user->created_by = Auth::id(); // Users list: Created By
                 $user->save();
                 defaultTemplate($user->id);
 
@@ -640,7 +858,8 @@ class UserController extends Controller
                  | and an unused column costs nothing next to an irreversible schema change.
                  */
                 $user->dfr_permissions = isset($request->dfr_permissions) ? implode(',', $request->dfr_permissions) : null;
-                $user->fr_permissions = $request->input('fr_permissions') === 'SCB' ? 'SCB' : null;
+                $user->fr_permissions = in_array($request->input('fr_permissions'), ['SCB', 'ARCHIVE', 'KANGIS'], true) ? $request->input('fr_permissions') : null;
+                $user->created_by = Auth::id(); // Users list: Created By
                 $user->save();
 
                 $this->syncModulePermissions($request, $user, $isSupperAdmin, $grantedModules);
@@ -789,10 +1008,11 @@ class UserController extends Controller
                 if ($request->filled('password')) {
                     $user->password = Hash::make($request->password);
                 }
+                $user->updated_by = Auth::id(); $user->details_updated_at = now(); // Users list: Updated By / Date Updated
                 $user->save();
                 $this->notifyAccountUpdate($user);
 
-                return redirect()->route('users.index')->with('success', 'User successfully updated.');
+                return redirect()->to($this->usersListReturnUrl($request))->with('success', 'User successfully updated.');
             } else {
                 $shiftOptions = array_keys(config('attendance.shifts', []));
                 $shiftRule = ['nullable', 'string'];
@@ -930,20 +1150,52 @@ class UserController extends Controller
                 // See store(): user_actions is dead and is no longer written. Leaving the
                 // stored value alone means editing a user does not quietly erase it either.
                 $user->dfr_permissions = isset($request->dfr_permissions) ? implode(',', $request->dfr_permissions) : null;
-                $user->fr_permissions = $request->input('fr_permissions') === 'SCB' ? 'SCB' : null;
+                $user->fr_permissions = in_array($request->input('fr_permissions'), ['SCB', 'ARCHIVE', 'KANGIS'], true) ? $request->input('fr_permissions') : null;
                 if ($request->filled('password')) {
                     $user->password = Hash::make($request->password);
                 }
                 $this->applyProfileUpload($request, $user);
                 $this->applyProfileRemoval($request, $user);
+                $user->updated_by = Auth::id(); $user->details_updated_at = now(); // Users list: Updated By / Date Updated
                 $user->save();
 
                 $this->syncModulePermissions($request, $user, $isSupperAdmin, $grantedModules);
 
                 $this->notifyAccountUpdate($user);
 
-                return redirect()->route('users.index')->with('success', 'User successfully updated.');
+                return redirect()->to($this->usersListReturnUrl($request))->with('success', 'User successfully updated.');
             }
+    }
+
+    /**
+     * Where Save on the Edit User card lands: the users list exactly as it was when the card
+     * opened (search, tab, department, sort, page), so the officer does not search for the
+     * same user again (user, 2026-11-17). Only a users-list URL on this site is accepted;
+     * anything else falls back to the plain list.
+     */
+    private function usersListReturnUrl(Request $request): string
+    {
+        $fallback = route('users.index');
+
+        foreach ([(string) $request->input('return_to', ''), (string) $request->headers->get('referer', '')] as $candidate) {
+            if ($candidate === '') {
+                continue;
+            }
+
+            $parts = parse_url($candidate);
+            if ($parts === false) {
+                continue;
+            }
+
+            $sameHost = !isset($parts['host']) || strcasecmp($parts['host'], $request->getHost()) === 0;
+            $path = rtrim($parts['path'] ?? '', '/');
+
+            if ($sameHost && $path === rtrim(parse_url($fallback, PHP_URL_PATH) ?: '/users', '/')) {
+                return $fallback . (isset($parts['query']) && $parts['query'] !== '' ? '?' . $parts['query'] : '');
+            }
+        }
+
+        return $fallback;
     }
 
 
@@ -1074,6 +1326,28 @@ class UserController extends Controller
         $user->save();
 
         return redirect()->route('users.index')->with('success', __('User successfully suspended.'));
+    }
+
+    /**
+     * "Generate OTP" (row action menu): a sign-in code for $user, shown to the admin to read
+     * to the officer. The same gate as Suspend; the rules live in LoginOtpService.
+     */
+    public function generateLoginOtp(User $user)
+    {
+        $this->authorizeModule(self::MODULE, 'edit');
+
+        $result = app(\App\Services\LoginOtpService::class)->issueByAdmin($user, Auth::user());
+
+        return response()->json([
+            'success' => $result['issued'],
+            'message' => $result['message'],
+            'data' => [
+                'code' => $result['code'],
+                'expiresIn' => $result['expires_in'],
+                'name' => $user->name,
+                'username' => $user->username,
+            ],
+        ], $result['issued'] ? 200 : 422)->header('Cache-Control', 'no-store');
     }
 
     public function unsuspend(User $user)

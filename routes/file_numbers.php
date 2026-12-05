@@ -58,6 +58,9 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'file-numbers'], func
     Route::get('/consolidation-report', [FileNumberController::class, 'getConsolidationReport'])->name('file-numbers.consolidation-report');
     Route::get('/{id}', [FileNumberController::class, 'show'])->name('file-numbers.show');
     Route::put('/{id}', [FileNumberController::class, 'update'])->name('file-numbers.update');
+    Route::post('/{id}/file-source', [FileNumberController::class, 'updateFileSource'])->name('file-numbers.update-file-source');
+    // Record State Versions: the earlier versions shown under an FC row.
+    Route::get('/{id}/versions', [FileNumberController::class, 'versions'])->whereNumber('id')->name('file-numbers.versions');
     Route::post('/bulk-destroy', [FileNumberController::class, 'bulkDestroy'])->name('file-numbers.bulk-destroy');
     Route::delete('/{id}', [FileNumberController::class, 'destroy'])->name('file-numbers.destroy');
     Route::get('/count/total', [FileNumberController::class, 'getCount'])->name('file-numbers.count');
@@ -76,6 +79,10 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'st-file-numbers'], f
     Route::delete('/master-destroy', [\App\Http\Controllers\CommissionNewSTController::class, 'masterDestroy'])
         ->name('st-file-numbers.master-destroy');
 });
+
+// File Status > ST Files (user, 2026-11-18): st_file_numbers, view only, for Survey and Cadastral (?url=).
+Route::get('/st-file-status', [\App\Http\Controllers\StFileStatusController::class, 'index'])
+    ->middleware(['auth', 'XSS'])->name('st-file-status.index');
 
 // Capture Existing File Numbers Routes
 Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'existing-file-numbers'], function () {

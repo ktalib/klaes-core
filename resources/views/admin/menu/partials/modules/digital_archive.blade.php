@@ -15,6 +15,13 @@
       </div>
     
       <div class="pl-4 mt-1 space-y-0.5 hidden" data-content="digitalFiles">
+        {{-- Dashboard (KLAES sidebar outline, 2026-11-10): App\Services\ModuleDashboards. Commented out for now (user, 2026-11-10). --}}
+        {{--
+        <a href="{{ route('module-dashboard.show', 'digital_archive') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('module-dashboard.show') && request()->route('module') === 'digital_archive' ? 'active' : '' }}">
+          <i data-lucide="layout-dashboard" class="h-4 w-4 text-amber-500"></i>
+          <span>Dashboard</span>
+        </a>
+        --}}
 
       @if($hasRole('File Tracker/Tracking - RFID'))
       {{-- <a href="{{ route('filetracker.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('filetracker.index') ? 'active' : '' }}">
@@ -42,12 +49,13 @@
       </div>
 
       <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="digitalFilesEdmsUpdate">
-        <a href="/scanning?url=scmore" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
+        {{-- from=archive keeps these under Digital File Archive, not Land (same screens). --}}
+        <a href="/scanning?url=scmore&from=archive" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('scanning') && request()->query('url') === 'scmore' && request()->query('from') === 'archive' ? 'active' : '' }}">
         <i data-lucide="scan-line" class="h-3.5 w-3.5 text-amber-400"></i>
         <span>Scan More</span>
         </a>
 
-        <a href="/pagetyping?url=ptmore" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
+        <a href="/pagetyping?url=ptmore&from=archive" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('pagetyping') && request()->query('url') === 'ptmore' && request()->query('from') === 'archive' ? 'active' : '' }}">
         <i data-lucide="file-text" class="h-3.5 w-3.5 text-amber-400"></i>
         <span>Type More</span>
         </a>

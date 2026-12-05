@@ -157,21 +157,36 @@
                     <table class="w-full text-sm">
                         <thead>
                             <tr class="text-[10px] font-bold uppercase tracking-wider text-slate-500 bg-slate-50/80">
-                                <th class="px-4 py-3 text-left">S/N</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap"><input type="checkbox" class="pu-batch-all h-3.5 w-3.5 mr-1.5 align-middle rounded border-slate-300 text-violet-600" aria-label="Select all on this page">S/N</th>
                                 <th class="px-4 py-3 text-left">Applicant Name</th>
                                 <th class="px-4 py-3 text-left">Temp File No</th>
                                 <th class="px-4 py-3 text-left">Source Plots</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap">New FileNo(s)</th>
                                 <th class="px-4 py-3 text-left">Consolidated Title</th>
                                 <th class="px-4 py-3 text-left">Plots</th>
                                 <th class="px-4 py-3 text-left">Location</th>
                                 <th class="px-4 py-3 text-left">Source</th>
+                                <th class="px-4 py-3 text-left">Created By</th>
+                                <th class="px-4 py-3 text-left whitespace-nowrap">Date Created</th>
                                 <th class="px-4 py-3 text-center">Actions</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
+                            @php
+                                // The merged file each application produced once commissioned.
+                                $newFileNos = app(\App\Services\ParcelUpdateNewFiles::class)
+                                    ->forApplications($records, 'Merger', fn ($r) => array_merge([$r->file_no], $r->plotSizes->pluck('source_file_no')->all()));
+                            @endphp
                             @forelse($records as $record)
+                                @php
+                                    // Same conditions as this row's menu: KAMMA until approved;
+                                    // reject while open; approve also needs the Master JSI.
+                                    $batchOpen = !in_array($record->status, ['approved', 'rejected', 'commissioned'], true);
+                                    $batchKammaDone = strcasecmp(trim((string) ($record->knupda_status ?? '')), 'Approved') === 0;
+                                    $recommended = (bool) $record->recommendation_generated_at;
+                                @endphp
                                 <tr>
-                                    <td class="px-4 py-3 font-mono text-xs text-slate-400">{{ $records->firstItem() + $loop->index }}</td>
+                                    <td class="px-4 py-3 font-mono text-xs text-slate-400 whitespace-nowrap">@include('deeds.parcel_update.partials.batch_check', ['file' => $record->temp_file_no ?: $record->file_no, 'canKnupda' => !$batchKammaDone, 'canApprove' => $batchOpen && ($jsiCleared[$record->id] ?? false) && $recommended, 'canReject' => $batchOpen]){{ $records->firstItem() + $loop->index }}</td>
                                     <td class="px-4 py-3">
                                         <div class="font-bold text-slate-900">{{ $record->applicant_name ?: '—' }}</div>
                                        
@@ -201,6 +216,7 @@
                                             @endif
                                         </div>
                                     </td>
+                                    @include('deeds.parcel_update.partials.new_file_nos_cell', ['newFiles' => $newFileNos[$record->id] ?? [], 'newFilesFrom' => ($record->temp_file_no ?: $record->file_no)])
                                     <td class="px-4 py-3">
                                         <div class="text-slate-700 font-semibold leading-tight line-clamp-2" title="{{ $record->file_title }}">{{ $record->file_title }}</div>
                                     </td>
@@ -220,6 +236,8 @@
                                             {{ \App\Support\ParcelUpdateSource::label($record->source_module) }}
                                         </span>
                                     </td>
+                                    <td class="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">@include('deeds.parcel_update.partials.created_by_cell', ['userId' => $record->captured_by])</td>
+                                    <td class="px-4 py-3 text-slate-500 text-xs whitespace-nowrap">{{ $record->created_at?->format('M d, Y') }}</td>
                                     <td class="px-4 py-3 text-center">
                                         @php
                                             /**
@@ -305,6 +323,10 @@
                                                         <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50" title="Already approved{{ ($jsiCleared[$record->id] ?? false) ? ' via the Master JSI' : '' }}">
                                                             <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-300"></i> Approve / Reject
                                                         </button>
+                                                    @elseif(!$recommended)
+                                                        <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed" title="Generate the recommendation first">
+                                                            <i data-lucide="scale" class="w-4 h-4 text-slate-300"></i> Approve / Reject
+                                                        </button>
                                                     @else
                                                         <button onclick="openApprovalDecision({{ $record->id }}, {{ ($jsiCleared[$record->id] ?? false) ? 'true' : 'false' }})" class="flex items-center w-full px-4 py-2.5 text-sm text-emerald-700 hover:bg-emerald-50 gap-2 font-bold">
                                                             <i data-lucide="scale" class="w-4 h-4 text-emerald-500"></i> Approve / Reject
@@ -342,8 +364,9 @@
                                                     @endif
                                                 </div>
                                                     <div class="py-1">
-                                                        @if($record->status === 'approved')
-                                                            <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50" title="Approved applications cannot be deleted">
+                                                        @php $delBlocked = \App\Services\ParcelUpdateMasterDelete::commissionedReason('merger', $record); @endphp
+                                                        @if($record->status === 'approved' || $delBlocked)
+                                                            <button disabled class="flex items-center w-full px-4 py-2.5 text-sm text-slate-400 gap-2 cursor-not-allowed bg-slate-50/50" title="{{ $delBlocked ?: 'Approved applications cannot be deleted' }}">
                                                                 <i data-lucide="trash-2" class="w-4 h-4 text-slate-300"></i> Delete
                                                             </button>
                                                         @else
@@ -351,6 +374,7 @@
                                                                 <i data-lucide="trash-2" class="w-4 h-4"></i> Delete
                                                             </button>
                                                         @endif
+                                                        @include('deeds.parcel_update.partials.master_delete_item', ['mdType' => 'merger', 'mdRecord' => $record])
                                                     </div>
                                                 </div>
                                             </div>
@@ -358,7 +382,7 @@
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="8" class="px-4 py-10 text-center text-slate-400">No records found.</td>
+                                    <td colspan="12" class="px-4 py-10 text-center text-slate-400">No records found.</td>
                                 </tr>
                             @endforelse
                         </tbody>
@@ -445,16 +469,25 @@
                     </div>
 
                     <div class="md:col-span-3 section-box mt-6">
-                        <div class="flex items-center justify-between mb-6">
-                            <span class="section-label">Location Details (Plot <span id="current_plot_label">1</span> of <span id="total_plots_label">1</span>)</span>
-                            <div class="flex items-center gap-2">
-                                <button type="button" onclick="navLocation(-1)" class="p-2 rounded-xl border border-slate-200 text-slate-400 hover:text-orange-600 hover:border-orange-200 hover:bg-orange-50 transition shadow-sm">
-                                    <i data-lucide="chevron-left" class="w-5 h-5"></i>
-                                </button>
-                                <button type="button" onclick="navLocation(1)" class="p-2 rounded-xl border border-slate-200 text-slate-400 hover:text-orange-600 hover:border-orange-200 hover:bg-orange-50 transition shadow-sm">
-                                    <i data-lucide="chevron-right" class="w-5 h-5"></i>
-                                </button>
-                            </div>
+                        <span class="section-label">Location Details (Plot <span id="current_plot_label">1</span> of <span id="total_plots_label">1</span>)</span>
+
+                        {{-- Plot tabs + bold Previous / Next (user, 2026-11-25): the small grey arrows in
+                             the corner were missed, so officers did not go on to pick plot 2's file. --}}
+                        <p id="plotNavHint" class="hidden mt-1 mb-3 text-xs font-semibold text-orange-700">
+                            Each plot needs its own file number. Pick the file for this plot, then go to the next plot.
+                        </p>
+                        <div id="plotTabs" class="flex flex-wrap gap-2 mb-4"></div>
+                        <div id="plotNavButtons" class="hidden mb-4 flex items-center justify-between gap-3">
+                            <button type="button" id="plotPrevBtn" onclick="navLocation(-1)"
+                                    class="inline-flex items-center gap-2 px-5 py-3 rounded-xl border-2 border-slate-300 bg-white text-slate-700 text-sm font-black uppercase tracking-wide hover:border-orange-400 hover:text-orange-700 transition shadow-sm disabled:opacity-40 disabled:cursor-not-allowed">
+                                <i data-lucide="arrow-left" class="w-5 h-5" stroke-width="3"></i>
+                                <span id="plotPrevLabel">Previous Plot</span>
+                            </button>
+                            <button type="button" id="plotNextBtn" onclick="navLocation(1)"
+                                    class="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-orange-600 text-white text-sm font-black uppercase tracking-wide hover:bg-orange-700 transition shadow-md disabled:opacity-40 disabled:cursor-not-allowed">
+                                <span id="plotNextLabel">Next: Plot 2</span>
+                                <i data-lucide="arrow-right" class="w-5 h-5" stroke-width="3"></i>
+                            </button>
                         </div>
 
                         <div id="location_cards_container">
@@ -463,6 +496,7 @@
                                 No plots added to merger yet. <br>Use the <span class="font-bold text-blue-600">Search</span> and <span class="font-bold text-emerald-600">+ Plus</span> buttons above.
                             </div>
                         </div>
+
                     </div>
 
                     <div class="md:col-span-3 mt-6">
@@ -626,6 +660,7 @@
 
 @section('footer-scripts')
 @include('components.searchable-select2')
+@include('deeds.parcel_update.partials.land_file_select_script')
 <script src="{{ asset('js/global-fileno-modal.js') }}"></script>
 <script>
     let currentLocationStep = 1;
@@ -738,9 +773,9 @@
         currentLocationStep = 0;
         addedFilesCount = 0;
         selectedFileData = null;
-        document.getElementById('num_plots').value = 0;
-        document.getElementById('current_plot_label').innerText = '0';
-        document.getElementById('total_plots_label').innerText = '0';
+        // A merger joins at least 2 plots, so the form opens with 2 (user, 2026-11-25).
+        document.getElementById('num_plots').value = 2;
+        generateSources({});
 
         if (window.lucide) window.lucide.createIcons();
         document.getElementById('create-modal').classList.remove('hidden');
@@ -751,14 +786,11 @@
     }
 
     function navLocation(dir) {
-        const num = parseInt(document.getElementById('num_plots').value) || 1;
-        
-        if (currentLocationStep === 1 && dir === -1) {
-            document.getElementById('create-form').scrollTop = 0;
-            return;
-        }
+        goToPlot(currentLocationStep + dir);
+    }
 
-        let next = currentLocationStep + dir;
+    function goToPlot(next) {
+        const num = parseInt(document.getElementById('num_plots').value) || 1;
         if (next < 1 || next > num) return;
 
         document.querySelectorAll('.location-card').forEach(c => c.classList.remove('active'));
@@ -768,6 +800,49 @@
             currentLocationStep = next;
             document.getElementById('current_plot_label').innerText = next;
         }
+        renderPlotNav();
+    }
+
+    // Plot tabs (file picked or not) and the Previous / Next buttons under the card.
+    function renderPlotNav() {
+        const num = parseInt(document.getElementById('num_plots').value) || 0;
+        const tabs = document.getElementById('plotTabs');
+        const buttons = document.getElementById('plotNavButtons');
+        const hint = document.getElementById('plotNavHint');
+        if (!tabs || !buttons) return;
+        if (num < 1) {
+            tabs.innerHTML = '';
+            buttons.classList.add('hidden');
+            if (hint) hint.classList.add('hidden');
+            return;
+        }
+
+        let html = '';
+        for (let i = 1; i <= num; i++) {
+            const fileNo = document.querySelector(`input[name="location_details[${i}][source_file_no]"]`)?.value || '';
+            const active = i === currentLocationStep;
+            const cls = active
+                ? 'border-orange-500 bg-orange-50 ring-2 ring-orange-200'
+                : 'border-slate-200 bg-white hover:border-orange-300';
+            const status = fileNo
+                ? `<span class="text-[11px] font-bold text-emerald-700 font-mono">&#10003; ${_esc(fileNo)}</span>`
+                : '<span class="text-[11px] font-bold text-red-600">Select file</span>';
+            html += `<button type="button" onclick="goToPlot(${i})" class="flex flex-col items-start px-4 py-2 rounded-xl border-2 ${cls} transition text-left">
+                        <span class="text-xs font-black uppercase tracking-wide ${active ? 'text-orange-700' : 'text-slate-700'}">Plot ${i}</span>
+                        ${status}
+                    </button>`;
+        }
+        tabs.innerHTML = html;
+
+        buttons.classList.remove('hidden');
+        if (hint) hint.classList.toggle('hidden', num < 2);
+        const prev = document.getElementById('plotPrevBtn');
+        const next = document.getElementById('plotNextBtn');
+        prev.disabled = currentLocationStep <= 1;
+        document.getElementById('plotPrevLabel').innerText = currentLocationStep > 1 ? `Back: Plot ${currentLocationStep - 1}` : 'Previous Plot';
+        next.disabled = currentLocationStep >= num;
+        document.getElementById('plotNextLabel').innerText = currentLocationStep < num ? `Next: Plot ${currentLocationStep + 1}` : 'Last plot';
+        if (window.lucide) window.lucide.createIcons();
     }
 
     function previewSitePlan(input) {
@@ -829,10 +904,9 @@
                             <input type="hidden" name="location_details[${index}][source_file_title]" value="${fileTitle}">
                         </div>
                     </div>
-                    <button type="button" onclick="openFileSelectorForCard(${index})" class="flex items-center gap-2 px-3 py-1.5 bg-blue-50 text-blue-600 rounded-lg border border-blue-100 hover:bg-blue-100 transition text-xs font-bold shadow-sm whitespace-nowrap">
-                        <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                        Select File
-                    </button>
+                    <div class="w-72 shrink-0">
+                        <select id="land_file_select_${index}" class="land-file-select w-full"></select>
+                    </div>
                 </div>
                 
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -881,12 +955,40 @@
         `;
     }
 
+    // Source files: land files only, from each card's dropdown (user, 2026-11-25), not the
+    // global selector. A new pick or a clear first drops the previous file's details.
     function openFileSelectorForCard(index) {
-        GlobalFileNoModal.open({
-            callback: function(data) {
-                backfillCard(index, data);
-            }
+        $(`#land_file_select_${index}`).select2('open');
+    }
+
+    function clearCard(index) {
+        const card = document.getElementById(`location_card_${index}`);
+        if (!card) return;
+        ['source_file_no', 'source_file_title', 'plot_no', 'house_no'].forEach((f) => {
+            const el = card.querySelector(`input[name="location_details[${index}][${f}]"]`);
+            if (el) el.value = '';
         });
+        ['street_name', 'district', 'lga'].forEach((f) => {
+            const el = card.querySelector(`select[name="location_details[${index}][${f}]"]`);
+            if (el) { el.value = ''; if (window.jQuery) jQuery(el).trigger('change.select2'); }
+        });
+        const fileNoDisplay = card.querySelector('.source-file-display');
+        if (fileNoDisplay) fileNoDisplay.innerText = 'NOT SELECTED';
+        const titleDisplay = card.querySelector('.source-title-display');
+        if (titleDisplay) { titleDisplay.innerText = '—'; titleDisplay.title = ''; }
+        if (index === 1) {
+            document.getElementById('file_no').value = '';
+            document.getElementById('file_title').value = '';
+        }
+        updateLocationPreview(index);
+    }
+
+    function initCardLandFileSelects(num, kept) {
+        for (let i = 1; i <= num; i++) {
+            const el = document.getElementById(`land_file_select_${i}`);
+            initLandFileSelect(el, (data) => { clearCard(i); backfillCard(i, data); renderPlotNav(); }, () => { clearCard(i); renderPlotNav(); });
+            setLandFileSelect(el, (kept[i] || {}).source_file_no || '');
+        }
     }
 
     function backfillCard(index, data) {
@@ -940,7 +1042,6 @@
         const card = document.getElementById(`location_card_${index}`);
         if (!card) return;
 
-        const plot = card.querySelector(`input[name="location_details[${index}][plot_no]"]`)?.value || '';
         const house = card.querySelector(`input[name="location_details[${index}][house_no]"]`)?.value || '';
         
         let street = card.querySelector(`select[name="location_details[${index}][street_name]"]`)?.value || '';
@@ -957,7 +1058,6 @@
         const state = card.querySelector(`select[name="location_details[${index}][state]"]`)?.value || '';
         
         let parts = [];
-        if (plot) parts.push(plot);
         if (house) parts.push(`House No. ${house}`);
         if (street) parts.push(street);
         if (district) parts.push(district);
@@ -1107,6 +1207,8 @@
             for (let i = 1; i <= num; i++) restoreCardSelects(i, kept[i] || {});
             if (window.initSearchableSelects) initSearchableSelects(locContainer);
             if (window.syncSearchableSelects) syncSearchableSelects(locContainer);
+            initCardLandFileSelects(num, kept);
+            renderPlotNav();
             if (window.lucide) window.lucide.createIcons();
             calculateTotal();
         } else {
@@ -1445,7 +1547,8 @@
             if (result.success) {
                 const data = result.data;
                 Swal.fire({
-                    title: 'KAMMA Handshake',
+                    title: 'KAMMA/Physical Planning Handshake',
+                    allowOutsideClick: false, // typed input: a stray click must not discard it
                     html: `
                         <div class="text-left text-sm space-y-4 p-2">
                             <div class="bg-blue-50/50 rounded-2xl p-4 border border-blue-100 space-y-4">
@@ -1459,7 +1562,7 @@
                                         <input type="text" id="knupda_fee_input" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm font-bold bg-white" value="${data.knupda_fee || '20000'}" readonly>
                                     </div>
                                     <div>
-                                        <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">KAMMA Approval</label>
+                                        <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">KAMMA/Physical Planning Approval</label>
                                         <div class="flex items-center gap-4 mt-2">
                                             <label class="flex items-center gap-2 cursor-pointer">
                                                 <input type="radio" name="knupda_status" value="Approved" ${data.knupda_status === 'Approved' ? 'checked' : ''} class="w-4 h-4 text-emerald-600">
@@ -1474,10 +1577,10 @@
                                 </div>
                                 <div>
                                     <label class="block text-[10px] font-bold text-blue-600 uppercase mb-1">Remarks</label>
-                                    <textarea id="knupda_remarks_input" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm bg-white" rows="2" placeholder="KAMMA feedback...">${data.knupda_remarks || ''}</textarea>
+                                    <textarea id="knupda_remarks_input" class="w-full px-3 py-2 rounded-lg border border-blue-200 text-sm bg-white" rows="2" placeholder="KAMMA/Physical Planning feedback...">${data.knupda_remarks || ''}</textarea>
                                 </div>
                                 <button onclick="saveKnupda(${data.id})" class="w-full py-2.5 bg-blue-600 text-white rounded-xl text-[10px] font-black uppercase hover:bg-blue-700 transition shadow-lg shadow-blue-500/20">
-                                    Update KAMMA Status
+                                    Update KAMMA/Physical Planning Status
                                 </button>
                             </div>
                         </div>
@@ -1511,10 +1614,10 @@
 
             const result = await response.json();
             if (result.success) {
-                await Swal.fire({ icon: 'success', title: 'Updated', text: 'KAMMA status updated successfully.', timer: 1500, showConfirmButton: false });
+                await Swal.fire({ icon: 'success', title: 'Updated', text: 'KAMMA/Physical Planning status updated successfully.', timer: 1500, showConfirmButton: false });
                 location.reload();
             } else {
-                Swal.fire('Error', 'Failed to update KAMMA status', 'error');
+                Swal.fire('Error', 'Failed to update KAMMA/Physical Planning status', 'error');
             }
         } catch (error) {
             Swal.fire('Error', 'An error occurred', 'error');
@@ -1580,6 +1683,7 @@
     async function openApprovalDecision(id, canApprove = true) {
         const result = await Swal.fire({
             title: 'Approval decision',
+            allowOutsideClick: false, // typed input: a stray click must not discard it
             text: canApprove ? 'Choose whether to approve or reject this application.' : 'The Master JSI is not approved, so only rejection is available.',
             input: 'radio',
             inputOptions: canApprove ? { approve: 'Approve', reject: 'Reject' } : { reject: 'Reject' },
@@ -1611,6 +1715,8 @@
                 if (res.success) {
                     Swal.fire('Approved!', res.message, 'success');
                     location.reload();
+                } else {
+                    Swal.fire('Not approved', res.message || 'Failed to approve record.', 'warning');
                 }
             } catch (error) {
                 Swal.fire('Error!', 'Failed to approve record.', 'error');
@@ -1621,6 +1727,7 @@
     async function rejectRecord(id) {
         const { value: reason } = await Swal.fire({
             title: 'Reject Application',
+            allowOutsideClick: false, // typed input: a stray click must not discard it
             input: 'textarea',
             inputLabel: 'Reason for rejection',
             inputPlaceholder: 'Enter reason here...',
@@ -1761,4 +1868,15 @@
         document.getElementById('doc-preview-modal').classList.add('hidden');
     }
 </script>
+
+@include('deeds.parcel_update.partials.batch_decisions', [
+    'batchLabel' => 'Plot Merger',
+    'batchRoutes' => [
+        'knupda' => route('plot-merger.knupda', '__ID__'),
+        'approve' => route('plot-merger.approve', '__ID__'),
+        'reject' => route('plot-merger.reject', '__ID__'),
+    ],
+])
+@include('partials.decommissioned_before', ['dbSource' => 'input[name$="[source_file_no]"]', 'dbAnchor' => '#sourcesContainer'])
+@include('deeds.parcel_update.partials.master_delete_script')
 @endsection

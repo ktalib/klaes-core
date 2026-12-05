@@ -88,8 +88,16 @@ return [
         // RequirePhoneVerification already gates the first, and the second is a display
         // preference every signed-in user sets for themselves.
         'phone.*',
+        // Security questions: account-level like the phone; RequireSecurityQuestions gates them.
+        'security-questions.*',
         'theme.*',
         'impersonate*',
+        // Deleting a scanned page is open to every user (user, 2026-10-21): the Document
+        // Viewer "Delete page" (File Digital Library - Doc-WARE) and the Page Typing trash
+        // icon (Document Page Types). Both names contain "delete", so without this the
+        // gate refused everyone who lacked that module's Delete tick.
+        'filearchive.pages.delete',
+        'pagetyping.api.delete-page',
     ],
 
     /*
@@ -98,6 +106,9 @@ return [
     */
     'exempt_paths' => [
         'laas', 'laas/*',
+        'kssgof', 'kssgof/*',
+        'mlpp-sg', 'mlpp-sg/*',
+        'kn-mlpp-sg', 'kn-mlpp-sg/*',
         'phs', 'phs/*',
         'online-legal-search', 'online-legal-search/*',
         'api/*',
@@ -158,6 +169,7 @@ return [
         // ---- File tracking and requests -------------------------------------------------
         'filetracker.*' => 'File Tracker/Tracking',
         'create-file-tracker.*' => 'File Tracker/Tracking',
+        'pre-klaes-file-requests.*' => 'Pre-KLAES File Requests',
         'secretariat-file-log.*' => 'File Movement (Department)',
         'digital-request.*' => 'Log a File',
         'file-search.*' => 'File Search',
@@ -166,9 +178,14 @@ return [
         'cadastral_printlabel.*' => 'Print File Labels',
         'printlabel.*' => 'Print File Labels',
         'dciv-printlabel.*' => 'Print File Labels',
+        // Survey PFL (2026-11-09): the Survey Digital Archive's role; Print File Labels holders pass too (alternatives).
+        'survey-printlabel.*' => 'Survey - E-Registry',
 
         // ---- Survey, Cadastral, GIS -----------------------------------------------------
         'survey_record.*' => 'Survey - Records',
+        // Its own role (user, 2026-10-23); must stay above survey-module.* (first match wins).
+        'survey-module.workflow.beacon-register.*' => 'Survey - Beacon Register',
+        'survey-module.beacon-requests.*' => 'Survey - SG',
         'survey-module.*' => 'Survey - Records',
         'gkn-generation.*' => 'Generate New FileNo (GKNFileNo)',
 
@@ -187,8 +204,12 @@ return [
          | guard against a future 'cadastral*' being written here.
         */
         'cadastral-module.*' => 'Cad - Records',
+        // Cadastral Department workflow. Str::is('cadastral.*', 'cadastral-dept.x') is false.
+        'cadastral-dept.*' => 'Cad - Records',
         'cadastral.*' => 'Cad - Records',
         'gisedms.*' => 'GIS - Records',
+        // GIS › GIS Reports: the GIS dashboard (2026-12-04).
+        'gis-dashboard.*' => 'GIS Reports',
 
         // ---- Programmes, Sectional Titling, SLTR, Physical Planning ----------------------
         /*
@@ -205,8 +226,13 @@ return [
         'programmes.rofo*' => 'ST - Certificate',
         'programmes.white_copy_rofo' => 'ST - Certificate',
 
-        'programmes.*' => 'PHYSICAL PLANNING',
-        'planning-recommendation.*' => 'Planning Recommendation',
+        // Physical Planning: one module per sidebar item since 2026-11-17 (the older
+        // PHYSICAL PLANNING / Planning Recommendation modules were folded into these).
+        'programmes.*' => 'ST One Stop Shop',
+        'planning-recommendation.*' => 'Conversion Applications',
+        'physical-planning.regular.*' => 'Conversion Applications',
+        'physical-planning.conversion.*' => 'Conversion Applications',
+        'physical-planning.sltr.*' => 'SLTR Applications',
         'sectionaltitling.*' => 'ST - Applications',
         'stmemo.*' => 'ST - ST Memo',
         'sltr-recommendations.*' => 'SLTR - Approvals',
@@ -230,6 +256,43 @@ return [
     ],
 
     /*
+    | ROUTE NAME PATTERN => FURTHER MODULES that also satisfy it.
+    |
+    | A route keeps the one module 'modules' gives it (and the grants, denial log and audits
+    | that go with it); a user holding one of these instead passes as well. Used where a
+    | page area gets its own role without taking it from the holders of the broader one:
+    | Survey - Records keeps every Survey page, and the Compensation and Public Survey roles
+    | (user, 2026-10-30) open just their own pages.
+    */
+    'alternatives' => [
+        'survey-printlabel.*'                    => ['Print File Labels', 'Survey - Digital Archive'],
+        'survey-module.gkn.*'                    => ['Survey - GKN'],
+        'survey-module.survey-plans.*'           => ['Survey - GKN', 'Survey - Examination/Verification', 'Survey - Public Survey', 'Survey - SG', 'Survey - Head of GKN Unit', 'Survey - Head of Examination/Verification'],
+        // Checking & Passing (Survey Plan): the unit heads (user, 2026-11-21); the controller lets only them in.
+        'survey-module.gkn.uploaded-plans'       => ['Survey - Head of GKN Unit'],
+        'survey-module.workflow.uploaded-plans'  => ['Survey - Examination/Verification', 'Survey - Head of Examination/Verification'],
+        'survey-module.records.surveyors.*'      => ['Survey - GKN'],
+        'survey-module.workflow.register-file.*' => ['Survey - Examination/Verification'],
+        'survey-module.workflow.boundary-disputes.*' => ['Survey - Examination/Verification'],
+        'survey-module.workflow.old-surveys.*'    => ['Survey - Examination/Verification'],
+        'survey-module.workflow.change-reports.*' => ['Survey - Examination/Verification'],
+        'survey-module.workflow.coordinate-register.*' => ['Survey - Examination/Verification'],
+        'survey-module.workflow.control-points.*' => ['Survey - Examination/Verification'],
+        'survey-module.workflow.beacon-register.*' => ['Survey - Examination/Verification'],
+        'survey-module.compensation.*'           => ['Survey - Compensation'],
+        'survey-module.tools.plot-allocation*'   => ['Survey - Compensation'],
+        'survey-module.lg.*'                     => ['Survey - Compensation'],
+        'survey-module.records.lpkn*'            => ['Survey - Public Survey'],
+        'survey-module.records.private-layouts*' => ['Survey - Public Survey'],
+        'survey-module.records.layout-records*'  => ['Survey - Public Survey'],
+        'survey-module.records.tp-numbers*'      => ['Survey - Public Survey'],
+        // Street / district lookups behind the address builder on both areas' forms.
+        'survey-module.lookup.*'                 => ['Survey - Compensation', 'Survey - Public Survey'],
+        // Cadastral Information > 1st Charting Check (2026-12-01): its own module in the users' roles.
+        'cadastral-dept.first-charting-check.*'  => ['Cad - 1st Charting Check'],
+    ],
+
+    /*
     | ROUTE NAME => ACTION, where the name-and-verb inference below gets it wrong.
     |
     | The classic case is a destructive POST whose name says nothing (805 POST routes against
@@ -239,6 +302,10 @@ return [
         // Reads like a lookup, updates rows (InstrumentController::resolveOpDuplicates
         // writes at ~line 2836). Named here rather than trusted to a pattern.
         'instruments.resolveOpDuplicates' => 'edit',
+
+        // Beacon Register footer sign-offs (Reviewed by / Audited by), not new records.
+        'survey-module.workflow.beacon-register.review' => 'approve',
+        'survey-module.workflow.beacon-register.audit' => 'approve',
 
         // Listing screens whose NAME contains "certificate", which the print pattern below
         // would otherwise claim. These open a page; they do not print anything.

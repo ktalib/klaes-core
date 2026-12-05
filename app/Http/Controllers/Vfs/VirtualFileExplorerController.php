@@ -46,18 +46,50 @@ class VirtualFileExplorerController extends Controller
         // nothing for it.
         $missedByScope = 0;
 
-        if ($files->total() === 0 && ($filters['scope'] ?: VfsFolioPresenter::DEFAULT_SCOPE) !== 'all') {
+        if ($files->total() === 0 && VfsFolioPresenter::effectiveScope($filters) !== 'all') {
             $missedByScope = $this->presenter->countUnderScope($filters, 'all');
         }
 
         return view('vfs.index', [
-            'PageTitle' => 'Virtual Folder System',
+            'PageTitle' => 'Virtual File/Folder System (Folio)',
             'PageDescription' => 'Find an indexed file, then open its virtual folder',
             'files' => $files,
             'missedByScope' => $missedByScope,
+            // Found only in Blind Scanning (not indexed yet): listed apart, flagged.
+            'blindOnly' => $this->presenter->blindScanOnlyMatches($filters['q']),
             'stats' => $this->presenter->registerStats(),
             'registries' => $this->presenter->registries(),
             'filters' => $filters,
+        ]);
+    }
+
+    /**
+     * A file number from a table row to its folio. FC and Cadastral rows carry a
+     * file number, not an indexing id, and a number can sit in file_number or, for
+     * a (T) file, temp_file_no. No folio yet (never indexed): Super Admins land on
+     * the register search, which also lists Blind Scan-only matches; everyone else
+     * is told plainly.
+     */
+    public function open(Request $request)
+    {
+        $number = trim((string) $request->query('file_no', ''));
+        abort_if($number === '', 404);
+
+        $id = FileIndexing::query()->where('file_number', $number)->orderByDesc('id')->value('id')
+            ?? FileIndexing::query()->where('temp_file_no', $number)->orderByDesc('id')->value('id');
+
+        if ($id) {
+            return redirect()->route('vfs.show', $id);
+        }
+
+        if ($request->user()?->isSuperAdmin()) {
+            return redirect()->route('vfs.index', ['q' => $number, 'scope' => 'all']);
+        }
+
+        return view('vfs.no_folio', [
+            'PageTitle' => 'Virtual File/Folder System (Folio)',
+            'PageDescription' => $number,
+            'number' => $number,
         ]);
     }
 
@@ -74,7 +106,7 @@ class VirtualFileExplorerController extends Controller
         }
 
         return view('vfs.show', [
-            'PageTitle' => 'Virtual Folder System',
+            'PageTitle' => 'Virtual File/Folder System (Folio)',
             'PageDescription' => $fileIndexing->file_number,
             'file' => $fileIndexing,
             'summary' => $this->presenter->summary($fileIndexing),
@@ -91,6 +123,8 @@ class VirtualFileExplorerController extends Controller
             // the folder the document was opened from rather than the whole folio.
             'pagesUrl' => route('filearchive.document-pages', $fileIndexing->id)
                 . ($folder ? '?page_type=' . urlencode($folder) : ''),
+            // Land File > Primary ST > Unit(s) ST, when this file is in an ST family (CR-11112026-2 item 15).
+            'stFamily' => app(\App\Services\Vfs\StFamily::class)->of($fileIndexing->file_number),
         ]);
     }
 
@@ -114,6 +148,28 @@ class VirtualFileExplorerController extends Controller
                 'per_page' => $documents->perPage(),
                 'total' => $documents->total(),
             ],
+        ]);
+    }
+
+    /**
+     * One commissioning-stage document (commissioning sheet / LGA confirmation
+     * sheet), drawn read-only from the commissioning records. Only a key the
+     * folio itself lists, and only when it is available, ever renders.
+     */
+    public function systemDocument(FileIndexing $fileIndexing, string $key)
+    {
+        $listed = collect($this->presenter->systemDocuments($fileIndexing))
+            ->first(fn (array $doc) => $doc['key'] === $key && $doc['available']);
+        abort_unless($listed, 404);
+
+        $html = app(\App\Services\Laas\LaasFolioService::class)
+            ->renderCommissioningDocument((string) $fileIndexing->file_number, $key);
+        abort_if($html === null, 404, 'This document could not be drawn.');
+
+        return response($html, 200, [
+            'Content-Type' => 'text/html; charset=UTF-8',
+            'Cache-Control' => 'private, no-store',
+            'X-Frame-Options' => 'SAMEORIGIN',
         ]);
     }
 

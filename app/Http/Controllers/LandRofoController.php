@@ -101,6 +101,11 @@ class LandRofoController extends Controller
                 // The child rows open the Print Manager themselves, and its Date
                 // Issued panel has nothing to show without this.
                 'date_issued', 'is_reissuance', 'reissuance_source',
+                // The same columns as the main table, so the batch rows can show and
+                // edit them in place (InlineEdit::rowValues()).
+                'land_use_id', 'purpose_id', 'district', 'lga', 'layout_plan_no', 'term',
+                'ground_rent', 'development_period', 'survey_fees', 'development_value',
+                'development_charge', 'preparation_fees', 'applicant_address',
             ]);
 
         if ($children->isEmpty()) {
@@ -108,6 +113,25 @@ class LandRofoController extends Controller
         }
 
         $childProofed = PrintLog::whiteCopyPrinted('Land ROFO', $children->pluck('file_number')->all());
+
+        // The security serial each printed letter carries, as the main list shows it
+        // under the file number. Earliest unused code per record, read only.
+        $childSerials = [];
+        $codeService = app(\App\Services\SecurityCodeService::class);
+        foreach (array_chunk($children->pluck('id')->all(), 1000) as $chunk) {
+            foreach (DB::connection('sqlsrv')->table('security_codes')
+                ->whereIn('document_id', $chunk)
+                ->where('document_type', 'Land ROFO')
+                ->where('is_used', 0)
+                ->orderBy('id')
+                ->get(['document_id', 'code']) as $sc) {
+                $childSerials[$sc->document_id] ??= $codeService->formatForDisplay($sc->code);
+            }
+        }
+        $recordVersionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => $children->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
+        $recordLatestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => $children->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
 
         return response()->json([
             'success'  => true,
@@ -117,14 +141,33 @@ class LandRofoController extends Controller
                 'id'             => $c->id,
                 'seq'            => $c->batch_seq ?: ($i + 1),
                 'file_number'    => $c->file_number,
+                'version'        => (int) ($recordVersionCounts[$c->id] ?? 1),
+                'versions_url'   => route('land-recommendations.record-versions', $c->id),
+                'updated_by'     => $recordLatestEdits[$c->id]['by'] ?? null,
+                'updated_at'     => $recordLatestEdits[$c->id]['at'] ?? null,
+                'updated_at_display' => !empty($recordLatestEdits[$c->id]['at'])
+                    ? \Illuminate\Support\Carbon::parse($recordLatestEdits[$c->id]['at'])->format('Y-m-d h:i A')
+                    : null,
                 'applicant_name' => $c->applicant_name,
                 'applicant_phone'=> $c->applicant_phone,
                 'plot_number'    => $c->plot_number,
                 'location'       => $c->location,
                 'purpose'        => $c->purpose_of_clause ?: $c->land_use,
+                'layout_plan_no' => $c->layout_plan_no,
+                'term'           => $c->term,
+                'ground_rent'    => '₦' . number_format((float) $c->ground_rent, 2),
+                'development_period' => $c->development_period,
+                'survey_fees'    => '₦' . number_format((float) $c->survey_fees, 2),
+                'development_value' => '₦' . number_format((float) $c->development_value, 2),
+                'development_charge' => is_numeric($c->development_charge)
+                    ? '₦' . number_format((float) $c->development_charge, 2)
+                    : ($c->development_charge ?: '₦0.00'),
+                // Raw values the inline editors open with.
+                'edit'           => \App\Support\InlineEdit::rowValues($c),
                 'status'         => $c->status,
                 'rofo_status'    => $c->rofo_status,
                 'serial_no'      => $c->land_rofo_serial_no,
+                'security_serial'=> $childSerials[$c->id] ?? null,
                 'issue_date'     => optional($c->date_issued)->format('Y-m-d') ?? '',
                 'reissuance'     => $c->is_reissuance
                     ? (strtolower(trim((string) $c->reissuance_source)) === 'legacy' ? 'legacy' : 'klaes')
@@ -140,6 +183,77 @@ class LandRofoController extends Controller
                 'white_copy_url' => route('land-rofos.white-copy', $c->id),
             ])->values(),
         ]);
+    }
+
+    /**
+     * The tab holding a searched file: the current one when it has a match, otherwise
+     * the first in strip order that does, or null when none does. Each tab is tested
+     * with the same scope and rules index() lists it with. Batched RofOs count only
+     * for Batches (the list shows them under any tab while searching), and $exact
+     * matches the file number itself so "COM-2025-39" is not pulled away by
+     * CON-COM-2025-39.
+     */
+    private function rofoSearchTab(string $search, string $currentTab, bool $ossViewOnly, bool $exact): ?string
+    {
+        $needle = strtoupper($search);
+
+        $base = function () use ($ossViewOnly) {
+            $q = LandRecommendation::query();
+            if ($ossViewOnly) {
+                $q->whereRaw("UPPER(ISNULL(type, '')) = 'OSS'");
+            } else {
+                $q->where(function ($w) {
+                    $w->where('status', LandRecommendation::STATUS_APPROVED)
+                      ->orWhereRaw("UPPER(ISNULL(type, '')) = 'OSS'");
+                });
+            }
+            return $q;
+        };
+
+        $match = function ($q, bool $batchColumns = false) use ($search, $needle, $exact) {
+            return $q->where(function ($w) use ($search, $needle, $exact, $batchColumns) {
+                if ($exact) {
+                    $w->whereRaw("UPPER(LTRIM(RTRIM(ISNULL(file_number, '')))) = ?", [$needle]);
+                    if ($batchColumns) {
+                        $w->orWhereRaw("UPPER(LTRIM(RTRIM(ISNULL(batch_mother_file_no, '')))) = ?", [$needle]);
+                    }
+                    return;
+                }
+                $w->where('file_number', 'LIKE', "%{$search}%")
+                  ->orWhere('applicant_name', 'LIKE', "%{$search}%");
+                if ($batchColumns) {
+                    $w->orWhere('batch_mother_file_no', 'LIKE', "%{$search}%")
+                      ->orWhere('rofo_batch_id', 'LIKE', "%{$search}%");
+                } else {
+                    $w->orWhere('location', 'LIKE', "%{$search}%");
+                }
+            });
+        };
+
+        $has = function (string $tab) use ($base, $match) {
+            switch ($tab) {
+                case 'batches':
+                    return $match($base()->whereNotNull('rofo_batch_id'), true)->exists();
+                case 'reissuance':
+                    return $match($base()->where('is_reissuance', 1))->exists();
+                case 'printed':
+                    return $match($base()->whereNull('rofo_batch_id')->whereRaw($this->printedPredicateSql()))->exists();
+                default: // not_printed
+                    return $match($base()->whereNull('rofo_batch_id')->whereRaw('NOT ' . $this->printedPredicateSql()))->exists();
+            }
+        };
+
+        if ($has($currentTab)) {
+            return $currentTab;
+        }
+
+        foreach (['not_printed', 'printed', 'batches', 'reissuance'] as $tab) {
+            if ($tab !== $currentTab && $has($tab)) {
+                return $tab;
+            }
+        }
+
+        return null;
     }
 
     public function index(Request $request)
@@ -165,7 +279,7 @@ class LandRofoController extends Controller
                 // record already holds; without it every row would look undated and
                 // ask for a date it already has.
                 'date_issued',
-                'rofo_batch_id', 'batch_mother_file_no', 'batch_seq', 'application_type',
+                'rofo_batch_id', 'batch_mother_file_no', 'batch_seq', 'application_type', 'origin_module',
             ]);
 
         if ($ossViewOnly) {
@@ -186,6 +300,28 @@ class LandRofoController extends Controller
         $tab = $request->query('tab', 'not_printed');
         if (!in_array($tab, ['printed', 'not_printed', 'batches', 'reissuance'], true)) {
             $tab = 'not_printed';
+        }
+
+        // A search typed into the box goes to the tab that holds the file, as on the
+        // Recommendation page. Only the search form sends `searched`, so a tab clicked
+        // by hand while a search is active stays put even when it shows nothing.
+        if ($request->filled('search') && $request->boolean('searched')) {
+            $search = trim((string) $request->search);
+            $found  = $this->rofoSearchTab($search, $tab, $ossViewOnly, true)
+                ?? $this->rofoSearchTab($search, $tab, $ossViewOnly, false);
+
+            if ($found !== null && $found !== $tab) {
+                $names = ['not_printed' => 'Not Printed', 'printed' => 'Printed', 'batches' => 'Batches', 'reissuance' => 'Re-issuance'];
+
+                return redirect()
+                    ->route('land-rofos.index', array_filter([
+                        'view'   => $request->query('view'),
+                        'url'    => $request->query('url'),
+                        'tab'    => $found,
+                        'search' => $request->search,
+                    ]))
+                    ->with('search_tab_moved', '"' . $request->search . '" is under ' . $names[$found] . '.');
+            }
         }
         // The Batches tab pages over batches rather than over RofOs. On the main
         // list a batch is one collapsed row and its children are spread across the
@@ -259,6 +395,7 @@ class LandRofoController extends Controller
                     . ', MAX(batch_mother_file_no) AS mother_file_no'
                     . ', MAX(old_file_number) AS old_file_number'
                     . ', MAX(application_type) AS application_type'
+                    . ', MAX(origin_module) AS origin_module'
                     . ', COUNT(*) AS total'
                     . ", SUM(CASE WHEN rofo_status = 'generated' THEN 1 ELSE 0 END) AS generated_count"
                     . ", SUM(CASE WHEN rofo_status = 'generated' AND ISNULL(rofo_print_count, 0) > 0 THEN 1 ELSE 0 END) AS printed_count"
@@ -329,7 +466,7 @@ class LandRofoController extends Controller
                           WHEN LOWER(LTRIM(RTRIM(ground_rent_unit))) = 'ha' THEN ground_rent * area_sqm / 10000.0
                      END
                 END) AS total_ground_rent
-        ")->where(function ($q) { $q->whereNull('is_deleted')->orWhere('is_deleted', 0); })->first();
+        ")->where(function ($q) { $q->whereNull('is_deleted')->orWhere('is_deleted', 0); })->tap(fn ($q) => LandRecommendation::listOrigin($q))->first();
 
         // Printed / Not-Printed counts — same printedPredicateSql() the tabs use, so the
         // card totals cannot disagree with the rows listed. Scoped to the same record set
@@ -337,6 +474,7 @@ class LandRofoController extends Controller
         // whole RofO register.
         $rofoScopeQuery = DB::connection('sqlsrv')->table('land_recommendations')
             ->where(function ($q) { $q->whereNull('is_deleted')->orWhere('is_deleted', 0); });
+        LandRecommendation::listOrigin($rofoScopeQuery);
         if ($ossViewOnly) {
             $rofoScopeQuery->whereRaw("UPPER(ISNULL(type,'')) = 'OSS'");
         } else {
@@ -371,6 +509,10 @@ class LandRofoController extends Controller
             });
         $ossTotal = (clone $ossBaseQuery)->count();
         $ossDailyTotal = (clone $ossBaseQuery)->whereDate('created_at', now()->toDateString())->count();
+        // Survey's page counts only what Survey created (user, 2026-11-06), and these applications are Lands' own.
+        if (str_starts_with((string) optional($request->route())->getName(), \App\Support\SurveyLandRoutes::NAME)) {
+            $ossTotal = $ossDailyTotal = 0;
+        }
 
         $stats = [
             'total_eligible'    => (int) ($statsRow->total_eligible    ?? 0),
@@ -533,7 +675,12 @@ class LandRofoController extends Controller
                 ->pluck('total', 'rofo_batch_id')
             : collect();
 
-        return view('land_rofos.index', compact('recommendations', 'PageTitle', 'landUses', 'stats', 'availableSerials', 'ossViewOnly', 'rofoSerials', 'tab', 'printDates', 'whiteCopyLocked', 'whiteCopyDone', 'batchSizes', 'batchMemberIds', 'rofoBatches', 'rofoBatchCount', 'rofoBatchCreators', 'rofoBatchChildTotals'));
+        $recordVersionCounts = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->counts(['land_recommendation' => $recommendations->getCollection()->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
+        $recordLatestEdits = app(\App\Services\RecordVersions\FcRecordVersions::class)
+            ->latestEdits(['land_recommendation' => $recommendations->getCollection()->pluck('id')->map(fn ($id) => (int) $id)->all()])['land_recommendation'] ?? [];
+
+        return view('land_rofos.index', compact('recommendations', 'PageTitle', 'landUses', 'stats', 'availableSerials', 'ossViewOnly', 'rofoSerials', 'tab', 'printDates', 'whiteCopyLocked', 'whiteCopyDone', 'batchSizes', 'batchMemberIds', 'rofoBatches', 'rofoBatchCount', 'rofoBatchCreators', 'rofoBatchChildTotals', 'recordVersionCounts', 'recordLatestEdits'));
     }
 
     /**
@@ -739,6 +886,7 @@ class LandRofoController extends Controller
                     ->where('paper_code', $recommendation->land_rofo_serial_no)
                     ->update([
                         'is_used' => false,
+                        'status' => 'available',
                         'assigned_to_type' => null,
                         'assigned_to_id' => null,
                         'assigned_by' => null,
@@ -753,6 +901,9 @@ class LandRofoController extends Controller
                 ->where('paper_code', $request->paper_code)
                 ->update([
                     'is_used' => true,
+                    // Status was left 'available' here, so 783 used codes still read as available;
+                    // the 780 still held were corrected 2026-11-01 (CSV in storage/app/backups).
+                    'status' => 'assigned',
                     'assigned_to_type' => 'LandRecommendation',
                     'assigned_to_id' => $recommendation->id,
                     'assigned_by' => Auth::id(),
@@ -816,6 +967,202 @@ class LandRofoController extends Controller
             DB::connection('sqlsrv')->rollBack();
             return response()->json(['success' => false, 'message' => 'Failed to reset security paper code. ' . $e->getMessage()], 500);
         }
+    }
+
+    /** Most codes one batch entry may cover; the largest batch is ~1,600 letters. */
+    private const BATCH_PAPER_MAX = 5000;
+
+    /**
+     * Security paper codes for a whole batch (CR 30102026 item 25, user 2026-10-31): a range of
+     * codes, e.g. 001335–001400, laid onto the batch's printed letters that have no code yet,
+     * in the order they came off the printer. That order is the order their security serials
+     * were minted (the serial is minted on the first print and reused on reprints), which is
+     * what each sheet shows, so the operator can check the plan against the paper.
+     *
+     * Nothing is saved while anything is wrong: a range that does not cover exactly those
+     * letters, or a code that is used, voided or not in the pool, blocks and is listed for
+     * the operator to correct (user, 2026-10-31).
+     */
+    private function batchPaperPlan(string $batchId, ?string $from, ?string $to): array
+    {
+        $children = LandRecommendation::where('rofo_batch_id', $batchId)
+            ->where('rofo_status', LandRecommendation::ROFO_GENERATED)
+            ->get(['id', 'batch_seq', 'file_number', 'applicant_name', 'land_rofo_serial_no',
+                   'rofo_print_count', 'rofo_originals_printed_at', 'rofo_office_copies_printed_at']);
+
+        $printed = $children->filter(fn ($c) => $c->rofo_print_stage !== LandRecommendation::PRINT_STAGE_NONE);
+        $needing = $printed->filter(fn ($c) => trim((string) $c->land_rofo_serial_no) === '');
+
+        // Print order: the first unused security serial minted for each letter, as batchChildren() reads it.
+        $minted = [];
+        $codeService = app(\App\Services\SecurityCodeService::class);
+        foreach (array_chunk($needing->pluck('id')->all(), 1000) as $chunk) {
+            foreach (DB::connection('sqlsrv')->table('security_codes')
+                ->whereIn('document_id', $chunk)->where('document_type', 'Land ROFO')->where('is_used', 0)
+                ->orderBy('id')->get(['id', 'document_id', 'code']) as $sc) {
+                $minted[$sc->document_id] ??= ['order' => (int) $sc->id, 'serial' => $codeService->formatForDisplay($sc->code)];
+            }
+        }
+        $letters = $needing->sortBy(fn ($c) => [$minted[$c->id]['order'] ?? PHP_INT_MAX, (int) $c->batch_seq, (int) $c->id])->values();
+
+        $plan = [
+            'batch_id'      => $batchId,
+            'total'         => $children->count(),
+            'not_printed'   => $children->count() - $printed->count(),
+            'already_coded' => $printed->count() - $needing->count(),
+            'needing'       => $letters->count(),
+            'from'          => null,
+            'to'            => null,
+            'rows'          => [],
+            'errors'        => [],
+        ];
+
+        if ($children->isEmpty()) {
+            $plan['errors'][] = 'Batch not found.';
+            return $plan;
+        }
+        if ($letters->isEmpty()) {
+            $plan['errors'][] = 'No letter in this batch is waiting for a security paper code: codes go on printed letters that have none yet.';
+            return $plan;
+        }
+
+        $from = trim((string) $from);
+        $to   = trim((string) $to);
+        if ($from === '' || $to === '') {
+            $plan['errors'][] = 'Enter the first and the last security paper code of the range.';
+            return $plan;
+        }
+        if (! ctype_digit($from) || ! ctype_digit($to)) {
+            $plan['errors'][] = 'Security paper codes are numbers only, e.g. 001335.';
+            return $plan;
+        }
+        $width = max(6, strlen($from), strlen($to));
+        $first = (int) $from;
+        $last  = (int) $to;
+        $plan['from'] = str_pad((string) $first, $width, '0', STR_PAD_LEFT);
+        $plan['to']   = str_pad((string) $last, $width, '0', STR_PAD_LEFT);
+        if ($last < $first) {
+            $plan['errors'][] = "The range runs backwards: {$plan['from']} is after {$plan['to']}.";
+            return $plan;
+        }
+        $count = $last - $first + 1;
+        if ($count > self::BATCH_PAPER_MAX) {
+            $plan['errors'][] = 'That range holds ' . number_format($count) . ' codes; one entry may cover at most ' . number_format(self::BATCH_PAPER_MAX) . '.';
+            return $plan;
+        }
+        if ($count !== $letters->count()) {
+            $plan['errors'][] = "The range {$plan['from']}–{$plan['to']} holds " . number_format($count) . ' code(s), but '
+                . number_format($letters->count()) . ' printed letter(s) in this batch need one. Correct the range to '
+                . $plan['from'] . '–' . str_pad((string) ($first + $letters->count() - 1), $width, '0', STR_PAD_LEFT) . '.';
+        }
+
+        $codes = [];
+        for ($n = $first; $n <= $last; $n++) $codes[] = str_pad((string) $n, $width, '0', STR_PAD_LEFT);
+
+        $pool = [];
+        foreach (array_chunk($codes, 1000) as $chunk) {
+            foreach (DB::connection('sqlsrv')->table('global_security_paper_codes')->whereIn('paper_code', $chunk)
+                ->get(['paper_code', 'is_used', 'status', 'void_reason', 'assigned_to_type', 'assigned_to_id']) as $p) {
+                $pool[$p->paper_code] = $p;
+            }
+        }
+        $missing = []; $voided = []; $used = [];
+        foreach ($codes as $code) {
+            $p = $pool[$code] ?? null;
+            if (! $p) { $missing[] = $code; continue; }
+            if (($p->status ?? null) === 'voided') { $voided[] = $code . ' (' . SecurityPaperCodeService::label($p->void_reason) . ')'; continue; }
+            if ($p->is_used) { $used[] = $code; }
+        }
+        $list = fn (array $xs) => implode(', ', array_slice($xs, 0, 15)) . (count($xs) > 15 ? ' and ' . (count($xs) - 15) . ' more' : '');
+        if ($missing) $plan['errors'][] = count($missing) . ' code(s) are not in the security paper pool: ' . $list($missing) . '.';
+        if ($voided)  $plan['errors'][] = count($voided) . ' code(s) were voided and cannot be used: ' . $list($voided) . '.';
+        if ($used)    $plan['errors'][] = count($used) . ' code(s) are already in use: ' . $list($used) . '.';
+
+        foreach ($letters as $i => $c) {
+            $plan['rows'][] = [
+                'n'           => $i + 1,
+                'id'          => $c->id,
+                'seq'         => $c->batch_seq,
+                'file_number' => $c->file_number,
+                'applicant'   => $c->applicant_name,
+                'serial'      => $minted[$c->id]['serial'] ?? null,
+                'code'        => $codes[$i] ?? null,
+            ];
+        }
+
+        return $plan;
+    }
+
+    /** The plan for a range on a batch, without saving anything. */
+    public function batchSecurityPaperPreview(Request $request, string $batchId)
+    {
+        $plan = $this->batchPaperPlan($batchId, $request->input('from'), $request->input('to'));
+
+        return response()->json(['success' => ! $plan['errors']] + $plan);
+    }
+
+    /** Save the plan: every letter and code, or none of them. */
+    public function batchSecurityPaperAssign(Request $request, string $batchId)
+    {
+        $plan = $this->batchPaperPlan($batchId, $request->input('from'), $request->input('to'));
+        if ($plan['errors']) {
+            return response()->json(['success' => false] + $plan, 422);
+        }
+
+        $db = DB::connection('sqlsrv');
+        $now = now();
+        $userId = Auth::id();
+        $db->beginTransaction();
+        try {
+            // Set-based, 400 letters a statement, so even the largest batch holds its locks briefly.
+            foreach (array_chunk($plan['rows'], 400) as $chunk) {
+                $values = implode(',', array_fill(0, count($chunk), '(?, ?)'));
+                $bind = [];
+                foreach ($chunk as $row) { $bind[] = (int) $row['id']; $bind[] = $row['code']; }
+
+                $letters = $db->update(
+                    "UPDATE lr SET land_rofo_serial_no = v.code, updated_at = ?
+                       FROM land_recommendations lr JOIN (VALUES $values) v(id, code) ON lr.id = v.id
+                      WHERE LTRIM(RTRIM(ISNULL(lr.land_rofo_serial_no, ''))) = ''",
+                    array_merge([$now], $bind));
+                $papers = $db->update(
+                    "UPDATE g SET is_used = 1, status = 'assigned', assigned_to_type = 'LandRecommendation',
+                            assigned_to_id = v.id, assigned_by = ?, assigned_at = ?, updated_at = ?
+                       FROM global_security_paper_codes g JOIN (VALUES $values) v(id, code) ON g.paper_code = v.code
+                      WHERE g.is_used = 0 AND (g.status IS NULL OR g.status <> 'voided')",
+                    array_merge([$userId, $now, $now], $bind));
+
+                // Someone else took a letter or a code since the plan was made: undo it all.
+                if ($letters !== count($chunk) || $papers !== count($chunk)) {
+                    $db->rollBack();
+                    return response()->json(['success' => false, 'errors' => [
+                        'Some of these letters or codes changed while you were entering them. Nothing was saved; preview the range again.',
+                    ]] + array_diff_key($plan, ['errors' => 1]), 409);
+                }
+
+                // The same tracking row the single entry writes (assignSecurityPaperCode()); 150 rows
+                // an insert keeps 11 columns under SQL Server's 2,100-parameter limit.
+                foreach (array_chunk($chunk, 150) as $part) {
+                    $db->table('security_codes')->insert(array_map(fn ($row) => [
+                        'code' => 'L-' . $row['code'], 'security_paper_code' => $row['code'], 'used_security_paper_code' => $row['code'],
+                        'is_used' => true, 'assigned_to' => 'Land ROFO', 'assigned_by' => $userId, 'assigned_at' => $now,
+                        'file_number' => $row['file_number'], 'document_id' => $row['id'], 'document_type' => 'Land ROFO',
+                        'created_at' => $now, 'updated_at' => $now,
+                    ], $part));
+                }
+            }
+            $db->commit();
+        } catch (\Throwable $e) {
+            $db->rollBack();
+            Log::error('Batch security paper assign failed', ['batch' => $batchId, 'error' => $e->getMessage()]);
+            return response()->json(['success' => false, 'errors' => ['Saving failed; nothing was saved. ' . $e->getMessage()]], 500);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => number_format(count($plan['rows'])) . " security paper code(s) entered, {$plan['from']}–{$plan['to']}.",
+            'count'   => count($plan['rows']),
+        ]);
     }
 
     public function generate(Request $request, $id)
@@ -1730,17 +2077,13 @@ class LandRofoController extends Controller
     }
 
     /**
-     * MASTER DELETE — un-issue a land RofO.
+     * MASTER DELETE — erase the recommendation and its RofO, if one was generated.
      *
-     * The recommendation SURVIVES, approved, and can be generated again. What goes
-     * is everything the issuance produced: the generated status and its dates, the
-     * RofO's own copies of the fees and surveyor flags, the date of issue, the PRA
-     * transaction, the print history, and the security paper — released back to the
-     * pool if the sheet is unused, retired if it has already been through a printer,
-     * because a printed sheet carries the details of a RofO that no longer exists.
-     *
-     * To erase the recommendation as well, use the Master Delete on the Land
-     * Recommendation screen — that one takes this with it.
+     * Same as the Master Delete on the Land Recommendation screen (user, 2026-11-23):
+     * it used to un-issue the RofO only and keep the recommendation, so on a record
+     * whose RofO was never generated it reported success and changed nothing. The
+     * recommendation row is hard-deleted, with its PRA transaction, print history
+     * and security paper (released if unused, retired if printed).
      */
     public function masterDestroy(Request $request, $id)
     {
@@ -1761,7 +2104,7 @@ class LandRofoController extends Controller
 
         DB::connection('sqlsrv')->beginTransaction();
         try {
-            $counts = app(RofoRecommendationPurgeService::class)->purgeLandRofo($recommendation);
+            $counts = app(RofoRecommendationPurgeService::class)->purgeLandRecommendation($recommendation);
 
             DB::connection('sqlsrv')->commit();
 
@@ -1770,12 +2113,12 @@ class LandRofoController extends Controller
                 $recommendation->id,
                 $snapshot,
                 $counts,
-                'Land RofO ' . $recommendation->file_number
+                'Land RofO + Recommendation ' . $recommendation->file_number
             );
 
             return response()->json([
                 'success' => true,
-                'message' => 'RofO for ' . $recommendation->file_number . ' deleted. The recommendation remains and can be generated again.',
+                'message' => 'Recommendation ' . $recommendation->file_number . ' and its RofO deleted from all tables.',
                 'details' => $counts,
             ]);
         } catch (\Throwable $e) {

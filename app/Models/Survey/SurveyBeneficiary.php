@@ -6,7 +6,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class SurveyBeneficiary extends SurveyModel
 {
+    use Concerns\HasImportOrigin;
+
     protected $table = 'survey_beneficiaries';
+
+    protected $casts = ['survey_farmer_id' => 'integer', 'farm_no' => 'integer'];
 
     public function case(): BelongsTo
     {

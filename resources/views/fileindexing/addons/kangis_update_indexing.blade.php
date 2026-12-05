@@ -124,12 +124,14 @@
                                         x-model="indexing_type"
                                         required>
                                         <option value="Regular" {{ (isset($record) && $record->indexing_type == 'Regular') ? 'selected' : '' }}>Regular Indexing</option>
-                                        <option value="Block" {{ (isset($record) && $record->indexing_type == 'Block') ? 'selected' : '' }}>Block Indexing</option>
+                                        <option value="Block" {{ (isset($record) && $record->indexing_type == 'Block') ? 'selected' : '' }}>Land Block Indexing</option>
+                                        {{-- Never picked by hand: selected when the KANGIS Block Indexing box is ticked (Yes), see create-indexing-dialog.js. --}}
+                                        <option value="KANGIS Block" disabled {{ (isset($record) && $record->indexing_type == 'KANGIS Block') ? 'selected' : '' }}>KANGIS Block Indexing</option>
                                     </select>
                                 </div>
 
                                 {{-- Title Status (optional) — mirrors the standalone Title Status module.
-                                     Hidden entirely for SLTR / KANGIS / DCIV registries (see
+                                     Hidden entirely for SLTR / DCIV registries (see
                                      handleRegistryFieldToggling in create-indexing-dialog.js). --}}
                                 <div class="form-group mt-6" id="ts-title-status-block">
 
@@ -242,6 +244,38 @@
                                                 </option>
                                             @endforeach
                                         @endif
+                                    </select>
+                                </div>
+
+                                {{-- Physical Registry, directly under General Registry as on the
+                                     indexing form (it moved there from Digital Archive Details and
+                                     this copy never followed, so every save was refused: the shared
+                                     update requires it). Backfilled from the record; a stored value
+                                     that is not in the list is kept as its own option rather than
+                                     blanked on save. --}}
+                                @php
+                                    $kangisPhysical = trim((string) ($record->physical_registry ?? ''));
+                                    $kangisPhysicalListed = $kangisPhysical === '' || $kangisPhysical === 'Other'
+                                        || collect($physicalRegistries ?? [])->contains(fn ($p) => trim((string) $p->name) === $kangisPhysical);
+                                @endphp
+                                <div class="form-group mt-4">
+                                    <label for="physical-registry" class="block text-sm font-medium text-gray-700 mb-2">Physical Registry <span
+                                            class="text-red-500">*</span></label>
+                                    <select id="physical-registry"
+                                        class="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm"
+                                        name="physical_registry" required>
+                                        <option value="">Select Registry</option>
+                                        @if(isset($physicalRegistries))
+                                            @foreach($physicalRegistries as $pHregistry)
+                                                <option value="{{ $pHregistry->name }}" {{ trim((string) $pHregistry->name) === $kangisPhysical ? 'selected' : '' }}>
+                                                    {{ $pHregistry->name }}
+                                                </option>
+                                            @endforeach
+                                        @endif
+                                        @unless($kangisPhysicalListed)
+                                            <option value="{{ $kangisPhysical }}" selected>{{ $kangisPhysical }}</option>
+                                        @endunless
+                                        <option value="Other" {{ $kangisPhysical === 'Other' ? 'selected' : '' }}>Other</option>
                                     </select>
                                 </div>
 
@@ -966,6 +1000,29 @@
                                 genRegistrySelect.dispatchEvent(new Event('change', { bubbles: true }));
                             }
                         }
+
+                        // Physical Registry, the same way. A stored value missing from the
+                        // list is added as an option so it is kept, not blanked, on save.
+                        const physRegistrySelect = document.getElementById('physical-registry');
+                        if (physRegistrySelect) {
+                            const physVal = String(record.physical_registry || record.physicalRegistry || '').trim();
+                            if (physVal) {
+                                let matched = false;
+                                for (let i = 0; i < physRegistrySelect.options.length; i++) {
+                                    if (physRegistrySelect.options[i].value.trim() === physVal || physRegistrySelect.options[i].text.trim() === physVal) {
+                                        physRegistrySelect.selectedIndex = i;
+                                        matched = true;
+                                        break;
+                                    }
+                                }
+                                if (!matched) {
+                                    const opt = new Option(physVal, physVal, true, true);
+                                    const otherOpt = Array.from(physRegistrySelect.options).find((o) => o.value === 'Other');
+                                    physRegistrySelect.insertBefore(opt, otherOpt || null);
+                                }
+                                physRegistrySelect.dispatchEvent(new Event('change', { bubbles: true }));
+                            }
+                        }
                     }
                 },
 
@@ -1101,7 +1158,7 @@
                             }
                         });
 
-                        if (this.indexing_type === 'Regular' && params.length > 0) {
+                        if (this.indexing_type !== 'Block' && params.length > 0) {
                             const firstTitle = params[0].title;
                             const holderInput = document.getElementById('current-holder');
                             if (holderInput) {
@@ -1163,7 +1220,7 @@
                     }, { deep: true });
 
                     this.$watch('indexing_type', (type) => {
-                        if (type === 'Regular' && this.fileParams.length > 0) {
+                        if (type !== 'Block' && this.fileParams.length > 0) {
                             const firstTitle = this.fileParams[0].title;
                             const holderInput = document.getElementById('current-holder');
                             if (holderInput) {
@@ -1840,8 +1897,8 @@
                 setTimeout(syncSeeOptions, 0);
             });
 
-            // Called by handleRegistryFieldToggling() when the chosen registry (SLTR /
-            // KANGIS / DCIV) hides both Title Status cards — drop any selection so a
+            // Called by handleRegistryFieldToggling() when the chosen registry (SLTR or
+            // DCIV) hides both Title Status cards — drop any selection so a
             // stale status isn't submitted with the hidden fields.
             window.tsClearSelections = function () {
                 typeCbs().forEach(cb => { cb.checked = false; });

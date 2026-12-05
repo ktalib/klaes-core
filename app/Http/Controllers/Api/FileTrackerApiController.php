@@ -212,6 +212,9 @@ class FileTrackerApiController extends Controller
                 'receiving_officer_name' => 'nullable|string|max:255',
                 'num_pages' => 'nullable|integer|min:1|max:99999',
                 'num_pages_override' => 'nullable|boolean',
+                // Unit inside the receiving department, optional (CR 30102026 item 34; user 2026-11-02).
+                'receiving_unit_id' => 'nullable|integer',
+                'receiving_unit_other' => 'nullable|string|max:150',
             ]);
 
             if ($validator->fails()) {
@@ -220,6 +223,28 @@ class FileTrackerApiController extends Controller
                     'message' => 'Validation failed',
                     'errors' => $validator->errors()
                 ], 422);
+            }
+
+            // The unit must belong to the receiving office's department (FileMovementUnits::choice), checked before anything is written.
+            $unitId = $request->filled('receiving_unit_id') ? (int) $request->input('receiving_unit_id') : null;
+            if ($unitId && \App\Services\FileTracking\FileMovementUnits::installed()) {
+                try {
+                    $toDept = DB::connection('sqlsrv')->table('offices')->where('office_code', (string) $request->receiving_office_code)->value('department');
+                    \App\Services\FileTracking\FileMovementUnits::choice($unitId, null, $toDept);
+                } catch (\RuntimeException $e) {
+                    return response()->json(['success' => false, 'message' => $e->getMessage(), 'errors' => ['receiving_unit_id' => [$e->getMessage()]]], 422);
+                }
+            }
+
+            // The unit must belong to the receiving office's department (FileMovementUnits::choice), checked before anything is written.
+            $unitId = $request->filled('receiving_unit_id') ? (int) $request->input('receiving_unit_id') : null;
+            if ($unitId && \App\Services\FileTracking\FileMovementUnits::installed()) {
+                try {
+                    $toDept = DB::connection('sqlsrv')->table('offices')->where('office_code', (string) $request->receiving_office_code)->value('department');
+                    \App\Services\FileTracking\FileMovementUnits::choice($unitId, null, $toDept);
+                } catch (\RuntimeException $e) {
+                    return response()->json(['success' => false, 'message' => $e->getMessage(), 'errors' => ['receiving_unit_id' => [$e->getMessage()]]], 422);
+                }
             }
 
             // Scanned pages are the authoritative count. A Super Admin can make an
@@ -255,6 +280,34 @@ class FileTrackerApiController extends Controller
                 }
             }
 
+            // Block-indexed file (Land Block / KANGIS Block): tracked under the block's own
+            // Block ID, not the file's tracking ID, with the files the operator ticked
+            // (user, 2026-11-18). Both are checked against the file's real block.
+            $blockId = null;
+            $blockPicked = null;     // ticked keys
+            $blockMembers = null;    // stored JSON; null = the whole block
+            $requestedBlockId = trim((string) $request->input('block_id', ''));
+            if ($requestedBlockId !== '') {
+                $group = app(\App\Services\FileIndexing\BlockTrackingGroup::class)->forFileNumber((string) $request->input('file_number'));
+                if (!$group || ($group['block_id'] ?? null) !== $requestedBlockId) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'This file is not in block ' . $requestedBlockId . '. Reload the file and try again.',
+                    ], 422);
+                }
+                $validKeys = array_column($group['files'], 'key');
+                $blockPicked = array_values(array_intersect($validKeys, array_map('strval', (array) $request->input('block_members', []))));
+                if (!$blockPicked) {
+                    return response()->json(['success' => false, 'message' => 'Tick at least one file in the block to track.'], 422);
+                }
+                $blockId = $requestedBlockId;
+                $blockMembers = count($blockPicked) === count($validKeys) ? null : json_encode($blockPicked);
+                $blockLabels = [];
+                foreach ($group['files'] as $f) {
+                    $blockLabels[$f['key']] = trim(($f['file_number'] ?? '') . ' ' . ($f['holder'] ? '(' . $f['holder'] . ')' : ''));
+                }
+            }
+
             // Check if the file is already logged out (no active movement entry on an existing tracker).
             // A file is "logged out" when it has been checked out to another office and has not been
             // logged back in — indicated by at least one 'completed' log entry but no 'active' one.
@@ -283,6 +336,25 @@ class FileTrackerApiController extends Controller
                         fn($e) => strtolower($e['status'] ?? '') === 'active' && empty($e['log_out_date'])
                     );
 
+                    // A block's files can move separately: another tracker of the same block
+                    // only blocks the files it already holds (none of its ticks overlap).
+                    if (!$currentlyCheckedIn && $blockId !== null && (string) $existing->block_id === $blockId) {
+                        $held = json_decode((string) ($existing->block_members ?? ''), true);
+                        $held = is_array($held) && $held ? $held : array_keys($blockLabels);
+                        $overlap = array_values(array_intersect($blockPicked, $held));
+                        if (!$overlap) {
+                            continue;
+                        }
+                        return response()->json([
+                            'success'              => false,
+                            'message'              => 'These block files are already logged out on tracker ' . $existing->tracking_id . ': '
+                                . implode(', ', array_map(fn ($k) => $blockLabels[$k] ?? $k, $overlap))
+                                . '. Untick them, or log them back in first.',
+                            'code'                 => 'file_already_logged_out',
+                            'existing_tracking_id' => $existing->tracking_id,
+                        ], 422);
+                    }
+
                     if (!$currentlyCheckedIn) {
                         return response()->json([
                             'success'              => false,
@@ -303,6 +375,14 @@ class FileTrackerApiController extends Controller
 
             if ($proposedTrackingId !== '' && !FileTracker::where('tracking_id', $proposedTrackingId)->exists()) {
                 $trackingId = $proposedTrackingId;
+            } elseif ($blockId !== null) {
+                // A block tracked again keeps its Block ID: BLK-...-<registry>-2, -3, ...
+                $base = $blockId . ($registryCode ? '-' . $registryCode : '');
+                $n = 2;
+                while (FileTracker::where('tracking_id', $base . '-' . $n)->exists()) {
+                    $n++;
+                }
+                $trackingId = $base . '-' . $n;
             } else {
                 $trackingId = FileTracker::generateTrackingId($registryCode);
             }
@@ -393,6 +473,8 @@ class FileTrackerApiController extends Controller
             // Create file tracker
             $tracker = FileTracker::create([
                 'tracking_id' => $trackingId,
+                'block_id' => $blockId,
+                'block_members' => $blockMembers,
                 'file_number' => $request->file_number,
                 'file_title' => $request->file_title,
                 'file_type' => $request->file_type,
@@ -453,6 +535,20 @@ class FileTrackerApiController extends Controller
                     $processedEntry['receiving_office_name'] = $request->receiving_office_name;
                     $processedEntry['receiving_officer_id'] = $receivingOfficerId;
                     $processedEntry['receiving_officer_name'] = $resolvedOfficerName;
+
+                    // In-Unit (same department) or In Transit, and the unit it goes to, as File Movement stamps them.
+                    if (\App\Services\FileTracking\FileMovementUnits::installed() && $request->receiving_office_code) {
+                        $toDept = DB::connection('sqlsrv')->table('offices')->where('office_code', $request->receiving_office_code)->value('department');
+                        if ($toDept) {
+                            $processedEntry['movement_category'] = \App\Services\FileTracking\FileMovementUnits::category($request->origin_office_department, $toDept);
+                            $unit = \App\Services\FileTracking\FileMovementUnits::choice($unitId, $request->input('receiving_unit_other'), $toDept);
+                            if ($unit) {
+                                $processedEntry['receiving_unit_id'] = $unit['id'];
+                                $processedEntry['receiving_unit_name'] = $unit['name'];
+                                $processedEntry['receiving_unit_other'] = $unit['other'];
+                            }
+                        }
+                    }
                 }
 
                 // Carry the page count recorded at log-out onto every entry it was supplied for.
@@ -500,6 +596,38 @@ class FileTrackerApiController extends Controller
             $tracker->save();
 
             DB::commit();
+
+            // Logging the file answers any open "Found" File Search Request for it: mark it acted, as
+            // CreateFileTrackerController::store does. Create File Tracker saves here, so without this the
+            // request stayed open after the file went out and Quick Search kept warning "This file has
+            // already been requested" (FR-2026-03405 / RES-2017-528; user, 2026-11-26). Never fails the log.
+            $loggedFileNumber = strtoupper(trim((string) $tracker->file_number));
+            if ($loggedFileNumber !== '') {
+                try {
+                    \App\Models\FileSearchRequest::where('status', \App\Models\FileSearchRequest::STATUS_FOUND)
+                        ->whereNull('front_desk_acted_at')
+                        ->whereRaw('UPPER(LTRIM(RTRIM(file_number))) = ?', [$loggedFileNumber])
+                        ->update([
+                            'front_desk_acted_at' => now(),
+                            'front_desk_acted_by' => Auth::id(),
+                        ]);
+                } catch (Exception $e) {
+                    Log::warning('FileTrackerApiController::store - could not close Found file request', [
+                        'tracker_id'  => $tracker->id,
+                        'file_number' => $tracker->file_number,
+                        'error'       => $e->getMessage(),
+                    ]);
+                }
+            }
+
+            // A file reported Not Found (NWK) that is logged has been found (user, 2026-12-04): close its Missing report,
+            // clear the NWK stamp and the open Not Found request, so Quick Search shows where the log put it. Never throws.
+            app(\App\Services\FileTracking\MissingFileFoundOnLog::class)->handle($tracker->file_number, $tracker->file_request_type ?? null);
+
+            // "Your File Request ... has been logged to your office": only when this
+            // log-out answers the receiving officer's open File Request. After the
+            // commit, so a rolled-back log-out never texts anyone; never throws.
+            app(\App\Services\FileTracking\FileRequestSmsNotifier::class)->notifyLogged($tracker);
 
             $this->decorateTracker($tracker);
             if ($requiresReceivingAcceptance && !$isOtherOfficer && $receivingOfficerId) {
@@ -694,6 +822,17 @@ class FileTrackerApiController extends Controller
                 ], 422);
             }
 
+            // The unit must belong to the receiving office's department (FileMovementUnits::choice), checked before anything is written.
+            $unitId = $request->filled('receiving_unit_id') ? (int) $request->input('receiving_unit_id') : null;
+            if ($unitId && \App\Services\FileTracking\FileMovementUnits::installed()) {
+                try {
+                    $toDept = DB::connection('sqlsrv')->table('offices')->where('office_code', (string) $request->receiving_office_code)->value('department');
+                    \App\Services\FileTracking\FileMovementUnits::choice($unitId, null, $toDept);
+                } catch (\RuntimeException $e) {
+                    return response()->json(['success' => false, 'message' => $e->getMessage(), 'errors' => ['receiving_unit_id' => [$e->getMessage()]]], 422);
+                }
+            }
+
             $fileNumberBefore = $tracker->file_number;
             $fileTitleBefore = $tracker->file_title;
 
@@ -846,6 +985,17 @@ class FileTrackerApiController extends Controller
                 ], 422);
             }
 
+            // The unit must belong to the receiving office's department (FileMovementUnits::choice), checked before anything is written.
+            $unitId = $request->filled('receiving_unit_id') ? (int) $request->input('receiving_unit_id') : null;
+            if ($unitId && \App\Services\FileTracking\FileMovementUnits::installed()) {
+                try {
+                    $toDept = DB::connection('sqlsrv')->table('offices')->where('office_code', (string) $request->receiving_office_code)->value('department');
+                    \App\Services\FileTracking\FileMovementUnits::choice($unitId, null, $toDept);
+                } catch (\RuntimeException $e) {
+                    return response()->json(['success' => false, 'message' => $e->getMessage(), 'errors' => ['receiving_unit_id' => [$e->getMessage()]]], 422);
+                }
+            }
+
             $resolved = $this->resolveReceivingOfficer($request->input('receiving_officer_id'), $request->input('receiving_officer_name'));
             $receivingOfficerId = $resolved['numeric_id'];
             $receivingOfficerName = $resolved['name'];
@@ -968,6 +1118,10 @@ class FileTrackerApiController extends Controller
 
             $tracker->save();
 
+            // A file reported Not Found (NWK) that is logged has been found (user, 2026-12-04): close its Missing report,
+            // clear the NWK stamp and the open Not Found request, so Quick Search shows where the log put it. Never throws.
+            app(\App\Services\FileTracking\MissingFileFoundOnLog::class)->handle($tracker->file_number, $tracker->file_request_type ?? null);
+
             if (!$autoAccept && !$isOtherOfficer) {
                 $this->notifyReceivingOfficer($tracker, [
                     'receiving_officer_id' => $receivingOfficerId,
@@ -1041,6 +1195,17 @@ class FileTrackerApiController extends Controller
                 ], 422);
             }
 
+            // The unit must belong to the receiving office's department (FileMovementUnits::choice), checked before anything is written.
+            $unitId = $request->filled('receiving_unit_id') ? (int) $request->input('receiving_unit_id') : null;
+            if ($unitId && \App\Services\FileTracking\FileMovementUnits::installed()) {
+                try {
+                    $toDept = DB::connection('sqlsrv')->table('offices')->where('office_code', (string) $request->receiving_office_code)->value('department');
+                    \App\Services\FileTracking\FileMovementUnits::choice($unitId, null, $toDept);
+                } catch (\RuntimeException $e) {
+                    return response()->json(['success' => false, 'message' => $e->getMessage(), 'errors' => ['receiving_unit_id' => [$e->getMessage()]]], 422);
+                }
+            }
+
             $result = $tracker->completeCurrentMovement(
                 $request->log_out_time,
                 $request->notes,
@@ -1056,6 +1221,10 @@ class FileTrackerApiController extends Controller
                     'message' => 'No active movement to complete'
                 ], 400);
             }
+
+            // A file reported Not Found (NWK) that is logged has been found (user, 2026-12-04): close its Missing report,
+            // clear the NWK stamp and the open Not Found request, so Quick Search shows where the log put it. Never throws.
+            app(\App\Services\FileTracking\MissingFileFoundOnLog::class)->handle($tracker->file_number, $tracker->file_request_type ?? null);
 
             $this->decorateTracker($tracker);
 
@@ -1106,6 +1275,17 @@ class FileTrackerApiController extends Controller
                     'message' => 'Validation failed',
                     'errors' => $validator->errors()
                 ], 422);
+            }
+
+            // The unit must belong to the receiving office's department (FileMovementUnits::choice), checked before anything is written.
+            $unitId = $request->filled('receiving_unit_id') ? (int) $request->input('receiving_unit_id') : null;
+            if ($unitId && \App\Services\FileTracking\FileMovementUnits::installed()) {
+                try {
+                    $toDept = DB::connection('sqlsrv')->table('offices')->where('office_code', (string) $request->receiving_office_code)->value('department');
+                    \App\Services\FileTracking\FileMovementUnits::choice($unitId, null, $toDept);
+                } catch (\RuntimeException $e) {
+                    return response()->json(['success' => false, 'message' => $e->getMessage(), 'errors' => ['receiving_unit_id' => [$e->getMessage()]]], 422);
+                }
             }
 
             $movementLog = is_array($tracker->movement_log)
@@ -1472,6 +1652,17 @@ class FileTrackerApiController extends Controller
                 ], 422);
             }
 
+            // The unit must belong to the receiving office's department (FileMovementUnits::choice), checked before anything is written.
+            $unitId = $request->filled('receiving_unit_id') ? (int) $request->input('receiving_unit_id') : null;
+            if ($unitId && \App\Services\FileTracking\FileMovementUnits::installed()) {
+                try {
+                    $toDept = DB::connection('sqlsrv')->table('offices')->where('office_code', (string) $request->receiving_office_code)->value('department');
+                    \App\Services\FileTracking\FileMovementUnits::choice($unitId, null, $toDept);
+                } catch (\RuntimeException $e) {
+                    return response()->json(['success' => false, 'message' => $e->getMessage(), 'errors' => ['receiving_unit_id' => [$e->getMessage()]]], 422);
+                }
+            }
+
             $query = FileTracker::query();
 
             // General search query
@@ -1576,6 +1767,7 @@ class FileTrackerApiController extends Controller
             $movementLog = is_array($tracker->movement_log)
                 ? $tracker->movement_log
                 : (json_decode((string) $tracker->movement_log, true) ?? []);
+            $movementLog = $this->withQueueDepartment($movementLog, $tracker);
 
             // The commissioning line always opens the timeline of a commissioned file.
             $priorMovements = $tracker->getAttribute('is_diit')
@@ -1685,6 +1877,45 @@ class FileTrackerApiController extends Controller
         return $earliest;
     }
 
+    /**
+     * A KANGIS approval-workflow file parks in the "Department Queue" placeholder
+     * office; its real department lives on the tracker's workflow_config (same
+     * order as CreateFileTrackerController::exportDestination()). Show that on
+     * the movement entries instead of the placeholder. Display only: the stored
+     * log is not changed, and the raw value stays in queue_office_name.
+     */
+    protected function withQueueDepartment(array $entries, $tracker): array
+    {
+        $queue  = 'Department Queue';
+        $config = (array) ($tracker->workflow_config ?? []);
+        $real   = null;
+        foreach ([$config['original_destination_office_name'] ?? null, $config['destination_office_name'] ?? null, $tracker->department ?? null] as $candidate) {
+            $candidate = trim((string) $candidate);
+            if ($candidate !== '' && $candidate !== $queue) {
+                $real = $candidate;
+                break;
+            }
+        }
+        if ($real === null) {
+            return $entries;
+        }
+
+        foreach ($entries as $i => $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            foreach (['office_name', 'receiving_office_name'] as $field) {
+                if (trim((string) ($entry[$field] ?? '')) === $queue) {
+                    $entry['queue_office_name'] = $queue;
+                    $entry[$field] = $real;
+                }
+            }
+            $entries[$i] = $entry;
+        }
+
+        return $entries;
+    }
+
     protected function getPriorMovements(FileTracker $tracker): array
     {
         $fileNumber = trim((string) $tracker->file_number);
@@ -1697,7 +1928,7 @@ class FileTrackerApiController extends Controller
             ->whereRaw('UPPER(LTRIM(RTRIM(file_number))) = ?', [$key])
             ->where('id', '<', $tracker->id)
             ->orderBy('id')
-            ->get(['id', 'movement_log', 'receiving_officer_name', 'receiving_officer_id']);
+            ->get(['id', 'movement_log', 'receiving_officer_name', 'receiving_officer_id', 'workflow_config', 'department']);
 
         $priorMovements = [];
         foreach ($priorRows as $row) {
@@ -1708,6 +1939,7 @@ class FileTrackerApiController extends Controller
             if (!is_array($logEntries)) {
                 continue;
             }
+            $logEntries = $this->withQueueDepartment($logEntries, $row);
 
             foreach ($logEntries as $entry) {
                 if (!is_array($entry)) {
@@ -1795,6 +2027,17 @@ class FileTrackerApiController extends Controller
                     'message' => 'Validation failed',
                     'errors' => $validator->errors()
                 ], 422);
+            }
+
+            // The unit must belong to the receiving office's department (FileMovementUnits::choice), checked before anything is written.
+            $unitId = $request->filled('receiving_unit_id') ? (int) $request->input('receiving_unit_id') : null;
+            if ($unitId && \App\Services\FileTracking\FileMovementUnits::installed()) {
+                try {
+                    $toDept = DB::connection('sqlsrv')->table('offices')->where('office_code', (string) $request->receiving_office_code)->value('department');
+                    \App\Services\FileTracking\FileMovementUnits::choice($unitId, null, $toDept);
+                } catch (\RuntimeException $e) {
+                    return response()->json(['success' => false, 'message' => $e->getMessage(), 'errors' => ['receiving_unit_id' => [$e->getMessage()]]], 422);
+                }
             }
 
             $operation = $request->operation;
@@ -1897,6 +2140,17 @@ class FileTrackerApiController extends Controller
                     'message' => 'Validation failed',
                     'errors' => $validator->errors()
                 ], 422);
+            }
+
+            // The unit must belong to the receiving office's department (FileMovementUnits::choice), checked before anything is written.
+            $unitId = $request->filled('receiving_unit_id') ? (int) $request->input('receiving_unit_id') : null;
+            if ($unitId && \App\Services\FileTracking\FileMovementUnits::installed()) {
+                try {
+                    $toDept = DB::connection('sqlsrv')->table('offices')->where('office_code', (string) $request->receiving_office_code)->value('department');
+                    \App\Services\FileTracking\FileMovementUnits::choice($unitId, null, $toDept);
+                } catch (\RuntimeException $e) {
+                    return response()->json(['success' => false, 'message' => $e->getMessage(), 'errors' => ['receiving_unit_id' => [$e->getMessage()]]], 422);
+                }
             }
 
             $query = FileTracker::query();

@@ -33,15 +33,28 @@ return [
     /*
     | Survey job numbers.
     |
-    | UNCONFIRMED FORMAT. Nobody in this codebase knows the SURCON-mandated
-    | pattern; this placeholder is a KLAES-local serial. Confirm with the
-    | Surveyor-General's office before go-live or numbers issued now will need
-    | reissuing. cadastral-module:install warns while this is still the default.
+    | SURV-JOB-<year>-<serial>, e.g. SURV-JOB-2026-001 (CR 11112026-2; was SRV-JOB-, then SUV-JOB- until 2026-11-19), one series shared with
+    | Survey's public Computation Files. Editable in Configurable Entries ->
+    | Cadastral, whose saved value wins over this one.
     */
     'job_number' => [
-        'format'         => 'KN/CAD/{year}/{serial}',
-        'serial_pad'     => 4,
-        'is_placeholder' => true,
+        'format'         => 'SURV-JOB-{year}-{serial}',   // SURV (user, 2026-11-19; was SUV)
+        'serial_pad'     => 3,
+        'is_placeholder' => false,
+    ],
+
+    /*
+    | Workflow penalty / reminder policy. The switch is managed in System
+    | Admin -> Configurable Entries -> Cadastral so the workflow can be turned on
+    | or off without touching code.
+    */
+    'workflow' => [
+        'penalty_enabled' => false,
+        'sla_hours_per_office' => 24,
+        'reminder_percent' => 70,
+        'warning_percent' => 90,
+        'penalty_delay_hours' => 4,
+        'working_days_only' => true,
     ],
 
     'its_number' => [
@@ -104,6 +117,9 @@ return [
         'FIELD_OFFICER'    => 'Field Officer',
         'AD_PSD'           => 'Assistant Director, Plans and Descriptions',
         'AD_COMP'          => 'Assistant Director, Compensation',
+        // Cadastral Dept workflow desks with no post above (in-app notifications, 2026-10-14).
+        'CAD_REGISTRY'     => 'Cadastral Registry Officer',
+        'AD_CAD'           => 'Assistant Director, Cadastral',
     ],
 
     /*

@@ -53,6 +53,9 @@ class SignatureImage
             storage_path($relative),
             storage_path('public/' . $relative),
             public_path('storage/' . $relative),
+            // The public disk's own root (2026-12-02): with STORAGE_PATH set it is on F:, where Digital Signature
+            // Control saves the signatures, not storage/app/public under the app.
+            rtrim((string) config('filesystems.disks.public.root'), '/\\') . '/' . $relative,
         ];
 
         foreach (array_unique($absolutes) as $absolute) {

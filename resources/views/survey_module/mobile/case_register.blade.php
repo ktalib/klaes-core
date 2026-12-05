@@ -17,9 +17,16 @@
         'scheme'  => $p->scheme_type,
         'purpose' => $p->purpose,
         'label'   => $p->scheme_label,
+        // The project's sharing ratio, farmer first (CR 30102026 item 11), for the Land to Land split.
+        'farmer'  => (int) explode(':', $p->share_label)[0],
     ]])->all();
 
-    $treePrices = $treeTypes->pluck('default_unit_price', 'name')->all();
+    // Catalogue rates per name and Category (Mature / Immature / Seedling, Kano schedule 2026-11-01), as the desktop
+    // register: name => [Category => rate]. A name in both lists takes the economic tree's rate, as findFor().
+    $treePrices = [];
+    foreach ($treeTypes->sortBy(fn ($t) => $t->category === \App\Models\Survey\SurveyTreeType::ECONOMIC_TREE ? 1 : 0) as $t) {
+        $treePrices[$t->name][$t->maturity ?: 'Mature'] = $t->default_unit_price;
+    }
 
     $benRows  = old('beneficiaries', []);
     $treeRows = old('trees', []);
@@ -53,11 +60,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="theme-color" content="#be185d">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>Register Compensation Case — Survey Mobile</title>
+    <title>Farm Assessment — KLAES Survey</title>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     @include('survey_module.mobile._styles')
-    <style>:root { --page-w: 880px; }</style>
+    <style>
+        :root { --page-w: 880px; }
+    </style>
 </head>
 <body class="has-mobile-footer has-register-actions">
 
@@ -69,7 +78,7 @@
                  onerror="this.replaceWith(Object.assign(document.createElement('i'), {className: 'fas fa-compass'}))">
         </div>
         <div class="appbar-title">
-            <h1><span class="long">Register Compensation Case</span><span class="short">New Case</span></h1>
+            <h1><span class="long">Farm Assessment</span><span class="short">Farm Assessment</span></h1>
             <p>Survey Mobile · {{ $user->name }}</p>
         </div>
         <a href="{{ route('survey-module.mobile.index') }}" class="icon-btn" aria-label="Dashboard"><i class="fas fa-house"></i></a>
@@ -99,7 +108,7 @@
         <div class="flash bad" style="margin-bottom:16px;" role="alert">
             <i class="fas fa-triangle-exclamation"></i>
             <div>
-                <strong>The case was not saved. Please fix:</strong>
+                <strong>The Farm Assessment was not saved. Please fix:</strong>
                 <ul>@foreach ($errors->messages() as $key => $messages)<li><button type="button" class="error-link" data-error-field="{{ $key }}" onclick="reg.error(this.dataset.errorField)">{{ $messages[0] }}</button></li>@endforeach</ul>
             </div>
         </div>
@@ -108,6 +117,8 @@
     <form method="POST" action="{{ route('survey-module.mobile.cases.store') }}" id="caseForm" novalidate>
         @csrf
         <input type="hidden" name="submit_now" id="submitNow" value="0">
+        {{-- The phone's own id for this case: a retried offline sync finds the case it already saved. --}}
+        <input type="hidden" name="client_uuid" id="clientUuid" value="{{ old('client_uuid', (string) \Illuminate\Support\Str::uuid()) }}">
 
         {{-- ============================== STEP 1 — GENERAL ============================== --}}
         <section class="step card card-pad active" data-step="0">
@@ -115,7 +126,7 @@
                 <div class="step-icon"><i class="fas fa-folder-open"></i></div>
                 <div>
                     <h2>Project Setup</h2>
-                    <p>Pick the project first. Its compensation scheme applies to this case and cannot be changed here.</p>
+                    <p>Pick the project first. Its compensation scheme applies to this Farm Assessment and cannot be changed here.</p>
                 </div>
             </div>
 
@@ -126,14 +137,38 @@
                         <option value="">— Choose a registered project —</option>
                         @foreach ($projects as $p)
                             <option value="{{ $p->id }}" @selected((string) old('survey_project_id', $case->survey_project_id) === (string) $p->id)>
-                                {{ $p->project_code }} · {{ $p->name }} ({{ $p->isMonetary() ? 'Monetary' : 'Land-for-Land' }})
+                                {{ $p->project_code }} · {{ $p->name }} ({{ $p->isMonetary() ? 'Monetary Compensation' : 'Land to Land' }})
                             </option>
                         @endforeach
                     </select>
-                    <div class="err">Select the project this case belongs to.</div>
+                    <div class="err">Select the project this Farm Assessment belongs to.</div>
                     @if ($projects->isEmpty())
                         <div class="hint">No active projects yet. A project must be created in the desktop module first.</div>
                     @endif
+                </div>
+
+                {{-- Surveyor + portion: shown when the project has surveyors assigned (see _portion_picker_js). --}}
+                <div class="span-2" id="casePortionBox" style="display:none;">
+                    <div class="grid two">
+                        <div class="field" data-key="survey_project_surveyor_id">
+                            <label for="caseAllocation">Surveyor <span class="req">*</span></label>
+                            <select class="input" name="survey_project_surveyor_id" id="caseAllocation"
+                                    data-value="{{ old('survey_project_surveyor_id', $case->survey_project_surveyor_id) }}"></select>
+                            <div class="err">Select the surveyor.</div>
+                        </div>
+                        <div class="field" data-key="portion_no">
+                            <label for="casePortionNo">Portion <span class="req">*</span></label>
+                            <select class="input" name="portion_no" id="casePortionNo"
+                                    data-value="{{ old('portion_no', $case->portion_no) }}"></select>
+                            <div class="err">Select the portion this Farm Assessment surveys.</div>
+                        </div>
+                        <div class="field span-2">
+                            <label for="casePortionSize">Size of Portion (Ha)</label>
+                            <input class="input" type="text" id="casePortionSize" readonly
+                                   value="{{ $case->portion_size_ha !== null ? (float) $case->portion_size_ha : '' }}">
+                            <div class="hint">From the project's allocation. Each portion is surveyed on its own Farm Assessment.</div>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="span-2" id="schemeBox" style="display:none;">
@@ -177,14 +212,45 @@
                 <div class="field span-2" data-key="description">
                     <label for="caseDescription">Description</label>
                     <textarea class="input" name="description" id="caseDescription" maxlength="4000"
-                              placeholder="Brief description of the case…">{{ old('description', $case->description) }}</textarea>
+                              placeholder="Brief description of this Farm Assessment…">{{ old('description', $case->description) }}</textarea>
                 </div>
             </div>
 
-            {{-- Property location: District, LGA, State. The plot number is its own field. --}}
-            <div class="section-title"><i class="fas fa-location-dot"></i> Case property location</div>
+            {{-- Property order: House No. | Street, Plot No. | District, LGA | State, then Location. The plot number is its own field, never part of the location. --}}
+            <div class="section-title"><i class="fas fa-location-dot"></i> Farm Assessment location</div>
             <div class="grid two">
-                <div class="field span-2" data-key="prop_district">
+                <div class="field" data-key="prop_house">
+                    <label for="propHouse">House No.</label>
+                    <input class="input" type="text" name="prop_house" id="propHouse" value="{{ old('prop_house', $case->prop_house) }}" placeholder="e.g. 12">
+                </div>
+
+                <div class="field" data-key="prop_street">
+                    <label>Street Name</label>
+                    <div class="picker" data-name="prop_street[]" data-url="{{ route('survey-module.lookup.streets') }}"
+                         data-other="streetOther" data-placeholder="Search street…">
+                        <div class="picker-box">
+                            @foreach ($curStreet as $v)
+                                <span class="tag" data-v="{{ $v }}"><span>{{ $v === 'Other' ? 'Other (specify)' : $v }}</span><button type="button" aria-label="Remove">×</button><input type="hidden" name="prop_street[]" value="{{ $v }}"></span>
+                            @endforeach
+                            <input class="picker-search" type="search" autocomplete="off" placeholder="Search street…">
+                        </div>
+                        <div class="picker-list"></div>
+                    </div>
+                </div>
+
+                <div class="field span-2" id="streetOther" data-key="prop_street_other" @style(['display:none' => ! in_array('Other', $curStreet, true)])>
+                    <label for="propStreetOther">Specify Street <span class="req">*</span></label>
+                    <input class="input" type="text" name="prop_street_other" id="propStreetOther"
+                           value="{{ old('prop_street_other', $case->prop_street_other) }}" placeholder="Type the street name">
+                    <div class="err">Type the street name.</div>
+                </div>
+
+                <div class="field" data-key="prop_plot">
+                    <label for="propPlot">Plot No.</label>
+                    <input class="input" type="text" name="prop_plot" id="propPlot" value="{{ old('prop_plot', $case->prop_plot) }}" placeholder="e.g. 4">
+                </div>
+
+                <div class="field" data-key="prop_district">
                     <label>District <span class="req">*</span></label>
                     <div class="picker" data-name="prop_district[]" data-url="{{ route('survey-module.lookup.districts') }}"
                          data-other="districtOther" data-placeholder="Search district…">
@@ -231,43 +297,6 @@
                 </div>
 
                 <div class="span-2">
-                    <details id="moreAddress" @if(old('prop_street') || old('prop_house') || old('prop_plot')) open @endif>
-                        <summary style="cursor:pointer;color:var(--primary-dark);font-weight:600;font-size:14px;padding:4px 0;">
-                            Street, house and plot number (optional)
-                        </summary>
-                        <div class="grid two" style="margin-top:12px;">
-                            <div class="field span-2" data-key="prop_street">
-                                <label>Street Name</label>
-                                <div class="picker" data-name="prop_street[]" data-url="{{ route('survey-module.lookup.streets') }}"
-                                     data-other="streetOther" data-placeholder="Search street…">
-                                    <div class="picker-box">
-                                        @foreach ($curStreet as $v)
-                                            <span class="tag" data-v="{{ $v }}"><span>{{ $v === 'Other' ? 'Other (specify)' : $v }}</span><button type="button" aria-label="Remove">×</button><input type="hidden" name="prop_street[]" value="{{ $v }}"></span>
-                                        @endforeach
-                                        <input class="picker-search" type="search" autocomplete="off" placeholder="Search street…">
-                                    </div>
-                                    <div class="picker-list"></div>
-                                </div>
-                            </div>
-                            <div class="field span-2" id="streetOther" data-key="prop_street_other" @style(['display:none' => ! in_array('Other', $curStreet, true)])>
-                                <label for="propStreetOther">Specify Street <span class="req">*</span></label>
-                                <input class="input" type="text" name="prop_street_other" id="propStreetOther"
-                                       value="{{ old('prop_street_other', $case->prop_street_other) }}" placeholder="Type the street name">
-                                <div class="err">Type the street name.</div>
-                            </div>
-                            <div class="field" data-key="prop_house">
-                                <label for="propHouse">House No.</label>
-                                <input class="input" type="text" name="prop_house" id="propHouse" value="{{ old('prop_house', $case->prop_house) }}" placeholder="e.g. 12">
-                            </div>
-                            <div class="field" data-key="prop_plot">
-                                <label for="propPlot">Plot No.</label>
-                                <input class="input" type="text" name="prop_plot" id="propPlot" value="{{ old('prop_plot', $case->prop_plot) }}" placeholder="e.g. 4">
-                            </div>
-                        </div>
-                    </details>
-                </div>
-
-                <div class="span-2">
                     <div class="note"><i class="fas fa-map"></i><span>Property location: <strong id="locPreview">—</strong></span></div>
                 </div>
             </div>
@@ -279,7 +308,7 @@
                 <div class="step-icon"><i class="fas fa-users"></i></div>
                 <div>
                     <h2>Beneficiaries</h2>
-                    <p>Farmers and landowners affected. At least one is needed before the case can be submitted.</p>
+                    <p>Farmers and landowners affected. At least one is needed before the Farm Assessment can be submitted.</p>
                 </div>
             </div>
 
@@ -321,6 +350,7 @@
                     </div>
                     <div class="hint" id="gpsHint">Stand on the land and tap Use GPS to fill this from the phone.</div>
                 </div>
+                {{-- No map here (user, 2026-12-01): the Compensation app is purely digitization, not plotting. --}}
                 <div class="field" data-key="gps_reading">
                     <label for="caseGps">GPS Reading</label>
                     <input class="input" type="text" name="gps_reading" id="caseGps" maxlength="255"
@@ -330,8 +360,8 @@
                     <label for="caseNumPlots">Number of Plots <span class="req" id="plotsReq" style="display:none;">*</span></label>
                     <input class="input" type="number" inputmode="numeric" min="0" step="1" name="num_plots" id="caseNumPlots"
                            value="{{ old('num_plots', $case->num_plots) }}" placeholder="e.g. 10">
-                    <div class="err">A land-for-land case needs the number of plots.</div>
-                    <div class="hint" id="plotsHint">Drives the 50:50 split.</div>
+                    <div class="err">A land-to-land Farm Assessment needs the number of plots.</div>
+                    <div class="hint" id="plotsHint">Drives the farmer / Government split.</div>
                 </div>
                 <div class="field span-2" data-key="boundary_file">
                     <label for="caseBoundary">Boundary File reference</label>
@@ -340,6 +370,8 @@
                     <div class="hint">Reference only. The GIS unit handles the file itself.</div>
                 </div>
             </div>
+
+            @include('survey_module.mobile._photos')
         </section>
 
         {{-- ============================== STEP 4 — TREES ============================== --}}
@@ -354,7 +386,7 @@
 
             <div class="note" id="treesNA" style="display:none;">
                 <i class="fas fa-ban"></i>
-                <span><strong>Not applicable.</strong> Land-for-Land compensation pays no cash for trees, so nothing is recorded on this step.</span>
+                <span><strong>Not applicable.</strong> Land to Land compensation pays no monetary compensation, so nothing is recorded on this step.</span>
             </div>
 
             <div id="treesActive">
@@ -363,7 +395,7 @@
                     <div class="err">Add at least one economic tree line.</div>
                 </div>
                 <datalist id="treeCatalogue">
-                    @foreach ($treeTypes as $t) <option value="{{ $t->name }}"></option> @endforeach
+                    @foreach ($treeTypes->unique('name') as $t) <option value="{{ $t->name }}"></option> @endforeach
                 </datalist>
                 <div class="rows two" id="treeRows">
                     @foreach ($treeRows as $i => $row)
@@ -371,7 +403,7 @@
                     @endforeach
                 </div>
                 <div class="empty-state" id="treeEmpty" @style(['display:none' => count($treeRows)])>
-                    <i class="fas fa-tree"></i>No trees yet. A monetary case needs at least one.
+                    <i class="fas fa-tree"></i>No trees yet. A monetary Farm Assessment needs at least one.
                 </div>
                 <div class="note pink" style="margin-top:14px;justify-content:space-between;">
                     <span>Total trees value</span><strong id="treeTotal">₦0.00</strong>
@@ -385,7 +417,7 @@
                 <div class="step-icon"><i class="fas fa-scale-balanced"></i></div>
                 <div>
                     <h2>Compensation Summary</h2>
-                    <p>The scheme is exclusive: monetary or land-for-land, never both.</p>
+                    <p>The scheme is exclusive: monetary or land-to-land, never both.</p>
                 </div>
             </div>
 
@@ -398,21 +430,21 @@
                     <div class="hint">Tree type × quantity × unit price, paid to the beneficiaries</div>
                     <div class="breakdown" id="cashBreakdown"></div>
                 </div>
-                <div class="note" style="margin-top:12px;"><i class="fas fa-circle-info"></i><span>No plots are allocated on a monetary case. Totals are recalculated when saved.</span></div>
+                <div class="note" style="margin-top:12px;"><i class="fas fa-circle-info"></i><span>No plots are allocated for monetary compensation. Totals are recalculated when saved.</span></div>
             </div>
 
             <div id="compLand" style="display:none;">
                 <div class="stat">
-                    <div class="lbl"><i class="fas fa-map-location-dot"></i> Land-for-Land (50:50)</div>
+                    <div class="lbl"><i class="fas fa-map-location-dot"></i> Land to Land</div>
                     <div class="big"><span id="landPlots">0</span> plots</div>
                     <div class="hint">Physical land allocation · no cash component</div>
                     <div class="split">
-                        <div><b>Farmer</b><small>½ share</small></div>
+                        <div><b>Farmer</b><small id="farmerShare">50% share</small></div>
                         <span style="font-size:24px;color:#d1d5db;">:</span>
-                        <div><b>Government</b><small>½ share, odd plot</small></div>
+                        <div><b>Government</b><small id="govtShare">50% share, odd plot</small></div>
                     </div>
                 </div>
-                <div class="note" style="margin-top:12px;"><i class="fas fa-circle-info"></i><span>The exact Farmer : Government numbers are calculated by the system when the case is saved.</span></div>
+                <div class="note" style="margin-top:12px;"><i class="fas fa-circle-info"></i><span>The exact Farmer : Government numbers are calculated by the system when the Farm Assessment is saved.</span></div>
             </div>
         </section>
 
@@ -430,7 +462,7 @@
 
             <div class="note pink" style="margin-top:16px;">
                 <i class="fas fa-route"></i>
-                <span>Submitting sets the case to <strong>Pending Review</strong> and routes it Survey → GIS → Commissioner → Deeds → Land/OSS.</span>
+                <span>Submitting sets the Farm Assessment to <strong>Pending Review</strong> and routes it Survey → GIS → Commissioner → Deeds → Land/OSS.</span>
             </div>
         </section>
     </form>
@@ -608,25 +640,35 @@
         $('schemeBox').style.display = scheme ? '' : 'none';
         var badge = $('schemeBadge');
         badge.className = 'badge ' + (mon ? 'monetary' : 'land');
-        badge.textContent = mon ? 'Monetary (Cash for Trees)' : 'Land-for-Land (50:50)';
+        badge.textContent = mon ? 'Monetary Compensation' : 'Land to Land';
         $('schemeText').textContent = mon
             ? 'Record economic trees and the cash they are worth. No plots are allocated.'
-            : 'Plots are split 50:50 between Farmer and Government. No cash is paid for trees.';
+            : 'Plots are split between Farmer and Government by the project sharing ratio (' + shareLabel() + '). No cash is paid for trees.';
 
         $('treesNA').style.display = land ? '' : 'none';
         $('treesActive').style.display = land ? 'none' : '';
         $('treesSub').textContent = land
-            ? 'Not applicable: this case is compensated with plots, not cash.'
-            : 'Required for a monetary case: type × quantity × unit price.';
+            ? 'Not applicable: this Farm Assessment is compensated with plots, not cash.'
+            : 'Required for a monetary Farm Assessment: type × quantity × unit price.';
 
         var plots = $('caseNumPlots');
         plots.disabled = mon;
         $('plotsReq').style.display = land ? '' : 'none';
-        $('plotsHint').textContent = mon ? 'Not used: a monetary case allocates no plots.' : 'Drives the 50:50 split.';
+        $('plotsHint').textContent = mon ? 'Not used: a monetary Farm Assessment allocates no plots.' : 'Drives the farmer / Government split.';
 
         $('compUnknown').style.display = scheme ? 'none' : '';
         $('compMonetary').style.display = mon ? '' : 'none';
         $('compLand').style.display = land ? '' : 'none';
+    }
+
+    // The chosen project's sharing ratio, farmer first; 50 when no project is chosen.
+    function farmerPct() { var m = PROJECTS[$('caseProject').value]; return m && m.farmer != null ? Number(m.farmer) : 50; }
+    function shareLabel() { var f = farmerPct(); return f + ':' + (100 - f); }
+    function showShare() {
+        var f = farmerPct();
+        $('farmerShare').textContent = f + '% share';
+        // Government takes what the farmer's whole-plot share leaves (SurveySettings::splitPlots), so the odd plot too.
+        $('govtShare').textContent = (100 - f) + '% share, odd plot';
     }
 
     function onProject() {
@@ -634,6 +676,7 @@
         var purpose = $('casePurpose');
         if (meta && !purpose.value && meta.purpose) purpose.value = meta.purpose;
         applyScheme(meta ? meta.scheme : null);
+        showShare();
         $('caseProject').closest('.field').classList.remove('invalid');
     }
 
@@ -683,7 +726,7 @@
             card.querySelector('[data-role=line]').textContent = money(t);
             var line = document.createElement('div');
             var l = document.createElement('span');
-            l.textContent = (card.querySelector('[name$="[tree_type]"]').value || 'Tree') + ' × ' + (card.querySelector('[name$="[quantity]"]').value || 0);
+            l.textContent = (card.querySelector('[name$="[tree_type]"]').value || 'Tree') + ' (' + (card.querySelector('[name$="[maturity]"]').value || 'Mature') + ') × ' + (card.querySelector('[name$="[quantity]"]').value || 0);
             var r = document.createElement('span'); r.textContent = money(t);
             line.appendChild(l); line.appendChild(r); bd.appendChild(line);
         });
@@ -693,12 +736,103 @@
         return total;
     }
 
+    /* ------------------- existing farmer (as on the web) ------------------- */
+    // Typed name / phone / NIN are matched against the farmers on record and offered; a pick keeps
+    // their Farmer ID and, when chosen, the Farm ID. Needs a signal; offline the farmer is just new.
+    var FARMER_URL = @json(route('survey-module.mobile.farmer-lookup'));
+
+    function benField(card, f) { return card.querySelector('[name$="[' + f + ']"]'); }
+
+    function farmerClear(card) {
+        card._farmer = null;
+        benField(card, 'survey_farmer_id').value = '';
+        benField(card, 'farm_id_no').value = '';
+        var box = card.querySelector('.ben-matches'); box.hidden = true; box.textContent = '';
+        card.querySelector('.ben-farm').hidden = true;
+        card.querySelector('.ben-farm-sel').innerHTML = '';
+    }
+
+    function farmerPick(card, f) {
+        card._farmer = f;
+        benField(card, 'survey_farmer_id').value = f.id;
+        benField(card, 'farm_id_no').value = '';
+        benField(card, 'full_name').value = f.full_name;
+        if (f.phone) benField(card, 'phone').value = f.phone;
+        if (f.nin) benField(card, 'nin').value = f.nin;
+        var box = card.querySelector('.ben-matches');
+        box.textContent = '';
+        var note = document.createElement('div');
+        note.style.cssText = 'padding:8px 12px;background:#f0fdfa;';
+        note.textContent = 'Existing farmer ' + f.farmer_id_no + '. Their Farmer ID stays the same.';
+        box.appendChild(note);
+        box.hidden = false;
+        var sel = card.querySelector('.ben-farm-sel');
+        sel.innerHTML = '';
+        sel.add(new Option('A different farm (new Farm ID)', ''));
+        (f.farms || []).forEach(function (x) { sel.add(new Option(x.label, x.farm_id_no)); });
+        card.querySelector('.ben-farm').hidden = !(f.farms || []).length;
+        dirty = true;
+    }
+
+    function farmerSearch(card, field) {
+        var name = (benField(card, 'full_name').value || '').trim();
+        if (benField(card, 'survey_farmer_id').value) {
+            // A pick stays while phone / NIN are edited; changing the name drops it, and what it filled.
+            if (field !== 'full_name' || (card._farmer && name === card._farmer.full_name)) return;
+            var filled = !!card._farmer;
+            farmerClear(card);
+            if (filled) { benField(card, 'phone').value = ''; benField(card, 'nin').value = ''; }
+        }
+        clearTimeout(card._ft);
+        var phone = (benField(card, 'phone').value || '').trim(), nin = (benField(card, 'nin').value || '').trim();
+        var box = card.querySelector('.ben-matches');
+        if ((name.length < 3 && !phone && !nin) || !navigator.onLine) { box.hidden = true; box.textContent = ''; return; }
+        var mine = card._fs = (card._fs || 0) + 1;
+        card._ft = setTimeout(function () {
+            fetch(FARMER_URL + '?name=' + encodeURIComponent(name) + '&phone=' + encodeURIComponent(phone) + '&nin=' + encodeURIComponent(nin),
+                  { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
+                .then(function (r) { return r.ok ? r.json() : []; })
+                .then(function (rows) {
+                    if (mine !== card._fs || card._farmer) return;
+                    box.textContent = '';
+                    box.hidden = !rows.length;
+                    if (!rows.length) return;
+                    var head = document.createElement('div');
+                    head.style.cssText = 'padding:6px 12px;font-size:12px;font-weight:600;background:#f9fafb;';
+                    head.textContent = 'Is this an existing farmer?';
+                    box.appendChild(head);
+                    rows.forEach(function (f) {
+                        var b = document.createElement('button');
+                        b.type = 'button';
+                        b.style.cssText = 'display:block;width:100%;text-align:left;padding:10px 12px;border:0;border-top:1px solid #f3f4f6;background:#fff;font-size:13px;';
+                        b.textContent = f.farmer_id_no + ' · ' + f.full_name + (f.phone ? ' · ' + f.phone : '') + (f.nin ? ' · NIN ' + f.nin : '');
+                        b.addEventListener('click', function () { farmerPick(card, f); });
+                        box.appendChild(b);
+                    });
+                }).catch(function () {});
+        }, 300);
+    }
+
+    document.addEventListener('input', function (ev) {
+        var t = ev.target, card = t.closest && t.closest('#benRows .row-card');
+        var m = card && /\[(full_name|phone|nin)\]$/.exec(t.name || '');
+        if (m) farmerSearch(card, m[1]);
+    });
+
+    document.addEventListener('change', function (ev) {
+        var sel = ev.target.closest && ev.target.closest('#benRows .ben-farm-sel');
+        if (!sel) return;
+        var card = sel.closest('.row-card');
+        benField(card, 'farm_id_no').value = card._farmer ? sel.value : '';
+        dirty = true;
+    });
+
     document.addEventListener('click', function (ev) {
         var del = ev.target.closest('.row-card .del');
         if (!del) return;
         var card = del.closest('.row-card');
         var label = card.closest('#benRows') ? 'this farmer' : 'this tree line';
-        if (!confirm('Remove ' + label + ' from the case?')) return;
+        if (!confirm('Remove ' + label + ' from the Farm Assessment?')) return;
         card.remove(); renumber(); refreshTotals(); dirty = true;
     });
 
@@ -714,11 +848,17 @@
     document.addEventListener('change', function (ev) {
         var t = ev.target;
         if (t.id === 'propState') updateLocation();
-        // Fill the catalogue price when a known tree is chosen and no price is typed yet.
-        if (t.name && /\[tree_type\]$/.test(t.name)) {
-            var price = t.closest('.row-card').querySelector('[name$="[unit_price]"]');
-            var known = TREE_PRICES[(t.value || '').trim()];
-            if (price && !price.value && known != null) { price.value = known; refreshTotals(); }
+        // The catalogue rate for the tree and its Category. It replaces only a price this filled in, never a typed one.
+        if (t.name && /\[(tree_type|maturity)\]$/.test(t.name)) {
+            var card = t.closest('.row-card');
+            var price = card.querySelector('[name$="[unit_price]"]');
+            var rates = TREE_PRICES[(card.querySelector('[name$="[tree_type]"]').value || '').trim()] || {};
+            var known = rates[card.querySelector('[name$="[maturity]"]').value || 'Mature'];
+            if (price && (price.value === '' || price.value === price.dataset.auto)) {
+                price.value = known == null ? '' : String(known);
+                price.dataset.auto = price.value;
+            }
+            refreshTotals();
         }
     });
 
@@ -757,6 +897,10 @@
         var ok = true, check = function (cond) { ok = cond && ok; };
         if (n === 0) {
             check(mark($('caseProject'), !$('caseProject').value));
+            if ($('casePortionBox').dataset.active) {
+                check(mark($('caseAllocation'), !$('caseAllocation').value));
+                check(mark($('casePortionNo'), !$('casePortionNo').value));
+            }
             check(mark($('caseOfficer'), !$('caseOfficer').value.trim()));
             check(mark($('caseDate'), !$('caseDate').value));
             check(mark($('caseArea'), !(Number($('caseArea').value) >= 0.01)));
@@ -767,7 +911,6 @@
             check(mark($('propState'), !$('propState').value, 'Select the state.'));
             if (pickerText('prop_street[]').indexOf('Other') !== -1) {
                 var so = !$('propStreetOther').value.trim();
-                if (so) $('moreAddress').open = true;
                 check(mark($('propStreetOther'), so));
             }
         }
@@ -854,7 +997,7 @@
             ['Coordinates', $('caseCoordinates').value || '—', 2]
         ];
         if (scheme === 'land') {
-            rows.push(['Land compensation', (Number($('caseNumPlots').value) || 0) + ' plots · 50:50 split on save', 2, true]);
+            rows.push(['Land compensation', (Number($('caseNumPlots').value) || 0) + ' plots · split on save by the project sharing ratio (' + shareLabel() + ')', 2, true]);
         } else {
             var qty = trees.reduce(function (s, c) { return s + (Number(c.querySelector('[name$="[quantity]"]').value) || 0); }, 0);
             rows.push(['Economic trees', trees.length + ' line(s), ' + qty + ' tree(s)', 3]);
@@ -891,14 +1034,30 @@
             toast(message ? message.textContent : 'Please complete the highlighted field.');
             return;
         }
-        if (submitNow && !confirm('Save and submit this case for review?')) return;
+        if (submitNow && !confirm('Save and submit this Farm Assessment for review?')) return;
 
         $('submitNow').value = submitNow ? '1' : '0';
         ['btnDraft', 'btnSubmit', 'btnBack'].forEach(function (id) { $(id).disabled = true; });
         var b = submitNow ? $('btnSubmit') : $('btnDraft');
+        var bLabel = b.innerHTML;
         b.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Saving…';
         dirty = false;
-        $('caseForm').submit();
+
+        // Through the offline layer: saved now when there is a signal, kept on the phone when not.
+        if (!window.SCF) { $('caseForm').submit(); return; }
+        var label = ($('caseProject').selectedOptions[0] || {}).text || 'Farm Assessment';
+        window.SCF.submitCase($('caseForm'), window.scfPhotos ? window.scfPhotos.all() : [], label.trim())
+            .then(function (res) {
+                if (res.redirect) { location.href = res.redirect; return; }
+                var errs = res.errors || {}, keys = Object.keys(errs);
+                ['btnDraft', 'btnSubmit', 'btnBack'].forEach(function (id) { $(id).disabled = false; });
+                b.innerHTML = bLabel;
+                dirty = true;
+                if (keys.length) {
+                    if (typeof showError === 'function') showError(keys[0]);
+                    toast(errs[keys[0]][0] + (keys.length > 1 ? ' (+' + (keys.length - 1) + ' more)' : ''));
+                }
+            });
     }
 
     $('caseForm').addEventListener('submit', function (event) {
@@ -913,14 +1072,19 @@
         return (v >= 0 ? pos : neg) + ' ' + String(d).padStart(2, '0') + '°' + String(m).padStart(2, '0') + "'" + String(s).padStart(4, '0') + '"';
     }
 
+    // Writes both coordinate fields from one point (the phone's GPS).
+    function setPoint(lat, lng) {
+        $('caseCoordinates').value = Math.abs(lat).toFixed(5) + '° ' + (lat >= 0 ? 'N' : 'S') + ', ' + Math.abs(lng).toFixed(5) + '° ' + (lng >= 0 ? 'E' : 'W');
+        $('caseGps').value = dms(lat, 'N', 'S') + ', ' + dms(lng, 'E', 'W');
+        dirty = true;
+    }
+
     function gps() {
         var hint = $('gpsHint'), btn = $('gpsBtn');
         if (!navigator.geolocation) { hint.textContent = 'This device or browser cannot read GPS.'; return; }
         btn.disabled = true; hint.textContent = 'Reading location…';
         navigator.geolocation.getCurrentPosition(function (p) {
-            var lat = p.coords.latitude, lng = p.coords.longitude;
-            $('caseCoordinates').value = Math.abs(lat).toFixed(5) + '° ' + (lat >= 0 ? 'N' : 'S') + ', ' + Math.abs(lng).toFixed(5) + '° ' + (lng >= 0 ? 'E' : 'W');
-            $('caseGps').value = dms(lat, 'N', 'S') + ', ' + dms(lng, 'E', 'W');
+            setPoint(p.coords.latitude, p.coords.longitude);
             hint.textContent = 'Filled from GPS · accuracy about ' + Math.round(p.coords.accuracy) + ' m.';
             btn.disabled = false; dirty = true;
         }, function (err) {
@@ -961,6 +1125,7 @@
     if (ERROR_KEYS.length) setTimeout(focusFirstInvalid, 100);
 })();
 </script>
+@include('survey_module.partials._portion_picker_js')
 @include('survey_module.mobile._footer', ['activeTab' => 'register'])
 </body>
 </html>

@@ -1,0 +1,67 @@
+[
+    {
+        "id": "1",
+        "name": "Recertification",
+        "match": "contains",
+        "patterns": "-RC-",
+        "colour": "#d97706",
+        "sort_order": "10",
+        "is_active": "1",
+        "created_by": null,
+        "updated_by": null,
+        "created_at": "2026-12-01 14:39:23.757",
+        "updated_at": "2026-12-01 14:39:23.757"
+    },
+    {
+        "id": "2",
+        "name": "SLTR",
+        "match": "starts",
+        "patterns": "SLTR",
+        "colour": "#16a34a",
+        "sort_order": "20",
+        "is_active": "1",
+        "created_by": null,
+        "updated_by": null,
+        "created_at": "2026-12-01 14:39:23.770",
+        "updated_at": "2026-12-01 14:39:23.770"
+    },
+    {
+        "id": "3",
+        "name": "Conversion",
+        "match": "starts",
+        "patterns": "CON-",
+        "colour": "#111827",
+        "sort_order": "30",
+        "is_active": "1",
+        "created_by": null,
+        "updated_by": null,
+        "created_at": "2026-12-01 14:39:23.783",
+        "updated_at": "2026-12-01 14:39:23.783"
+    },
+    {
+        "id": "4",
+        "name": "Sectional Titling",
+        "match": "starts",
+        "patterns": "ST-",
+        "colour": "#9333ea",
+        "sort_order": "40",
+        "is_active": "1",
+        "created_by": null,
+        "updated_by": null,
+        "created_at": "2026-12-01 14:39:23.790",
+        "updated_at": "2026-12-01 14:39:23.790"
+    },
+    {
+        "id": "5",
+        "name": "Direct Allocation",
+        "match": "starts",
+        "patterns": "RES-,COM-,IND-,AG-",
+        "colour": "#2563eb",
+        "sort_order": "50",
+        "is_active": "1",
+        "created_by": null,
+        "updated_by": null,
+        "created_at": "2026-12-01 14:39:23.800",
+        "updated_at": "2026-12-01 14:39:23.800"
+    }
+]

@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\SpaApplication;
 use App\Models\SpaFieldData;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -34,6 +35,22 @@ use Illuminate\Validation\ValidationException;
  */
 class SpaMobileService
 {
+    /**
+     * The uses the "General Landuse (Observed around) - Special" dropdown offers
+     * for a customary title. One list for the desktop form, the mobile page and
+     * the app's lookup API, so the three cannot disagree. Industrial was added on
+     * request (2026-10-08); it was previously left out.
+     */
+    public const CUSTOMARY_LAND_USES = ['RESIDENTIAL', 'COMMERCIAL', 'AGRICULTURAL', 'INDUSTRIAL'];
+
+    /** The register's land uses that a customary title may take, in register order. */
+    public static function customaryLandUses($landUses)
+    {
+        return collect($landUses)
+            ->filter(fn ($u) => in_array(strtoupper(trim((string) $u)), self::CUSTOMARY_LAND_USES, true))
+            ->values();
+    }
+
     private SpaBillingService $billing;
 
     /**
@@ -67,7 +84,11 @@ class SpaMobileService
             // file number must be a string". Offline that is unrecoverable: the
             // push 422s forever and the surveyor's record never lands.
             // `required_if` is an implicit rule and still fires for statutory.
-            'file_number'     => 'nullable|required_if:land_title_type,statutory|string|max:255',
+            // Optional for every title since 2026-10-09: most owners do not know
+            // their file number. Each record is identified by its SPAS ID instead.
+            'file_number'     => 'nullable|string|max:255',
+            // The QR sticker on the property — typed or scanned; optional.
+            'sticker_number'  => 'nullable|string|max:100',
             'owner_name'      => 'required|string|max:255',
             'phone'           => 'nullable|string|max:20',
             'proposed_use'    => 'required|string|max:255',
@@ -157,6 +178,45 @@ class SpaMobileService
             .'). Open the existing record instead of adding it again.';
     }
 
+    /** The fields an edit may change (the sticker once its column exists). */
+    private function editableRecordFields(): array
+    {
+        $fields = ['owner_name', 'phone', 'location', 'district', 'lga', 'land_use_type', 'proposed_use', 'existing_use'];
+
+        return SpaApplication::supportsSticker() ? array_merge($fields, ['sticker_number']) : $fields;
+    }
+
+    /** A sticker as stored: trimmed, upper-case, null when blank. */
+    public static function cleanSticker($value): ?string
+    {
+        $v = mb_strtoupper(trim((string) $value), 'UTF-8');
+
+        return $v === '' ? null : $v;
+    }
+
+    /**
+     * One sticker belongs to one property. Refuse a sticker already on another
+     * record, naming it, so a mis-scan is caught on the spot.
+     *
+     * @return string|null null when the sticker is free (or none was given)
+     */
+    public function duplicateStickerError($sticker, ?int $exceptId = null): ?string
+    {
+        $sticker = self::cleanSticker($sticker);
+        if (! $sticker || ! SpaApplication::supportsSticker()) {
+            return null;
+        }
+
+        $existing = SpaApplication::where('sticker_number', $sticker)
+            ->when($exceptId, fn ($q) => $q->where('id', '!=', $exceptId))
+            ->first();
+
+        return $existing
+            ? 'Sticker '.$sticker.' is already on '.($existing->spa_id ?: $existing->file_number ?: 'another record')
+                .' ('.$existing->owner_name.'). Check the sticker, or open that record.'
+            : null;
+    }
+
     /**
      * Create a land record.
      *
@@ -172,11 +232,12 @@ class SpaMobileService
         // from the client, so the sequence stays authoritative and
         // collision-free. An offline device that invented a placeholder number
         // gets the real one back in the response and must adopt it.
-        $fileNumber = $isCustomary
-            ? SpaApplication::generateCustomaryFileNumber()
-            : ($data['file_number'] ?? null);
+        // Every record gets a SPAS ID from the one sequence; a customary title
+        // also uses it as its file number. A statutory file number is optional.
+        $spaId      = SpaApplication::generateSpasId();
+        $fileNumber = $isCustomary ? $spaId : (trim((string) ($data['file_number'] ?? '')) ?: null);
 
-        $app = SpaApplication::create([
+        $app = SpaApplication::create(array_merge(SpaApplication::supportsSpaId() ? ['spa_id' => $spaId] : [], [
             'file_number'      => $fileNumber,
             'tracking_id'      => $isCustomary ? null : ($data['tracking_id'] ?? null),
             'file_indexing_id' => $isCustomary ? null : (($data['file_indexing_id'] ?? null) ?: null),
@@ -194,7 +255,7 @@ class SpaMobileService
             'status'           => 'open',
             'created_by'       => $createdBy,
             'client_uuid'      => $data['client_uuid'] ?? null,
-        ]);
+        ], SpaApplication::supportsSticker() ? ['sticker_number' => self::cleanSticker($data['sticker_number'] ?? null)] : []));
 
         // A contravention is billable the moment it is recorded. Raising it
         // here rather than in a controller means it happens for EVERY caller —
@@ -202,6 +263,10 @@ class SpaMobileService
         // all land on this one method. Never throws: a tariff problem must not
         // cost a surveyor their field data.
         $this->billing->billForContravention($app, $createdBy);
+
+        // ...and the First Serve goes out at the same moment: recorded as served,
+        // with the SMS when the record has a usable phone number. Never throws.
+        (new SpaNoticeService($this->billing))->serveFirstForContravention($app, $createdBy, auth()->id());
 
         return $app->refresh();
     }
@@ -222,6 +287,7 @@ class SpaMobileService
     {
         $rules = [
             'owner_name'    => 'required|string|max:255',
+            'sticker_number' => 'nullable|string|max:100',
             'phone'         => 'nullable|string|max:20',
             'location'      => 'nullable|string|max:255',
             'district'      => 'nullable|string|max:255',
@@ -246,7 +312,10 @@ class SpaMobileService
      */
     public function applyLandRecordUpdate(SpaApplication $app, array $data, bool $withStatus = false): SpaApplication
     {
-        $fields = ['owner_name', 'phone', 'location', 'district', 'lga', 'land_use_type', 'proposed_use', 'existing_use'];
+        $fields = $this->editableRecordFields();
+        if (array_key_exists('sticker_number', $data)) {
+            $data['sticker_number'] = self::cleanSticker($data['sticker_number']);
+        }
 
         if ($withStatus) {
             $fields[] = 'status';
@@ -268,6 +337,8 @@ class SpaMobileService
         // check runs again here. Idempotent, so an edit that merely fixes a
         // phone number cannot raise a second bill.
         $this->billing->billForContravention($app);
+        // An edit that creates a contravention serves its First Serve too; once only.
+        (new SpaNoticeService($this->billing))->serveFirstForContravention($app, auth()->user()->name ?? null, auth()->id());
 
         return $app;
     }
@@ -283,7 +354,10 @@ class SpaMobileService
      */
     public function isNoOpUpdate(SpaApplication $app, array $data, bool $withStatus = false): bool
     {
-        $fields = ['owner_name', 'phone', 'location', 'district', 'lga', 'land_use_type', 'proposed_use', 'existing_use'];
+        $fields = $this->editableRecordFields();
+        if (array_key_exists('sticker_number', $data)) {
+            $data['sticker_number'] = self::cleanSticker($data['sticker_number']);
+        }
 
         if ($withStatus) {
             $fields[] = 'status';
@@ -303,6 +377,63 @@ class SpaMobileService
     }
 
     // -----------------------------------------------------------------------
+    // Who may edit what (web, mobile page and app API alike)
+    // -----------------------------------------------------------------------
+
+    /**
+     * A captured land record may be edited only by a Super Admin or by the
+     * officer who captured it. Anyone else who visits the site adds a new
+     * inspection to the record instead (a revisit) — see revisitsAllowed().
+     *
+     * created_by holds the capturing officer's display name (every path writes
+     * the user's name there), so that is what is compared.
+     */
+    public static function canEditRecord($record, $user): bool
+    {
+        if (! $user || ! $record) {
+            return false;
+        }
+
+        if (method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin()) {
+            return true;
+        }
+
+        return self::sameName($record->created_by ?? null, $user->name ?? null);
+    }
+
+    /** An inspection: a Super Admin, or the officer who made that visit. */
+    public static function canEditInspection($inspection, $user): bool
+    {
+        if (! $user || ! $inspection) {
+            return false;
+        }
+
+        if (method_exists($user, 'isSuperAdmin') && $user->isSuperAdmin()) {
+            return true;
+        }
+
+        return ($inspection->surveyor_id && (int) $inspection->surveyor_id === (int) $user->id)
+            || self::sameName($inspection->created_by ?? null, $user->name ?? null);
+    }
+
+    private static function sameName(?string $a, ?string $b): bool
+    {
+        $norm = fn ($v) => mb_strtoupper(preg_replace('/\s+/', ' ', trim((string) $v)), 'UTF-8');
+
+        return $norm($a) !== '' && $norm($a) === $norm($b);
+    }
+
+    private static ?bool $revisitsAllowed = null;
+
+    /** Whether a file may carry more than one inspection (the unique index is gone). */
+    public static function revisitsAllowed(): bool
+    {
+        return self::$revisitsAllowed ??= ! DB::connection('sqlsrv')->selectOne(
+            "SELECT 1 AS x FROM sys.indexes WHERE object_id = OBJECT_ID('spa_field_data') AND name = 'UQ_spa_field_data_file_number'"
+        );
+    }
+
+    // -----------------------------------------------------------------------
     // Field data
     // -----------------------------------------------------------------------
 
@@ -317,7 +448,10 @@ class SpaMobileService
      */
     public function duplicateInspectionError(?string $fileNumber): ?string
     {
-        if (! $fileNumber) {
+        // Revisits: once UQ_spa_field_data_file_number is gone (migration
+        // 2026_10_08_140000) a file may carry several inspections, so a second
+        // one is a new visit to the same record, not a duplicate.
+        if (! $fileNumber || self::revisitsAllowed()) {
             return null;
         }
 

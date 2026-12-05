@@ -36,6 +36,17 @@ class VfsFolioPresenter
     /** Tiles per page. The archive viewer loads every page at once; this must not. */
     public const PER_PAGE = 60;
 
+    /**
+     * Virtual folder for the documents KLAES itself issued at commissioning (the
+     * commissioning sheet and the LGA confirmation sheet). They are drawn on
+     * demand from the commissioning records, read-only, exactly as the LAAS folio
+     * draws them, so they show here without anyone printing and scanning them.
+     */
+    public const SYSTEM_FOLDER = '__commissioning';
+
+    /** Pages still sitting in EDMS/BLIND_SCAN (not yet converted into a scanning). */
+    public const BLIND_FOLDER = '__blind_scan';
+
     /** Hard ceiling regardless of what the request asks for. */
     private const MAX_PER_PAGE = 120;
 
@@ -187,9 +198,9 @@ class VfsFolioPresenter
      *
      * @return array{label:string,class:string}
      */
-    public function registryBadge($registry): array
+    public function registryBadge($registry, ?string $fileNumber = null): array
     {
-        $label = $this->registryLabel($registry);
+        $label = $this->registryLabel($registry, $fileNumber);
 
         return [
             'label' => $label,
@@ -370,8 +381,13 @@ class VfsFolioPresenter
     }
 
     /** Canonical registry display name; the column stores ids, short forms and names. */
-    public function registryLabel($registry): string
+    public function registryLabel($registry, ?string $fileNumber = null): string
     {
+        // An ST file with no registry stored is in the ST Registry, never the Lands default (user, 2026-11-12).
+        if (trim((string) $registry) === '' && $fileNumber !== null && stripos(trim($fileNumber), 'ST-') === 0) {
+            return $this->paths->registryName('ST Registry');
+        }
+
         return $this->paths->registryName($registry);
     }
 
@@ -404,6 +420,57 @@ class VfsFolioPresenter
     }
 
     /**
+     * Blind Scanning folders matching a search whose file number is not indexed
+     * yet, so the register (built on file_indexings) cannot list them. Shown apart,
+     * flagged as blind scan, so a file sitting only in Blind Scanning is still found.
+     *
+     * @return Collection<int, object{file_number:string, pages:int, registry_type:?string, last_at:?string}>
+     */
+    public function blindScanOnlyMatches(?string $term, int $limit = 20): Collection
+    {
+        $term = trim((string) $term);
+        // Folders are named by file number: a term with no digit (a holder name, a bare
+        // prefix) cannot narrow 1.8M rows usefully, so it is not run.
+        if (mb_strlen($term) < 4 || !preg_match('/\d/', $term)) {
+            return collect();
+        }
+
+        try {
+            // Group first, then check indexing for that short list in one query: a
+            // NOT EXISTS per blind row ran for minutes over 1.8M rows on a broad term.
+            $candidates = DB::connection('sqlsrv')->table('blind_scannings')
+                ->select('file_number', DB::raw('count(*) as pages'), DB::raw('max(registry_type) as registry_type'), DB::raw('max(created_at) as last_at'))
+                ->where('file_number', 'like', '%' . $term . '%')
+                ->where(fn ($q) => $q->where('status', '!=', 'converted')->orWhereNull('status'))
+                ->whereNull('file_indexing_id')
+                ->groupBy('file_number')
+                ->orderBy('file_number')
+                ->limit(300)
+                ->get();
+            if ($candidates->isEmpty()) {
+                return collect();
+            }
+
+            $numbers = $candidates->pluck('file_number')->filter()->all();
+            $indexed = FileIndexing::query()
+                ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+                ->where(fn ($q) => $q->whereIn('file_number', $numbers)->orWhereIn('temp_file_no', $numbers))
+                ->get(['file_number', 'temp_file_no'])
+                ->flatMap(fn ($f) => [strtoupper(trim((string) $f->file_number)), strtoupper(trim((string) $f->temp_file_no))])
+                ->filter()->flip();
+
+            return $candidates
+                ->reject(fn ($c) => isset($indexed[strtoupper(trim((string) $c->file_number))]))
+                ->take($limit)
+                ->values();
+        } catch (\Throwable $e) {
+            Log::info('VFS: blind scan search unavailable', ['error' => $e->getMessage()]);
+
+            return collect();
+        }
+    }
+
+    /**
      * How many files the SAME search would return under a different scope.
      *
      * The register defaults to "mapped", and 95% of indexed files have never been
@@ -415,6 +482,24 @@ class VfsFolioPresenter
     public function countUnderScope(array $filters, string $scope): int
     {
         return $this->registerQuery(array_merge($filters, ['scope' => $scope]))->count();
+    }
+
+    /**
+     * The scope a register query actually runs under.
+     *
+     * No scope chosen means the default ("mapped") while browsing, but a SEARCH
+     * covers every indexed file: a file someone looks up must still appear even
+     * when it has no pages, flagged red, rather than the table claiming it does
+     * not exist. An explicitly chosen scope is always honoured.
+     */
+    public static function effectiveScope(array $filters): string
+    {
+        $scope = trim((string) ($filters['scope'] ?? ''));
+        if ($scope !== '') {
+            return $scope;
+        }
+
+        return trim((string) ($filters['q'] ?? '')) !== '' ? 'all' : self::DEFAULT_SCOPE;
     }
 
     /**
@@ -433,8 +518,13 @@ class VfsFolioPresenter
 
         if ($term = trim((string) ($filters['q'] ?? ''))) {
             $like = '%' . $term . '%';
-            $query->where(function ($q) use ($like) {
-                $q->where('file_number', 'like', $like)
+            // An ST file number brings its family: Land File, Primary ST and Unit(s) (CR-11112026-2 item 15).
+            $family = app(StFamily::class)->numbers($term);
+            $query->where(function ($q) use ($like, $family) {
+                if ($family) {
+                    $q->whereIn('file_number', $family);
+                }
+                $q->orWhere('file_number', 'like', $like)
                     ->orWhere('temp_file_no', 'like', $like)
                     ->orWhere('file_title', 'like', $like)
                     ->orWhere('plot_number', 'like', $like)
@@ -449,7 +539,7 @@ class VfsFolioPresenter
             $query->where('registry', $registry);
         }
 
-        $scope = $filters['scope'] ?? self::DEFAULT_SCOPE;
+        $scope = self::effectiveScope($filters);
 
         if ($scope === 'temporary') {
             $query->where(function ($q) {
@@ -595,8 +685,48 @@ class VfsFolioPresenter
                 ->get()
                 ->groupBy('file_no');
 
+        // Scans with no typed pages are told apart from files EDMS has never seen.
+        $scanCounts = DB::connection('sqlsrv')
+            ->table('scannings')
+            ->select('file_indexing_id', DB::raw('count(*) as total'))
+            ->whereIn('file_indexing_id', $rows->pluck('id')->all())
+            ->groupBy('file_indexing_id')
+            ->pluck('total', 'file_indexing_id');
+
+        // Pages still in the Blind Scanning folder, by linked indexing id or folder file number.
+        $blindByNumber = collect();
+        $blindById = collect();
+        try {
+            $blind = DB::connection('sqlsrv')->table('blind_scannings')
+                ->select('file_number', 'file_indexing_id', DB::raw('count(*) as total'))
+                ->where(fn ($q) => $q->where('status', '!=', 'converted')->orWhereNull('status'))
+                ->where(function ($q) use ($rows, $fileNumbers) {
+                    $q->whereIn('file_indexing_id', $rows->pluck('id')->all());
+                    if ($fileNumbers) {
+                        $q->orWhereIn('file_number', $fileNumbers);
+                    }
+                })
+                ->groupBy('file_number', 'file_indexing_id')
+                ->get();
+            $blindByNumber = $blind->groupBy(fn ($b) => strtoupper(trim((string) $b->file_number)));
+            $blindById = $blind->whereNotNull('file_indexing_id')->groupBy('file_indexing_id');
+        } catch (\Throwable $e) {
+            Log::info('VFS: blind scan counts unavailable', ['error' => $e->getMessage()]);
+        }
+
         foreach ($rows as $row) {
             $row->vfs_pages = (int) ($pageCounts[$row->id] ?? 0);
+            $row->vfs_scans = (int) ($scanCounts[$row->id] ?? 0);
+            $row->vfs_blind = (int) collect([$row->file_number, $row->temp_file_no])->filter()
+                ->flatMap(fn ($no) => $blindByNumber->get(strtoupper(trim($no)), collect()))
+                ->merge($blindById->get($row->id, collect()))
+                ->unique(fn ($b) => $b->file_number . '|' . $b->file_indexing_id)
+                ->sum('total');
+            // An ST file's Commissioning / LGA Confirmation Sheets are pages of its folio even before
+            // anything is scanned, so they count too (user, 2026-11-16). Issued sheets only.
+            $row->vfs_sheets = stripos((string) $row->file_number, 'ST-') === 0
+                ? collect($this->systemDocuments($row))->where('available', true)->count()
+                : 0;
 
             $events = collect([$row->file_number, $row->temp_file_no])
                 ->filter()
@@ -608,9 +738,9 @@ class VfsFolioPresenter
             // way is visible on the register.
             $row->vfs_state = $this->activeState($events) ?: $this->stateFromStamp($row);
             $row->vfs_is_temporary = $this->isTemporary($row);
-            $row->vfs_registry_label = $this->registryLabel($row->registry);
+            $row->vfs_registry_label = $this->registryLabel($row->registry, $row->file_number);
             $row->vfs_display_number = $this->displayNumber($row);
-            $row->vfs_registry_badge = $this->registryBadge($row->registry);
+            $row->vfs_registry_badge = $this->registryBadge($row->registry, $row->file_number);
         }
     }
 
@@ -625,8 +755,8 @@ class VfsFolioPresenter
             'temp_file_no' => $file->temp_file_no,
             'display_number' => $this->displayNumber($file),
             'file_title' => $file->file_title,
-            'registry' => $this->registryLabel($file->registry),
-            'registry_badge' => $this->registryBadge($file->registry),
+            'registry' => $this->registryLabel($file->registry, $file->file_number),
+            'registry_badge' => $this->registryBadge($file->registry, $file->file_number),
             'prop_id' => $file->prop_id,
             'parent_prop_id' => $file->parent_prop_id,
             'plot_no' => $file->plot_number,
@@ -635,6 +765,8 @@ class VfsFolioPresenter
             'location' => collect([$file->street_name, $file->location ?: $file->district, $file->lga])->filter()->implode(', '),
             'is_temporary' => $this->isTemporary($file),
             'page_count' => $file->pagetypings()->count(),
+            'system_count' => count($this->systemDocuments($file)),
+            'blind_count' => $this->blindScanQuery($file)->count(),
             'structural_status' => $this->structuralStatus($file),
             'structural_class' => $this->structuralClass($this->structuralStatus($file)),
         ];
@@ -740,7 +872,206 @@ class VfsFolioPresenter
             ];
         }
 
+        $system = $this->systemDocuments($file);
+        if ($system) {
+            $folders[] = [
+                'key' => self::SYSTEM_FOLDER,
+                'label' => 'Commissioning',
+                'count' => count($system),
+                'classified' => true,
+                'system' => true,
+            ];
+        }
+
+        // One card per folder on disk when the pages come from several (e.g. "RES-2001-924"
+        // and "RES-2001-924_T"), so neither hides inside the other's count.
+        $blindFolders = $this->blindScanFolders($file);
+        if (count($blindFolders) > 1) {
+            foreach ($blindFolders as $name => $count) {
+                $folders[] = [
+                    'key' => self::BLIND_FOLDER . ':' . $name,
+                    'label' => 'Blind Scan · ' . $name,
+                    'count' => $count,
+                    'classified' => false,
+                    'blind' => true,
+                ];
+            }
+        } elseif ($blindFolders) {
+            $folders[] = [
+                'key' => self::BLIND_FOLDER,
+                'label' => 'Blind Scan',
+                'count' => array_sum($blindFolders),
+                'classified' => false,
+                'blind' => true,
+            ];
+        }
+
         return $folders;
+    }
+
+    /**
+     * This file's blind-scan page counts by source folder, read from document_path
+     * ("EDMS/BLIND_SCAN/Lands_Registry_Raw/<folder>/A4/IMG_0001.jpg"). A path that
+     * does not follow that shape collapses everything into one unnamed group.
+     *
+     * @return array<string,int>
+     */
+    private function blindScanFolders(FileIndexing $file): array
+    {
+        $counts = [];
+        foreach ($this->blindScanQuery($file)->pluck('document_path') as $path) {
+            $name = $this->blindSourceFolder($path);
+            if ($name === null) {
+                $total = $this->blindScanQuery($file)->count();
+
+                return $total ? ['' => $total] : [];
+            }
+            $counts[$name] = ($counts[$name] ?? 0) + 1;
+        }
+        ksort($counts, SORT_NATURAL);
+
+        return $counts;
+    }
+
+    private function blindSourceFolder($path): ?string
+    {
+        $parts = explode('/', str_replace('\\', '/', (string) $path));
+        foreach ($parts as $i => $part) {
+            if (preg_match('/_Raw$/i', $part) && isset($parts[$i + 2]) && $parts[$i + 1] !== '') {
+                return $parts[$i + 1];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * This file's pages still in the Blind Scanning folder: matched on the linked
+     * indexing id or on the folder's file number. Converted rows are left out —
+     * they became EDMS scannings and show in the typed folders instead.
+     */
+    private function blindScanQuery(FileIndexing $file)
+    {
+        $numbers = array_values(array_filter([trim((string) $file->file_number), trim((string) $file->temp_file_no)]));
+
+        return DB::connection('sqlsrv')->table('blind_scannings')
+            ->where(fn ($q) => $q->where('status', '!=', 'converted')->orWhereNull('status'))
+            ->where(function ($q) use ($file, $numbers) {
+                $q->where('file_indexing_id', $file->id);
+                if ($numbers) {
+                    $q->orWhereIn('file_number', $numbers);
+                }
+            });
+    }
+
+    /** Tiles for the Blind Scan folder (or one source folder of it), shaped like page tiles plus is_blind. */
+    private function blindScanPage(FileIndexing $file, int $page, int $perPage, ?string $sourceFolder = null): LengthAwarePaginator
+    {
+        $query = $this->blindScanQuery($file);
+        if ($sourceFolder !== null && $sourceFolder !== '') {
+            $like = '%[_]Raw/' . str_replace(['[', '%', '_'], ['[[]', '[%]', '[_]'], $sourceFolder) . '/%';
+            $query->where(fn ($q) => $q->where('document_path', 'like', $like)
+                ->orWhere('document_path', 'like', str_replace('/', '\\', $like)));
+        }
+
+        $paginator = $query
+            ->select(['id', 'original_filename', 'document_path', 'paper_size', 'created_at'])
+            ->orderBy('document_path')
+            ->paginate($perPage, ['*'], 'page', $page)
+            ->withQueryString();
+
+        $offset = ($paginator->currentPage() - 1) * $paginator->perPage();
+        $paginator->setCollection($paginator->getCollection()->values()->map(function ($row, int $i) use ($file, $offset) {
+            $url = $row->document_path ? $this->paths->resolveUrl($row->document_path) : null;
+            $extension = strtolower((string) pathinfo((string) $row->document_path, PATHINFO_EXTENSION)) ?: null;
+            $isImage = in_array($extension, ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'tiff', 'tif'], true);
+
+            return [
+                'id' => 'blind-' . $row->id,
+                'label' => $row->original_filename ?: basename((string) $row->document_path),
+                'page_type' => 'Blind Scan',
+                'page_subtype' => null,
+                'page_number' => $offset + $i + 1,
+                'serial_number' => null,
+                'extension' => $extension,
+                'media_type' => $extension === 'pdf' ? 'pdf' : ($isImage ? 'image' : 'document'),
+                'viewer_url' => $url,
+                'thumbnail_url' => $isImage ? $url : null,
+                'pdf_page_number' => null,
+                'scanning_id' => null,
+                'source_file_number' => $file->file_number,
+                'source_relative' => $row->document_path,
+                'is_unmapped' => false,
+                'is_unavailable' => $url === null,
+                'is_blind' => true,
+                'paper_size' => $row->paper_size,
+                'qc_status' => null,
+            ];
+        }));
+
+        return $paginator;
+    }
+
+    /**
+     * The commissioning-stage documents KLAES issued for this file.
+     *
+     * @return array<int,array{key:string,title:string,date:?string,available:bool,note:?string}>
+     */
+    public function systemDocuments(FileIndexing $file): array
+    {
+        $fileNumber = trim((string) $file->file_number);
+        if ($fileNumber === '') {
+            return [];
+        }
+
+        try {
+            return app(\App\Services\Laas\LaasFolioService::class)->commissioningDocuments($fileNumber);
+        } catch (\Throwable $e) {
+            Log::info('VFS: commissioning documents could not be listed', ['file' => $fileNumber, 'error' => $e->getMessage()]);
+
+            return [];
+        }
+    }
+
+    /** Tiles for the Commissioning folder, shaped like page tiles plus is_system. */
+    private function systemDocumentPage(FileIndexing $file, int $page, int $perPage): LengthAwarePaginator
+    {
+        $tiles = collect($this->systemDocuments($file))->values()->map(function (array $doc, int $i) use ($file) {
+            $url = $doc['available']
+                ? route('vfs.system-document', ['fileIndexing' => $file->id, 'key' => $doc['key']])
+                : null;
+
+            return [
+                'id' => $doc['key'],
+                'label' => $doc['title'],
+                'page_type' => 'Commissioning',
+                'page_subtype' => null,
+                'page_number' => $i + 1,
+                'serial_number' => null,
+                'extension' => null,
+                'media_type' => 'system',
+                'viewer_url' => $url,
+                'thumbnail_url' => null,
+                'pdf_page_number' => null,
+                'scanning_id' => null,
+                'source_file_number' => $file->file_number,
+                'source_relative' => null,
+                'is_unmapped' => false,
+                'is_unavailable' => !$doc['available'],
+                'is_system' => true,
+                'note' => $doc['note'] ?? null,
+                'date' => $doc['date'] ?? null,
+                'qc_status' => null,
+            ];
+        });
+
+        return new LengthAwarePaginator(
+            $tiles->forPage($page, $perPage)->values(),
+            $tiles->count(),
+            $perPage,
+            $page,
+            ['path' => request()->url(), 'query' => request()->query()]
+        );
     }
 
     /**
@@ -753,6 +1084,16 @@ class VfsFolioPresenter
     public function documents(FileIndexing $file, ?string $folder = null, int $page = 1, ?int $perPage = null): LengthAwarePaginator
     {
         $perPage = min(max((int) ($perPage ?: self::PER_PAGE), 1), self::MAX_PER_PAGE);
+
+        if ($folder === self::SYSTEM_FOLDER) {
+            return $this->systemDocumentPage($file, $page, $perPage);
+        }
+        if ($folder === self::BLIND_FOLDER) {
+            return $this->blindScanPage($file, $page, $perPage);
+        }
+        if (is_string($folder) && str_starts_with($folder, self::BLIND_FOLDER . ':')) {
+            return $this->blindScanPage($file, $page, $perPage, substr($folder, strlen(self::BLIND_FOLDER) + 1));
+        }
 
         $query = PageTyping::query()
             ->with(['scanning:id,file_indexing_id,document_path,display_order,original_filename,document_type,registry,edms_file_type,paper_size'])
@@ -1041,8 +1382,8 @@ class VfsFolioPresenter
                 'id' => $row->id,
                 'file_number' => $row->file_number,
                 'holder' => $row->current_holder ?: $row->original_holder ?: $row->file_title,
-                'registry' => $this->registryLabel($row->registry),
-                'registry_badge' => $this->registryBadge($row->registry),
+                'registry' => $this->registryLabel($row->registry, $row->file_number),
+                'registry_badge' => $this->registryBadge($row->registry, $row->file_number),
                 'prop_id' => $row->prop_id,
                 // Where the parcel IS, not just what it is for. A card showing only
                 // "Commercial" tells a searcher nothing they can act on, and these

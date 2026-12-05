@@ -9,7 +9,7 @@
 
 @php
     $sections = [
-        'documents' => ['label' => 'Current Documents', 'icon' => 'folder', 'count' => $summary['page_count']],
+        'documents' => ['label' => 'Current Documents', 'icon' => 'folder', 'count' => $summary['page_count'] + ($summary['system_count'] ?? 0) + ($summary['blind_count'] ?? 0)],
         'lineage'   => ['label' => 'Linked Files', 'icon' => 'git-branch', 'count' => $lineage['total']],
         'timeline'  => ['label' => 'Status Timeline', 'icon' => 'clock', 'count' => count($timeline)],
         'sources'   => ['label' => 'Source Folders', 'icon' => 'server', 'count' => count($sources)],
@@ -50,8 +50,14 @@
 
     <div class="flex-1"></div>
 
+    {{-- The register is Super Admins only; everyone else opens a folio from a table row. --}}
+    @if(auth()->user()?->isSuperAdmin())
     <a href="{{ route('vfs.index') }}" class="text-xs font-semibold border border-gray-300 text-gray-700 rounded-md py-2 px-4">Back to register</a>
+    @endif
 </div>
+
+{{-- ST family: Land File > Primary ST > Unit(s) (CR-11112026-2 item 15). Absent for a file outside any ST family. --}}
+@include('vfs.partials.st_family', ['stFamily' => $stFamily ?? null, 'file' => $file])
 
 {{-- Temporary file explanation --}}
 @if($summary['is_temporary'])
@@ -67,12 +73,14 @@
 {{-- Toolbar --}}
 <div class="bg-white border-b border-gray-200 px-6 py-2 flex items-center gap-2">
     <nav aria-label="Breadcrumb" class="flex items-center gap-2 text-sm">
+        @if(auth()->user()?->isSuperAdmin())
         <a href="{{ route('vfs.index') }}" class="text-gray-600">Register</a>
         <i data-lucide="chevron-right" class="h-3 w-3 text-gray-400"></i>
+        @endif
         <a href="{{ route('vfs.show', $file->id) }}" class="text-gray-600">{{ $summary['display_number'] }}</a>
         @if($section === 'documents' && $activeFolder)
             <i data-lucide="chevron-right" class="h-3 w-3 text-gray-400"></i>
-            <span class="font-semibold">{{ $activeFolder === '__unclassified' ? 'Unclassified' : $activeFolder }}</span>
+            <span class="font-semibold">{{ collect($folders)->firstWhere('key', $activeFolder)['label'] ?? $activeFolder }}</span>
         @elseif($section !== 'documents')
             <i data-lucide="chevron-right" class="h-3 w-3 text-gray-400"></i>
             <span class="font-semibold">{{ $sections[$section]['label'] ?? '' }}</span>
@@ -133,6 +141,7 @@
                 'activeFolder' => $activeFolder,
                 'documents' => $documents,
                 'status' => $status,
+                'summary' => $summary,
             ])
         @endif
     </div>

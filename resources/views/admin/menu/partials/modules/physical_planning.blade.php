@@ -1,21 +1,19 @@
 <!-- 8. Physical Planning -->
-@if(
-    $hasRole('PHYSICAL PLANNING') ||
-    $hasRole('Shadow File Commissioning') ||
-    $hasRole('PP - Conversion Applications') ||
-    $hasRole('Planning Recommendation - Conversion') ||
-    $hasRole('Lands eRegistry') ||
-    $hasRole('Conversion Applications for Memo') ||
-    $hasRole('Bills & Payments - Conversion') ||
-    $hasRole('Planning Recommendation') ||
-    $hasRole('ST Applications for Memo') ||
-    $hasRole('ST eRegistry') ||
-    $hasRole('Bills & Payments') ||
-    $hasRole('PP - SLTR Applications') ||
-    $hasRole('PP Director') ||
-    $hasRole('PP Reports') ||
-    $hasRole('Master JSI')
-  )
+{{-- One module per sidebar item (user, 2026-11-17): the permission grid's Physical Planning
+     rows are these ten, in this order. The 17 older module names were folded into them. --}}
+@php
+  $ppModules = ['PP - Title Status Update', 'Shadow File Commissioning', 'Conversion Applications', 'ST One Stop Shop',
+    'SLTR Applications', 'Parcel/Title Management', 'Bills & Payments',
+    'PP Director - Master JSI Approval', 'PP Director - Conversion', 'PP Director - Sectional Titling', 'PP Director - SLTR',
+    'PP - Digital Archive', 'PP Reports'];
+  // PP Director is a group of four modules, one per item (user, 2026-11-17).
+  $ppDirMasterJsi = $hasRole('PP Director - Master JSI Approval');
+  $ppDirConversion = $hasRole('PP Director - Conversion');
+  $ppDirSt = $hasRole('PP Director - Sectional Titling');
+  $ppDirSltr = $hasRole('PP Director - SLTR');
+  $ppAny = collect($ppModules)->contains(fn ($m) => $hasRole($m));
+@endphp
+@if($ppAny)
   <div class="py-1 px-3 mb-0.5 border-t border-slate-100">
     <div
       class="sidebar-module-header flex items-center justify-between py-2 px-3 mb-0.5 cursor-pointer hover:bg-slate-50 rounded-md"
@@ -30,16 +28,25 @@
 
 
     <div class="pl-4 mt-1 space-y-0.5 hidden" data-content="physicalPlanning">
+      {{-- Dashboard (KLAES sidebar outline, 2026-11-10): App\Services\ModuleDashboards. Commented out for now (user, 2026-11-10). --}}
+      {{--
+      <a href="{{ route('module-dashboard.show', 'physical_planning') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('module-dashboard.show') && request()->route('module') === 'physical_planning' ? 'active' : '' }}">
+        <i data-lucide="layout-dashboard" class="h-4 w-4 text-red-500"></i>
+        <span>Dashboard</span>
+      </a>
+      --}}
 
-      <!-- a. Title Status -->
+    @if($hasRole('PP - Title Status Update'))
+      <!-- a. Title Status Update -->
       <a href="{{ route('title-status.index') }}?url=pp"
         class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('title-status.index') && request('url') === 'pp' ? 'active' : '' }}">
         <i data-lucide="badge-check" class="h-4 w-4 text-red-500"></i>
-        <span>Title Status</span>
+        <span>Title Status Update</span>
       </a>
+    @endif
 
     @if($hasRole('Shadow File Commissioning'))
-      <!-- Shadow File Commissioning -->
+      <!-- b. Shadow File Commissioning -->
       <a href="{{ route('lands-file-no-matching.index') }}"
         class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('lands-file-no-matching.index') ? 'active' : '' }}">
         <i data-lucide="files" class="h-4 w-4 text-red-500"></i>
@@ -78,8 +85,8 @@
    @endif
 
       
-      @if($hasRole('PP - Conversion Applications') || $hasRole('Planning Recommendation - Conversion') || $hasRole('Conversion Applications for Memo') || $hasRole('Bills & Payments - Conversion') || $hasRole('Lands eRegistry'))
-        <!-- b. Conversion Applications -->
+      @if($hasRole('Conversion Applications'))
+        <!-- c. Conversion Applications -->
         <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
           data-section="conversionApplications">
           <div class="flex items-center gap-2">
@@ -91,73 +98,25 @@
         </div>
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="conversionApplications">
-          @if($hasRole('Planning Recommendation - Conversion'))
             <!-- i. Planning Recommendation -->
-            <a href="/physical-planning/regular/planning-recommendation"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
+            <a href="{{ route('physical-planning.regular.planning-recommendation') }}"
+              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('physical-planning.regular.planning-recommendation', 'physical-planning.regular.planning-recommendation.approval') && request()->query('role') !== 'pp_director' ? 'active' : '' }}">
               <i data-lucide="clipboard-check" class="h-3.5 w-3.5 text-red-400"></i>
               <span>Planning Recommendation</span>
             </a>
-          @endif
 
-          @if($hasRole('Conversion Applications for Memo'))
             <!-- ii. Memo -->
             <a href="/physical-planning/regular/memo"
               class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
               <i data-lucide="clipboard-list" class="h-3.5 w-3.5 text-red-400"></i>
               <span>Memo</span>
             </a>
-          @endif
 
-          @if($hasRole('Bills & Payments - Conversion'))
-            <!-- iii. Bills & Payments -->  
-            <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
-              data-section="conversionBillsPayments">
-              <div class="flex items-center gap-2">
-                <i data-lucide="credit-card" class="h-4 w-4 text-red-500"></i>
-                <span>Bills & Payments</span>
-              </div>
-              <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200"
-                data-chevron="conversionBillsPayments"></i>
-            </div>
-
-            <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="conversionBillsPayments">
-              <!-- 1. Bills -->
-              <a href="{{ route('programmes.bills') }}?source=pp_conversion"
-                class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.bills') && request()->query('source') === 'pp_conversion' ? 'active' : '' }}">
-                <i data-lucide="credit-card" class="h-3.5 w-3.5 text-red-400"></i>
-                <span>Bills</span>
-              </a>
-
-              <!-- 2. Payments -->
-              <a href="{{ route('programmes.payments') }}?source=pp_conversion"
-                class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.payments') && request()->query('source') === 'pp_conversion' ? 'active' : '' }}">
-                <i data-lucide="banknote" class="h-3.5 w-3.5 text-red-400"></i>
-                <span>Payments</span>
-              </a>
-
-              <!-- 3. Payment Reports -->
-              <a href="{{ route('programmes.payments') }}?source=pp_conversion&url=report"
-                class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.payments') && request()->query('source') === 'pp_conversion' && request()->query('url') === 'report' ? 'active' : '' }}">
-                <i data-lucide="history" class="h-3.5 w-3.5 text-red-400"></i>
-                <span>Payment Reports</span>
-              </a>
-            </div>
-          @endif
-
-          @if($hasRole('Lands eRegistry'))
-            <!-- iv.  Lands eRegistry  -->
-            <a href="{{ route('programmes.eRegistry') }}?url=pp"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 text-black {{ request()->routeIs('programmes.eRegistry') && request()->query('url') === 'pp' ? 'active' : '' }}">
-              <i data-lucide="folder" class="h-3.5 w-3.5 text-red-400"></i>
-              <span>Lands eRegistry</span>
-            </a>
-          @endif
         </div>   
       @endif
 
-      @if($hasRole('Planning Recommendation') || $hasRole('ST Applications for Memo') || $hasRole('Bills & Payments') || $hasRole('ST eRegistry'))
-        <!-- b. ST One Stop Shop -->
+      @if($hasRole('ST One Stop Shop'))
+        <!-- d. ST One Stop Shop -->
         <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
           data-section="stApplications">
           <div class="flex items-center gap-2">
@@ -169,73 +128,31 @@
         </div>
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="stApplications">
-          @if($hasRole('Planning Recommendation'))
             <!-- i. Planning Recommendation -->
             <a href="{{ route('programmes.approvals.planning_recomm') }}?url=view"
               class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.approvals.planning_recomm') && request()->query('url') === 'view' ? 'active' : '' }}">
               <i data-lucide="clipboard-check" class="h-3.5 w-3.5 text-red-400"></i>
               <span>Planning Recommendation</span>
             </a>
-          @endif
 
-          @if($hasRole('ST Applications for Memo'))
             <!-- ii. ST Applications for Memo -->
             <a href="{{ route('stmemo.siteplan') }}?url=applications"
               class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('stmemo.siteplan') && request()->query('url') === 'applications' ? 'active' : '' }}">
               <i data-lucide="file-text" class="h-3.5 w-3.5 text-red-400"></i>
               <span>ST Applications for Memo</span>
             </a>
-          @endif
 
-          @if($hasRole('Bills & Payments'))
-            <!-- iii. Bills & Payments -->
-            <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
-              data-section="stBillsPayments">
-              <div class="flex items-center gap-2">
-                <i data-lucide="credit-card" class="h-4 w-4 text-red-500"></i>
-                <span>Bills & Payments</span>
-              </div>
-              <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200"
-                data-chevron="stBillsPayments"></i>
-            </div>
-
-            <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="stBillsPayments">
-              <!-- 1. Bills -->
-              <a href="{{ route('programmes.bills') }}?url=physical_planning"
-                class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.bills') && request()->query('url') === 'physical_planning' ? 'active' : '' }}">
-                <i data-lucide="credit-card" class="h-3.5 w-3.5 text-red-400"></i>
-                <span>Bills</span>
-              </a>
-
-              <!-- 2. Payments -->
-              <a href="{{ route('programmes.payments') }}?url=physical_planning"
-                class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.payments') && request()->query('url') === 'physical_planning' ? 'active' : '' }}">
-                <i data-lucide="banknote" class="h-3.5 w-3.5 text-red-400"></i>
-                <span>Payments</span>
-              </a>
-
-              <!-- 3. Payment Reports -->
-              <a href="{{ route('programmes.payments') }}?url=report"
-                class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.payments') && request()->query('url') === 'report' ? 'active' : '' }}">
-                <i data-lucide="history" class="h-3.5 w-3.5 text-red-400"></i>
-                <span>Payment Reports</span>
-              </a>
-            </div>
-          @endif
-
-          @if($hasRole('ST eRegistry'))
-            <!-- iv. ST eRegistry -->
+            <!-- iii. ST eRegistry -->
             <a href="{{ route('programmes.eRegistry') }}?url=pp"
               class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 text-black {{ request()->routeIs('programmes.eRegistry') && request()->query('url') === 'pp' ? 'active' : '' }}">
               <i data-lucide="folder" class="h-3.5 w-3.5 text-red-400"></i>
               <span>ST eRegistry</span>
             </a>
-          @endif
         </div>
       @endif
 
-      @if($hasRole('PP - SLTR Applications') || $hasRole('Planning Recommendation'))
-        <!-- c. SLTR Applications -->
+      @if($hasRole('SLTR Applications'))
+        <!-- e. SLTR Applications -->
         <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
           data-section="sltrApplications">
           <div class="flex items-center gap-2">
@@ -247,27 +164,84 @@
         </div>
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="sltrApplications">
-          @if($hasRole('Planning Recommendation'))
-            <a href="/physical-planning/sltr/planning-recommendation"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('physical-planning/sltr/planning-recommendation') ? 'active' : '' }}">
+            <a href="{{ route('physical-planning.sltr.planning-recommendation') }}"
+              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('physical-planning.sltr.planning-recommendation', 'physical-planning.sltr.planning-recommendation.approval') && request()->query('role') !== 'pp_director' ? 'active' : '' }}">
               <i data-lucide="clipboard-check" class="h-3.5 w-3.5 text-red-400"></i>
               <span>Planning Recommendation</span>
             </a>
-          @endif
 
-          @if($hasRole('PP - SLTR Applications'))
             <a href="/physical-planning/sltr/memo"
               class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
               <i data-lucide="clipboard-list" class="h-3.5 w-3.5 text-red-400"></i>
               <span>Memo</span>
             </a>
-          @endif
+
+            {{-- iii. SLTR e-Registry: placeholder until the screen exists. --}}
+            <a href="#" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
+              <i data-lucide="folder" class="h-3.5 w-3.5 text-red-400"></i>
+              <span>SLTR e-Registry</span>
+            </a>
         </div>
       @endif
 
-    
-      @if($hasRole('PP Director'))
-        <!-- d. PP Director -->
+      @if($hasRole('Parcel/Title Management'))
+        {{-- f. Parcel/Title Management (sits above PP Director) --}}
+        <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
+          data-section="ppParcelTitleManagement">
+          <div class="flex items-center gap-2">
+            <i data-lucide="layout-grid" class="h-4 w-4 text-red-500"></i>
+            <span>Parcel/Title Management</span>
+          </div>
+          <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200"
+            data-chevron="ppParcelTitleManagement"></i>
+        </div>
+
+        <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="ppParcelTitleManagement">
+          {{-- i. Master JSI -- also reached from every parcel-update action menu. --}}
+          <a href="{{ route('master-jsi.index') }}"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('master-jsi.*') && !request()->routeIs('master-jsi.approvals') ? 'active' : '' }}">
+            <i data-lucide="clipboard-check" class="h-3.5 w-3.5 text-red-400"></i>
+            <span>Master JSI</span>
+          </a>
+        </div>
+      @endif
+
+      @if($hasRole('Bills & Payments'))
+        {{-- g. Bills & Payments: one central area, a tab per application type. --}}
+        @php
+          $ppBillsCentral = \App\Services\PhysicalPlanningBillSources::isCentral(request());
+        @endphp
+        <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
+          data-section="ppBillsPayments">
+          <div class="flex items-center gap-2">
+            <i data-lucide="credit-card" class="h-4 w-4 text-red-500"></i>
+            <span>Bills & Payments</span>
+          </div>
+          <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200"
+            data-chevron="ppBillsPayments"></i>
+        </div>
+
+        <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="ppBillsPayments">
+          <a href="{{ route('programmes.bills') }}?url=physical_planning"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.bills') && $ppBillsCentral ? 'active' : '' }}">
+            <i data-lucide="credit-card" class="h-3.5 w-3.5 text-red-400"></i>
+            <span>Bills</span>
+          </a>
+          <a href="{{ route('programmes.payments') }}?url=physical_planning"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.payments') && $ppBillsCentral && request()->query('url') !== 'report' ? 'active' : '' }}">
+            <i data-lucide="banknote" class="h-3.5 w-3.5 text-red-400"></i>
+            <span>Payments</span>
+          </a>
+          <a href="{{ route('programmes.payments') }}?url=report&source={{ \App\Services\PhysicalPlanningBillSources::ST }}"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.payments') && $ppBillsCentral && request()->query('url') === 'report' ? 'active' : '' }}">
+            <i data-lucide="history" class="h-3.5 w-3.5 text-red-400"></i>
+            <span>Payment Reports</span>
+          </a>
+        </div>
+      @endif
+
+      @if($ppDirMasterJsi || $ppDirConversion || $ppDirSt || $ppDirSltr)
+        <!-- h. PP Director -->
         <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
           data-section="ppDirector">
           <div class="flex items-center gap-2">
@@ -279,7 +253,16 @@
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="ppDirector">
 
-          
+          {{-- i. Master JSI Approval: every Master JSI created, approved from here. --}}
+          @if($ppDirMasterJsi)
+          <a href="{{ route('master-jsi.approvals') }}"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('master-jsi.approvals') && request('stage') !== 'ps' ? 'active' : '' }}">
+            <i data-lucide="clipboard-check" class="h-3.5 w-3.5 text-red-400"></i>
+            <span>Master JSI Approval</span>
+          </a>
+          @endif
+
+          @if($ppDirConversion)
           <!-- ii. Conversion -->
           <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
             data-section="ppDirectorConversion">
@@ -294,7 +277,7 @@
           <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="ppDirectorConversion">
             <!-- 1. Planning Recommendation Approval -->
             <a href="{{ route('physical-planning.regular.planning-recommendation') }}?role=pp_director"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('physical-planning.regular.planning-recommendation') && request()->query('role') === 'pp_director' ? 'active' : '' }}">
+              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('physical-planning.regular.planning-recommendation', 'physical-planning.regular.planning-recommendation.approval') && request()->query('role') === 'pp_director' ? 'active' : '' }}">
               <i data-lucide="check-circle" class="h-3.5 w-3.5 text-red-400"></i>
               <span>Planning Recommendation Approval</span>
             </a>
@@ -306,9 +289,10 @@
               <span>Physical Planning Memo</span>
             </a>
           </div>
+          @endif
 
-          
-          <!-- i. Sectional Titling -->
+          @if($ppDirSt)
+          <!-- iii. Sectional Titling -->
           <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
             data-section="ppDirectorST">
             <div class="flex items-center gap-2">
@@ -334,9 +318,10 @@
               <span>Physical Planning Memo</span>
             </a>
           </div>
+          @endif
 
-
-          <!-- iii. SLTR -->
+          @if($ppDirSltr)
+          <!-- iv. SLTR -->
           <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
             data-section="ppDirectorSltr">
             <div class="flex items-center gap-2">
@@ -349,8 +334,8 @@
 
           <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="ppDirectorSltr">
             <!-- 1. Planning Recommendation Approval -->
-            <a href="/physical-planning/sltr/planning-recommendation"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('physical-planning/sltr/planning-recommendation') ? 'active' : '' }}">
+            <a href="{{ route('physical-planning.sltr.planning-recommendation') }}?role=pp_director"
+              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('physical-planning.sltr.planning-recommendation', 'physical-planning.sltr.planning-recommendation.approval') && request()->query('role') === 'pp_director' ? 'active' : '' }}">
               <i data-lucide="check-circle" class="h-3.5 w-3.5 text-red-400"></i>
               <span>Planning Recommendation Approval</span>
             </a>
@@ -362,32 +347,31 @@
               <span>Physical Planning Memo</span>
             </a>
           </div>
+          @endif
         </div>
       @endif
 
-      @if($hasRole('Master JSI'))
-        {{-- e. Parcel/Title Management --}}
-        <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
-          data-section="ppParcelTitleManagement">
-          <div class="flex items-center gap-2">
-            <i data-lucide="layout-grid" class="h-4 w-4 text-red-500"></i>
-            <span>Parcel/Title Management</span>
-          </div>
-          <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200"
-            data-chevron="ppParcelTitleManagement"></i>
+      {{-- Digital Map (Kunle, first Plot Fabric recording: "extend this digital map for physical planning"; user
+           2026-11-29): the Digital Map in Physical Planning mode, where Create Feature makes a Charting layer (Physical
+           Planning). Everyone who sees Physical Planning; ?url=pp lights this entry. --}}
+      {{-- Under a GIS group (Change Request 02122026 item 9: GIS for JSI (PP)); the map works on the JSI_PP dataset. --}}
+      <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md" data-section="ppGis">
+        <div class="flex items-center gap-2">
+          <i data-lucide="map" class="h-4 w-4 text-red-500"></i>
+          <span>GIS</span>
         </div>
+        <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200" data-chevron="ppGis"></i>
+      </div>
+      <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="ppGis">
+        <a href="{{ route('survey-module.tools.digital-map') }}?url=pp"
+          class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') && request('url') === 'pp' ? 'active' : '' }}">
+          <i data-lucide="map" class="h-3.5 w-3.5 text-red-400"></i>
+          <span>Digital Map (JSI)</span>
+        </a>
+      </div>
 
-        <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="ppParcelTitleManagement">
-          {{-- i. Master JSI -- also reached from every parcel-update action menu. --}}
-          <a href="{{ route('master-jsi.index') }}"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('master-jsi.*') ? 'active' : '' }}">
-            <i data-lucide="clipboard-check" class="h-3.5 w-3.5 text-red-400"></i>
-            <span>Master JSI</span>
-          </a>
-        </div>
-      @endif
-
-      {{-- f. Digital Archive --}}
+      {{-- i. Digital Archive --}}
+      @if($hasRole('PP - Digital Archive'))
       <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
         data-section="digitalArchive-pp">
         <div class="flex items-center gap-2">
@@ -441,8 +425,9 @@
           <span>DMS Update</span>
         </a>
       </div>
+      @endif
 
-      <!-- g. PP Reports -->
+      <!-- j. PP Reports -->
       @if($hasRole('PP Reports'))
         <a href="/physical-planning/reports"
           class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">

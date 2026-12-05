@@ -75,6 +75,24 @@ return [
         )
     )),
 
+    /*
+    |--------------------------------------------------------------------------
+    | KANGIS Block Indexing
+    |--------------------------------------------------------------------------
+    |
+    | On a KANGIS Registry index the land (MLS) file is the Related File No, and
+    | it may be related to one KANGIS file only. The "KANGIS Block Indexing" box
+    | on the KANGIS index marks the land file "multiple KANGIS files"
+    | (file_indexings.allow_multiple_kangis); its kangis_link_count then counts
+    | the KANGIS files (App\Services\FileIndexing\KangisBlockIndexing).
+    |
+    | Only these usernames see and may tick the box; '*' means every signed-in
+    | user (client decisions: 2026-10-17 admin1 only; 2026-10-20 everyone).
+    |
+    */
+
+    'kangis_block_usernames' => ['*'],
+
     'demo_fill' => [
         'enabled' => env('FILEINDEX_DEMO_FILL', false),
 
@@ -82,6 +100,31 @@ return [
         // against grouping.registry / grouping.landuse.
         'registry' => env('FILEINDEX_DEMO_FILL_REGISTRY', 'Lands Registry'),
         'land_use' => env('FILEINDEX_DEMO_FILL_LAND_USE', 'INDUSTRIAL'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | "Has this file been scanned?" (Create File Index + Legal Search)
+    |--------------------------------------------------------------------------
+    | User, 2026-11-01. When a file number is entered on Create File Index, the page
+    | shows whether the file's pages exist, and a new index is REFUSED until they do.
+    | Looked for, in order:
+    |   1. the Digital Archive (pages already filed to EDMS for that file number);
+    |   2. the Blind Scan folder (EDMS/BLIND_SCAN/<Registry>_Raw/<file no.>);
+    |   3. fallback: the raw scans on the records server (one folder or PDF per file no.).
+    | A folder with no pages in it is NOT scanned (empty folders were created to be counted).
+    | Set block_create to false to warn without refusing the save.
+    */
+    'scan_check' => [
+        // Off since 2026-11-02 (user: "Not scanned should not block again, let the user index"):
+        // the panel still warns, Create File Index is allowed.
+        'block_create' => false,
+        // Same share as the File Archive page restores (ARCHIVE_SCANS_FOLDER).
+        'records_server_folder' => env('ARCHIVE_SCANS_FOLDER'),
+        // Page files that count; anything else in a folder is ignored.
+        'page_extensions' => ['jpg', 'jpeg', 'png', 'tif', 'tiff', 'pdf', 'bmp', 'gif', 'webp'],
+        // Seconds a result is remembered (a scan done meanwhile shows up after this).
+        'cache_seconds' => 60,
     ],
 
 ];

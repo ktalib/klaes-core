@@ -20,3 +20,20 @@ Route::middleware(['auth'])->prefix('gis/title-deed-plans')->name('tdp.')->group
     Route::get('/file', [TitleDeedPlanController::class, 'file'])->name('file');
     Route::post('/', [TitleDeedPlanController::class, 'store'])->name('store');
 });
+
+/*
+| GIS → Recommended Site Plan, Physical Planning (user, 2026-12-03: "let's do the template first"). Template only
+| for now (sample from the KNUPDA sketch of LKN/RES/RC/82/1504); where it sits in GIS is still to be decided.
+*/
+Route::middleware(['auth', 'XSS'])->prefix('gis/recommended-site-plan')->name('gis.site-plan.')->group(function () {
+    Route::get('/template', [\App\Http\Controllers\Gis\RecommendedSitePlanController::class, 'template'])->name('template');
+});
+
+/*
+| GIS → GIS Reports: the GIS dashboard (user, 2026-12-04: "nice gis dashboard, with map"). Read-only; the controller
+| lets in GIS Reports holders and Super Admins.
+*/
+Route::middleware(['auth', 'XSS'])->prefix('gis/dashboard')->name('gis-dashboard.')->group(function () {
+    Route::get('/', [\App\Http\Controllers\Gis\GisDashboardController::class, 'index'])->name('index');
+    Route::get('/map', [\App\Http\Controllers\Gis\GisDashboardController::class, 'map'])->name('map');
+});

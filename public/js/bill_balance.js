@@ -211,6 +211,9 @@ document.addEventListener('DOMContentLoaded', () => {
               // Flag Sectional Titling files and map across their recorded fees
               applyStFileProfile(data.fileNumber);
 
+              // Survey fee = the Cadastral Department's issued Fees P&D bill
+              applyCadastralFee(data.fileNumber);
+
               // Auto-calculate expiry date based on land use
               calculateExpiryDate();
             }
@@ -263,13 +266,14 @@ document.addEventListener('DOMContentLoaded', () => {
           referenceInput.value = d.bill_reference;
           setReferenceDisplay(d.bill_reference);
         } else if (d.bill_reference_taken) {
-          console.warn(`ST reference ${d.bill_reference} is already used by another bill balance; keeping the generated DBBL reference.`);
+          console.warn(`ST reference ${d.bill_reference} is already used by another bill balance; keeping the Bill Master reference.`);
         }
 
         // --- fees ---
         Object.keys(d.fees || {}).forEach((deedsField) => {
           const input = document.querySelector(`[name="${deedsField}"]`);
           if (!input) return;
+          if (input.dataset.source === 'cadastral') return; // the cadastral bill wins for the survey fee
 
           input.value = Number(d.fees[deedsField]).toFixed(2);
           input.classList.add('auto-filled');
@@ -280,6 +284,54 @@ document.addEventListener('DOMContentLoaded', () => {
         calculateTotal();
       })
       .catch(error => console.error('ST fee lookup failed:', error));
+  }
+
+  /**
+   * The survey fee comes from the Cadastral Department's Fees P&D bill when
+   * the file has an issued one: filled in, locked, and its bill named under
+   * the field. Without one the field stays as it was, editable.
+   */
+  function applyCadastralFee(fileNumber) {
+    const input = document.querySelector('[name="survey_fee"]');
+    const note = document.getElementById('survey-fee-source');
+    if (!input || !fileNumber) return;
+
+    const release = () => {
+      if (input.dataset.source !== 'cadastral') return;
+      delete input.dataset.source;
+      input.readOnly = false;
+      input.style.backgroundColor = '';
+      input.style.color = '';
+      if (note) { note.textContent = ''; note.classList.add('hidden'); }
+    };
+
+    fetch(`/bill-balance/cadastral-fee?file_number=${encodeURIComponent(fileNumber)}`, { headers: { 'Accept': 'application/json' } })
+      .then(response => response.json())
+      .then(payload => {
+        const d = payload && payload.data;
+        if (!payload.success || !d) {
+          release();
+          // A P&D bill raised under Bill Master is paid separately in KLAES REV-M.
+          if (payload && payload.note && note) {
+            note.textContent = payload.note;
+            note.classList.remove('hidden');
+          }
+          return;
+        }
+
+        input.value = Number(d.total).toFixed(2);
+        input.dataset.source = 'cadastral';
+        input.readOnly = true;
+        input.classList.add('auto-filled');
+        input.style.backgroundColor = '#eef2ff';
+        input.style.color = '#4338ca';
+        if (note) {
+          note.textContent = `From Cadastral Fees P&D bill ${d.bill_ref}` + (d.issued_at ? ` (${d.issued_at})` : '');
+          note.classList.remove('hidden');
+        }
+        calculateTotal();
+      })
+      .catch(error => console.error('Cadastral fee lookup failed:', error));
   }
 
   // Function to fetch residence address and auto-populate fields
@@ -527,14 +579,12 @@ document.addEventListener('DOMContentLoaded', () => {
       districtHiddenInput.value = districtValue;
     }
 
-    // Only one of plot number OR street joins the address:
-    // if plot number has a value, use it; otherwise fall back to street.
-    const plotNo = (locPlotNumberInput?.value || '').trim();
+    // Location / Station never includes the plot number; the plot has its own field.
     const street = selectedOrOther(locStreetNameInput, locStreetOtherInput);
     const values = [
       // House number is the number on the building; it leads the address when given.
       (locHouseNumberInput?.value || '').trim(),
-      plotNo ? plotNo : street,
+      street,
       districtValue,
       (locLgaInput?.value || '').trim(),
       (locStateInput?.value || '').trim(),

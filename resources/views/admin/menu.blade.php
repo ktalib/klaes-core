@@ -23,12 +23,15 @@
     /* Kept for any partial that still reads the raw list. */
     $userRoles = auth()->user()->assignedRoleNames();
 @endphp
-{{-- Greyed out and inert while the account has no passport photo, or has not confirmed
-     its phone number. This is the visual half of both rules; RequireProfilePhoto and
-     RequirePhoneVerification block the URLs themselves. --}}
+{{-- Greyed out and inert while the account has no passport photo, has not confirmed
+     its phone number, or owes its security questions. This is the visual half of those
+     rules; RequireProfilePhoto, RequirePhoneVerification and RequireSecurityQuestions
+     block the URLs themselves. --}}
 @php
     $sidebarPhotoLocked = auth()->check()
-        && (auth()->user()->needs_profile_photo || auth()->user()->needs_phone_verification);
+        && !app(\Lab404\Impersonate\Services\ImpersonateManager::class)->isImpersonating()
+        && (auth()->user()->needs_profile_photo || auth()->user()->needs_phone_verification
+            || app(\App\Services\SecurityQuestionService::class)->mustSetUp(request(), auth()->user()));
 @endphp
 <div class="sidebar border-r border-gray-200 bg-white transition-all duration-300 ease-in-out{{ $sidebarPhotoLocked ? ' sidebar-locked' : '' }}"
   @if($sidebarPhotoLocked) aria-disabled="true" @endif>
@@ -52,8 +55,13 @@
     @include('admin.menu.partials.modules.lands')
     @include('admin.menu.partials.modules.dciv')
     @include('admin.menu.partials.modules.physical_planning')
-    @include('admin.menu.partials.modules.survey')
+    {{-- Cadastral menu hidden for now at the user's request (2026-10-11) while its layout is redone. Change false to true to show it again. --}}
+    @if(false)
     @include('admin.menu.partials.modules.cadastral')
+    @endif
+    {{-- New Cadastral layout (the user's proposed sidebar, 2026-10-11), switched on for everyone 2026-10-12. The old layout above stays off. --}}
+    @include('admin.menu.partials.modules.cadastral_workflow')
+    @include('admin.menu.partials.modules.survey')
     @include('admin.menu.partials.modules.prs_management')
     @include('admin.menu.partials.modules.gis')
     @include('admin.menu.partials.modules.sectional_titling')
@@ -71,5 +79,6 @@
   <!-- Loading Spinner Overlay -->
 </div>
 
+@include('admin.menu.partials.tab_cards')
 @include('admin.menu.partials.sidebar_styles')
 @include('admin.menu.partials.sidebar_scripts')

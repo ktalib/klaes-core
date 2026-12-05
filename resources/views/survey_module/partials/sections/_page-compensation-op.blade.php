@@ -1,7 +1,7 @@
 @include('survey_module.partials._flash')
 
 <div class="page-header">
-    <div></div>
+    <div>@include('survey_module.partials._records_export', ['endpoint' => route('survey-module.compensation.op.export'), 'title' => 'New OPs', 'statuses' => \App\Http\Controllers\Survey\OpController::STATUSES])</div>
     {{-- The button lives in the header, the checkboxes in the table below;
          the HTML5 form attribute keeps them in the same submission. --}}
     <button class="btn btn-success" type="submit" form="opGenerateForm"
@@ -40,7 +40,7 @@
                 <strong>Awaiting OP</strong>
                 <span class="helper-text" style="margin:0;">
                     Approved cases with no permit yet. The plot schedule or cash figure is taken
-                    from the case, never typed in.
+                    from the case, never typed in. Existing records (imported or captured from paper lists) are not listed: their OPs already exist.
                 </span>
             </div>
         </div>
@@ -48,6 +48,7 @@
             <table>
                 <thead>
                     <tr>
+                        <th style="width:38px;">S/N</th>
                         <th style="width:38px;"><input type="checkbox" onclick="toggleAllOpTargets(this)" /></th>
                         <th>Case Ref</th>
                         <th>Beneficiary</th>
@@ -59,14 +60,15 @@
                 <tbody>
                     @forelse ($candidates as $c)
                         <tr>
+                            <td>{{ $loop->iteration }}</td>
                             <td><input type="checkbox" name="targets[]" value="{{ $c['key'] }}" class="op-target" /></td>
                             <td><strong>{{ $c['case']->case_ref }}</strong></td>
                             <td>{{ $c['beneficiary'] ?: '— no beneficiary on file —' }}</td>
                             <td>
                                 @if ($c['case']->scheme_type === \App\Models\Survey\SurveyProject::SCHEME_MONETARY)
-                                    <span class="status-badge active"><span class="dot"></span>Monetary</span>
+                                    <span class="status-badge active"><span class="dot"></span>Monetary Compensation</span>
                                 @else
-                                    <span class="status-badge completed"><span class="dot"></span>Land-for-Land</span>
+                                    <span class="status-badge completed"><span class="dot"></span>Land to Land</span>
                                 @endif
                             </td>
                             <td>
@@ -82,7 +84,7 @@
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="6" style="text-align:center;padding:24px;color:var(--gray-500);">
+                            <td colspan="7" style="text-align:center;padding:24px;color:var(--gray-500);">
                                 <i class="fas fa-check-circle" style="font-size:22px;display:block;margin-bottom:8px;opacity:.4;"></i>
                                 Nothing awaiting an OP. Approve a case first —
                                 <a href="{{ route('survey-module.compensation.cases') }}">go to cases</a>.
@@ -107,8 +109,8 @@
                style="padding:8px 14px;border:1.5px solid var(--gray-300);border-radius:var(--radius-sm);font-family:var(--font);font-size:14px;width:250px;" />
         <select name="scheme" style="padding:8px 14px;border:1.5px solid var(--gray-300);border-radius:var(--radius-sm);font-family:var(--font);font-size:14px;background:#fff;">
             <option value="">All Schemes</option>
-            <option value="monetary" @selected(request('scheme')==='monetary')>Monetary</option>
-            <option value="land" @selected(request('scheme')==='land')>Land-for-Land</option>
+            <option value="monetary" @selected(request('scheme')==='monetary')>Monetary Compensation</option>
+            <option value="land" @selected(request('scheme')==='land')>Land to Land</option>
         </select>
         <select name="status" style="padding:8px 14px;border:1.5px solid var(--gray-300);border-radius:var(--radius-sm);font-family:var(--font);font-size:14px;background:#fff;">
             <option value="">All Status</option>
@@ -128,6 +130,7 @@
         <table>
             <thead>
                 <tr>
+                    <th>S/N</th>
                     <th>OP No.</th>
                     <th>Case Ref</th>
                     <th>Beneficiary</th>
@@ -145,14 +148,15 @@
                         $done   = $op->steps->where('status', 'done')->count();
                     @endphp
                     <tr>
+                        <td>{{ $ops->firstItem() + $loop->index }}</td>
                         <td><strong>{{ $op->op_number }}</strong></td>
                         <td>{{ optional($op->case)->case_ref ?: '—' }}</td>
                         <td>{{ optional($op->beneficiary)->full_name ?: '—' }}</td>
                         <td>
                             @if ($op->scheme_type === \App\Models\Survey\SurveyProject::SCHEME_MONETARY)
-                                <span class="status-badge active"><span class="dot"></span>Monetary</span>
+                                <span class="status-badge active"><span class="dot"></span>Monetary Compensation</span>
                             @else
-                                <span class="status-badge completed"><span class="dot"></span>Land-for-Land</span>
+                                <span class="status-badge completed"><span class="dot"></span>Land to Land</span>
                             @endif
                         </td>
                         <td>{{ $op->plot_or_cash_ref ?: '—' }}</td>
@@ -170,23 +174,46 @@
                                 <span class="dot"></span>{{ $op->status }}
                             </span>
                         </td>
+                        {{-- One action menu per row (standard 4). Return sends a mistaken OP back to the table above and
+                             frees its number (CR 30102026 item 35); Delete keeps the number used. --}}
                         <td>
-                            <div class="action-icons">
-                                <a href="{{ route('survey-module.workflow.occupancy', ['op' => $op->id]) }}"
-                                   title="Open the OP pipeline"><i class="fas fa-eye"></i></a>
-                                @if ($op->status !== \App\Http\Controllers\Survey\OpController::STATUS_ISSUED)
-                                    <form method="POST" action="{{ route('survey-module.compensation.op.destroy', $op) }}"
-                                          style="display:inline" onsubmit="return confirm('Delete {{ $op->op_number }}? This cannot be undone.');">
-                                        @csrf @method('DELETE')
-                                        <button type="submit" title="Delete"><i class="fas fa-trash"></i></button>
-                                    </form>
-                                @endif
+                            @php
+                                $opItem = 'flex items-center gap-2 w-full px-3 py-2 text-sm text-left text-gray-700 hover:bg-gray-50';
+                                $canUndo = $op->status !== \App\Http\Controllers\Survey\OpController::STATUS_ISSUED;
+                            @endphp
+                            <div class="inline-block text-left" x-data="{ open: false, top: 0, left: 0 }" @keydown.escape.window="open = false">
+                                <button type="button" x-ref="btn" title="Actions" aria-label="Actions"
+                                        @click.stop="const r = $refs.btn.getBoundingClientRect(); top = r.bottom + 4; left = Math.max(8, r.right - 224); open = !open"
+                                        class="inline-flex items-center justify-center w-8 h-8 rounded-full text-gray-600 hover:bg-gray-100">
+                                    <i data-lucide="more-vertical" class="w-5 h-5"></i>
+                                </button>
+                                <div x-show="open" x-cloak @click.outside="open = false" @scroll.window="open = false"
+                                     :style="'top:' + top + 'px; left:' + left + 'px'"
+                                     class="fixed z-50 w-56 rounded-lg border border-gray-200 bg-white shadow-lg py-1">
+                                    <a href="{{ route('survey-module.workflow.occupancy', ['op' => $op->id]) }}" class="{{ $opItem }}">
+                                        <i data-lucide="eye" class="w-4 h-4 text-gray-500"></i> Open the OP pipeline
+                                    </a>
+                                    @if ($canUndo && ! $op->sent_to_deeds_at)
+                                        <form method="POST" action="{{ route('survey-module.compensation.op.return', $op) }}"
+                                              onsubmit="return confirm('Return {{ $op->op_number }}? It goes back to the table above to be generated again, and its number is used by the next OP.');">
+                                            @csrf
+                                            <button type="submit" class="{{ $opItem }}"><i data-lucide="undo-2" class="w-4 h-4 text-gray-500"></i> Return</button>
+                                        </form>
+                                    @endif
+                                    @if ($canUndo)
+                                        <form method="POST" action="{{ route('survey-module.compensation.op.destroy', $op) }}"
+                                              onsubmit="return confirm('Delete {{ $op->op_number }}? This cannot be undone, and the number is not used again.');">
+                                            @csrf @method('DELETE')
+                                            <button type="submit" class="{{ $opItem }} text-red-600"><i data-lucide="trash-2" class="w-4 h-4"></i> Delete</button>
+                                        </form>
+                                    @endif
+                                </div>
                             </div>
                         </td>
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="8" style="text-align:center;padding:28px;color:var(--gray-500);">
+                        <td colspan="9" style="text-align:center;padding:28px;color:var(--gray-500);">
                             <i class="fas fa-file-signature" style="font-size:24px;display:block;margin-bottom:8px;opacity:.4;"></i>
                             No occupancy permits yet. Tick an approved case above and press
                             <strong>Generate Selected</strong>.

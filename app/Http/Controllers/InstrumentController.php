@@ -336,6 +336,13 @@ class InstrumentController extends Controller
                 $rules['op_serial_number'] = \App\Support\OpSerial::rules();
             }
 
+            // An OP must name its layout, in the right shape (user, 2026-11-05). See TpNumberKey::problem().
+            if (\App\Support\OpSerial::isMother(['instrument_type' => $instrumentType])) {
+                $rules['tp_no'] = ['required', function ($attribute, $value, $fail) {
+                    if ($problem = \App\Support\TpNumberKey::problem(is_string($value) ? $value : null)) $fail($problem);
+                }];
+            }
+
             $isAssignmentOrGift = stripos((string) $instrumentType, 'Deed of Assignment') !== false
                 || stripos((string) $instrumentType, 'Deed of Gift') !== false;
 
@@ -361,6 +368,7 @@ class InstrumentController extends Controller
                 'secondPartyPhone.required' => 'Party 2 phone number is required — the registration notice is sent to it.',
                 'secondPartyGender.required' => 'Party 2 gender is required — please select one.',
                 'secondPartyGender.in' => 'Party 2 gender must be one of: ' . implode(', ', Gender::options()) . '.',
+                'tp_no.required' => 'TP No is required for an Occupancy Permit (OP).',
             ];
 
             $validator = Validator::make($request->all(), $rules, $messages);
@@ -400,6 +408,22 @@ class InstrumentController extends Controller
                 }
 
                 return redirect()->back()->with('error', $consentBlock)->withInput();
+            }
+
+            // The consent the capture is linked to must be the instrument's own type.
+            if ($mismatch = $this->consentTypeMismatch($instrumentType, $request->input('consent_application_id'))) {
+                $this->captureLog()->warning('Capture blocked: consent type does not match instrument', [
+                    'ref' => $ref,
+                    'instrument_type' => $instrumentType,
+                    'consent_application_id' => $request->input('consent_application_id'),
+                    'user_id' => Auth::id(),
+                ]);
+
+                if ($request->expectsJson()) {
+                    return response()->json(['success' => false, 'message' => $mismatch], 422);
+                }
+
+                return redirect()->back()->with('error', $mismatch)->withInput();
             }
 
             // --- Robust Duplicate Check (5 Parameters) ---
@@ -844,14 +868,14 @@ class InstrumentController extends Controller
         $consentApp = null;
         if ($type && isset($consentTypeMap[$type])) {
             $requestedType = $consentTypeMap[$type];
-            // Assignment and Gift are interchangeable enough to fall back on each
-            // other; a Mortgage consent never stands in for either.
-            // An ST Assignment consent backs a Deed of Assignment (and a Gift, the
-            // same way a plain Assignment consent does), but only as a fallback —
-            // a real Assignment consent on the file still wins.
+            // Each consent backs only its own instrument: an Assignment consent
+            // never fills a Deed of Gift, nor the reverse, and a Mortgage consent
+            // stands in for neither. An ST Assignment memo backs a Deed of
+            // Assignment, but only as a fallback - a real Assignment consent on
+            // the file still wins.
             $consentGroups = [
-                'Assignment' => ['Assignment', 'Gift', StAssignmentConsentResolver::CONSENT_TYPE],
-                'Gift' => ['Assignment', 'Gift', StAssignmentConsentResolver::CONSENT_TYPE],
+                'Assignment' => ['Assignment', StAssignmentConsentResolver::CONSENT_TYPE],
+                'Gift' => ['Gift'],
                 'Mortgage' => ['Mortgage'],
             ];
             $allowedFallbackTypes = $consentGroups[$requestedType] ?? [$requestedType];
@@ -1776,7 +1800,123 @@ class InstrumentController extends Controller
             return redirect()->route('instruments.index')->with('error', 'Record not found');
         }
 
+        $record = $this->withEditableAddressParts($record);
+
         return view('instruments.edit', compact('PageTitle', 'PageDescription', 'states', 'record', 'lgas', 'districts', 'streetNames'));
+    }
+
+    /**
+     * Split each stored address back into the parts the capture form edits.
+     *
+     * Capture saves a party's address as its street with the district, LGA and
+     * state appended (InstrumentCaptureService::mapParties()), and keeps those
+     * three in their own columns too. Put the whole string back in the Street
+     * box and the next save appends them a second time, so the street is
+     * recovered by taking that tail back off. An address that does not end
+     * with its own parts is left whole rather than guessed at.
+     *
+     * The solicitor has no state or LGA columns, so those are read off the end
+     * of the address against the States / StatLGAs tables. Its address is not
+     * split: update() stores the solicitor address as posted.
+     */
+    private function withEditableAddressParts(object $record): object
+    {
+        $parties = [1 => 'party_1', 2 => 'party_2', 3 => 'party_3', 4 => 'party_4', 5 => 'party_5'];
+        foreach ($parties as $prefix) {
+            $address = $record->{"{$prefix}_address"} ?? null;
+            $record->{"{$prefix}_street"} = $this->stripAddressTail($address, [
+                $record->{"{$prefix}_district"} ?? null,
+                ($record->{"{$prefix}_lga"} ?? null) ?: ($record->{"{$prefix}_city"} ?? null),
+                $record->{"{$prefix}_state"} ?? null,
+            ]);
+        }
+
+        // The solicitor address itself goes back unchanged (the form composes
+        // it, and update() stores it as posted); only state and LGA, which have
+        // no columns, are read off its end for the two dropdowns.
+        [$state, $lga] = $this->splitSolicitorAddress(
+            $record->solicitor_address ?? null,
+            $record->solicitor_district ?? null
+        );
+        $record->solicitor_state = $state;
+        $record->solicitor_lga = $lga;
+
+        return $record;
+    }
+
+    /**
+     * The address with the given trailing parts removed, or the address
+     * unchanged when it does not end with them. Parts may be separated by
+     * spaces (capture) or commas (the solicitor modal).
+     */
+    private function stripAddressTail(?string $address, array $parts): ?string
+    {
+        if ($address === null || trim($address) === '') {
+            return $address;
+        }
+
+        $tokens = [];
+        foreach ($parts as $part) {
+            foreach (preg_split('/[\s,]+/u', trim((string) $part), -1, PREG_SPLIT_NO_EMPTY) as $token) {
+                $tokens[] = preg_quote($token, '/');
+            }
+        }
+        if ($tokens === []) {
+            return $address;
+        }
+
+        $pattern = '/(^|[\s,]+)' . implode('[\s,]+', $tokens) . '[\s,]*$/iu';
+        if (!preg_match($pattern, $address)) {
+            return $address;
+        }
+
+        return rtrim(preg_replace($pattern, '', $address), " \t,");
+    }
+
+    /**
+     * [state, lga, street] read off the end of a composed solicitor address.
+     * Nulls for state and LGA (and the whole address as the street) when the
+     * address does not end with a known state and one of its LGAs.
+     */
+    private function splitSolicitorAddress(?string $address, ?string $district): array
+    {
+        if ($address === null || trim($address) === '') {
+            return [null, null, $address];
+        }
+
+        $states = DB::connection('sqlsrv')->table('States')->get(['StateID', 'StateName']);
+        // Longest names first, so "Kano Municipal" wins over a shorter name it ends with.
+        $byLength = fn ($names) => $names->sortByDesc(fn ($name) => mb_strlen((string) $name))->values();
+
+        foreach ($byLength($states->pluck('StateName')) as $stateName) {
+            $afterState = $this->stripAddressTail($address, [$stateName]);
+            if ($afterState === $address) {
+                continue;
+            }
+
+            $stateId = $states->firstWhere('StateName', $stateName)->StateID;
+            $lgas = DB::connection('sqlsrv')->table('StatLGAs')->where('StateID', $stateId)->pluck('LGAName');
+
+            foreach ($byLength($lgas) as $lgaName) {
+                $afterLga = $this->stripAddressTail($afterState, [$lgaName]);
+                if ($afterLga === $afterState) {
+                    continue;
+                }
+
+                // Capture appended the district as posted, which is the literal
+                // "Other" when the officer typed a custom one.
+                foreach (array_filter([$district, 'Other']) as $candidate) {
+                    $afterDistrict = $this->stripAddressTail($afterLga, [$candidate]);
+                    if ($afterDistrict !== $afterLga) {
+                        return [$stateName, $lgaName, $afterDistrict];
+                    }
+                }
+
+                return [$stateName, $lgaName, $afterLga];
+            }
+        }
+
+        return [null, null, $address];
     }
 
     private function getKanoLgasForSelect()
@@ -1850,6 +1990,47 @@ class InstrumentController extends Controller
             return redirect()->back()->withErrors(['instrument_type' => $message]);
         }
 
+        $existing = DB::connection('sqlsrv')->table('instrument_capture')->where('id', $id)->first();
+
+        // An OP's TP No is checked when it is changed (user, 2026-11-05), so an older OP with a blank or
+        // misspelt one can still be edited for something else.
+        if ($existing && $request->has('tp_no')
+            && \App\Support\OpSerial::isMother(['instrument_type' => $request->input('instrument_type') ?: $existing->instrument_type])
+            && strcasecmp(trim((string) $request->input('tp_no')), trim((string) ($existing->tp_no ?? ''))) !== 0
+            && ($tpProblem = \App\Support\TpNumberKey::problem((string) $request->input('tp_no')))) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => $tpProblem, 'errors' => ['tp_no' => [$tpProblem]], 'ref' => $ref], 422);
+            }
+
+            return redirect()->back()->withErrors(['tp_no' => $tpProblem])->withInput();
+        }
+
+        if ($existing) {
+            $newType = $request->input('instrument_type') ?: $existing->instrument_type;
+            $newConsent = $request->filled('consent_application_id')
+                ? $request->input('consent_application_id')
+                : ($existing->consent_application_id ?? null);
+
+            $changed = strcasecmp(trim((string) $newType), trim((string) $existing->instrument_type)) !== 0
+                || (string) $newConsent !== (string) ($existing->consent_application_id ?? '');
+
+            if ($changed && ($mismatch = $this->consentTypeMismatch($newType, $newConsent))) {
+                $this->captureLog()->warning('Update blocked: consent type does not match instrument', [
+                    'ref' => $ref,
+                    'instrument_capture_id' => $id,
+                    'instrument_type' => $newType,
+                    'consent_application_id' => $newConsent,
+                    'user_id' => Auth::id(),
+                ]);
+
+                if ($request->expectsJson()) {
+                    return response()->json(['success' => false, 'message' => $mismatch, 'ref' => $ref], 422);
+                }
+
+                return redirect()->back()->withErrors(['instrument_type' => $mismatch]);
+            }
+        }
+
         try {
             // Validate if necessary?
             // Service handles most logic, but basic presence checks might be good?
@@ -1858,7 +2039,11 @@ class InstrumentController extends Controller
             $result = $this->captureService->update($id, $request->all());
 
             if ($result['success']) {
-                $message = 'Instrument updated successfully. Ref: ' . ($result['reg_number'] ?? '');
+                // An update keeps its registration particulars and returns no new number.
+                $message = 'Instrument updated successfully. Its registration particulars are unchanged.';
+                if (!empty($result['consent_sync'])) {
+                    $message .= ' The party names on its consent application were updated to match.';
+                }
                 $this->captureLog()->info('Update succeeded', [
                     'ref' => $ref,
                     'instrument_capture_id' => $id,
@@ -2300,6 +2485,12 @@ class InstrumentController extends Controller
         return $patterns;
     }
 
+    /** The note under the TP No box on Capture OP: can it be saved, and which layout it names. Read only. */
+    public function checkTpNumber(Request $request)
+    {
+        return response()->json(app(\App\Services\Survey\OpTpGroups::class)->check((string) $request->query('tp_no', '')));
+    }
+
     public function storeTpLookup(Request $request)
     {
         $validated = $request->validate([
@@ -2315,19 +2506,34 @@ class InstrumentController extends Controller
             ], 422);
         }
 
+        // Only a TP number joins the list everyone picks from (user, 2026-11-27: "it should be tp no only").
+        // File numbers, land-use codes and other plan types typed under "Other" stay on the record they were
+        // typed for but are not offered as TP numbers. Not an error, so the forms still save.
+        $parts = \App\Models\Survey\SurveyTpNumber::parseLookup($tpNo);
+        if ($parts === null) {
+            return response()->json([
+                'success' => true,
+                'added' => false,
+                'tp_no' => $tpNo,
+                'message' => 'Not a TP number, so it was not added to the TP No. list.',
+            ]);
+        }
+        $listed = \App\Models\Survey\SurveyTpNumber::compose($parts[0], $parts[1]);
+
         $exists = DB::connection('sqlsrv')
             ->table('tp_lookups')
-            ->where('tp_no', $tpNo)
+            ->where('tp_no', $listed)
             ->exists();
 
         if (!$exists) {
             DB::connection('sqlsrv')->table('tp_lookups')->insert([
-                'tp_no' => $tpNo,
+                'tp_no' => $listed,
             ]);
         }
 
         return response()->json([
             'success' => true,
+            'added' => !$exists,
             'tp_no' => $tpNo,
         ]);
     }
@@ -2813,6 +3019,15 @@ class InstrumentController extends Controller
                 ]);
             }
 
+            // A capture and its own Deeds registration are ONE OP: the registration
+            // points back at the capture (deed_registrations.instrument_capture_id) and
+            // they share the temp file + prop id by design. Treating the pair as
+            // duplicates split an OP across two files (OP 3630 / 3693 / 3694,
+            // 2026-10-23), so that pair is never reassigned.
+            $pairedCaptureId = $selectedTable === 'instrument_capture'
+                ? $selectedId
+                : (int) (DB::connection('sqlsrv')->table('deed_registrations')->where('id', $selectedId)->value('instrument_capture_id') ?? 0);
+
             $propIdAllocator = new \App\Services\PropertyIdAllocationService();
             $reassigned = [];
 
@@ -2821,7 +3036,7 @@ class InstrumentController extends Controller
                 'deed_registrations' => 'fileno',
             ];
 
-            DB::connection('sqlsrv')->transaction(function () use ($tablesAndCols, $selectedTable, $selectedId, $tempValueNorm, $propId, $propIdAllocator, &$reassigned) {
+            DB::connection('sqlsrv')->transaction(function () use ($tablesAndCols, $selectedTable, $selectedId, $tempValueNorm, $propId, $propIdAllocator, $pairedCaptureId, &$reassigned) {
                 foreach ($tablesAndCols as $table => $col) {
                     if (
                         !Schema::connection('sqlsrv')->hasTable($table)
@@ -2838,6 +3053,17 @@ class InstrumentController extends Controller
 
                     if ($table === $selectedTable) {
                         $query->where('id', '!=', $selectedId);
+                    }
+
+                    if ($pairedCaptureId > 0) {
+                        if ($table === 'instrument_capture') {
+                            $query->where('id', '!=', $pairedCaptureId);
+                        } elseif ($table === 'deed_registrations'
+                            && Schema::connection('sqlsrv')->hasColumn('deed_registrations', 'instrument_capture_id')) {
+                            $query->where(function ($q) use ($pairedCaptureId) {
+                                $q->whereNull('instrument_capture_id')->orWhere('instrument_capture_id', '!=', $pairedCaptureId);
+                            });
+                        }
                     }
 
                     if (Schema::connection('sqlsrv')->hasColumn($table, 'is_deleted')) {
@@ -2924,5 +3150,40 @@ class InstrumentController extends Controller
                 'message' => 'Failed to resolve duplicates: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    /**
+     * Refuse a capture linked to a consent of another type: an Assignment
+     * consent backs only a Deed of Assignment, a Gift consent only a Deed of
+     * Gift, a Mortgage consent only a (Tripartite) Mortgage. Nothing to check
+     * when the instrument is not consent-gated or no consent row is linked
+     * (an ST memo posts no consent_application_id).
+     */
+    private function consentTypeMismatch(?string $instrumentType, $consentId): ?string
+    {
+        $expected = app(\App\Services\DeedsPipelineStatus::class)->consentTypeFor($instrumentType);
+        $consentId = trim((string) $consentId);
+
+        if ($expected === null || !ctype_digit($consentId) || (int) $consentId < 1) {
+            return null;
+        }
+
+        $consent = DB::connection('sqlsrv')->table('consent_applications')
+            ->where('id', (int) $consentId)
+            ->first(['id', 'file_number', 'consent_type']);
+
+        if (!$consent) {
+            return null;
+        }
+
+        $actual = trim((string) $consent->consent_type);
+        if (strcasecmp($actual, $expected) === 0) {
+            return null;
+        }
+
+        $an = fn (string $w) => (preg_match('/^[aeiou]/i', $w) ? 'an ' : 'a ') . $w;
+
+        return "The consent for file {$consent->file_number} is {$an($actual)} consent, so it cannot be used for {$an((string) $instrumentType)}. "
+            . "Select the instrument that matches the consent, or capture {$an($expected)} consent first.";
     }
 }

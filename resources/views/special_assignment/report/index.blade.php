@@ -22,6 +22,9 @@
             </div>
         </div>
 
+        {{-- Where this page sits in the SPAS workflow. --}}
+        @include('special_assignment.partials.workflow', ['current' => []])
+
         {{-- Year picker --}}
         <div class="flex items-center gap-3 mb-6">
             <label class="text-sm text-gray-600 font-medium">Year:</label>
@@ -45,7 +48,7 @@
                 <p class="text-xs text-gray-400 mt-1">1st &amp; 2nd serve</p>
             </div>
             <div class="bg-white rounded-xl border border-gray-200 p-4">
-                <p class="text-xs text-gray-500 mb-1">Change of Purpose Sheets Issued</p>
+                <p class="text-xs text-gray-500 mb-1">Contravention Sheets Issued</p>
                 <p id="stat-certs" class="text-2xl font-bold text-green-600">—</p>
                 <p class="text-xs text-gray-400 mt-1">Total issued</p>
             </div>
@@ -81,12 +84,13 @@
                 </div>
             </div>
             <div class="p-4">
-                <table id="report-table" class="w-full text-sm" style="width:100%">
+                @include('special_assignment.partials.table_case')
+                <table id="report-table" class="spas-table w-full text-sm" style="width:100%">
                     <thead>
                         <tr class="text-left text-xs text-gray-500 uppercase">
                             <th class="px-3 py-2">#</th>
                             <th class="px-3 py-2">Section</th>
-                            <th class="px-3 py-2">File No</th>
+                            <th class="px-3 py-2">SPAS ID</th><th class="px-3 py-2">File No</th>
                             <th class="px-3 py-2">Description</th>
                             <th class="px-3 py-2">Officer</th>
                             <th class="px-3 py-2">Date</th>
@@ -165,7 +169,7 @@ $(document).ready(function () {
         columns: [
             { data:'DT_RowIndex', orderable:false, searchable:false },
             { data:'section' },
-            { data:'file_number' },
+            { data:'spa_id', render: d => `<span style="white-space:nowrap;font-weight:600">${d||'—'}</span>` }, { data:'file_number' },
             { data:'description', render: d => d ? `<span title="${d}">${d.length>50?d.slice(0,50)+'…':d}</span>` : '—' },
             { data:'officer' },
             { data:'date' },

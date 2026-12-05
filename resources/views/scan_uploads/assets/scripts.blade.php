@@ -95,6 +95,9 @@
             fileNumber: null,
             files: [],
             stagedFiles: [],
+            // Index cards found under the file's name (CR 141102026 item 2): unticked ones are left in Blind Scan.
+            titleCards: [],
+            skipped: new Set(),
             counts: {
                 total: 0,
                 byPaperSize: {},
@@ -201,6 +204,7 @@
     const documentTypes = ["Certificate", "Deed", "Letter", "Application Form", "Map", "Survey Plan", "Receipt", "Other"];
 
     const indexedFilesEndpoint = "{{ route('scan-uploads.api.indexed-files.quick') }}";
+    const surveyFileEndpoint = "{{ route('scan-uploads.api.indexed-files.survey') }}";
     let indexedFiles = [];
     let indexedFilesPagination = { current_page: 1, per_page: 10, last_page: 1, total: 0 };
     let indexedFilesLoading = false;
@@ -364,6 +368,7 @@
             documentTypes: document.getElementById('blind-scan-document-types'),
             tableWrapper: document.getElementById('blind-scan-table-wrapper'),
             tableBody: document.getElementById('blind-scan-table-body'),
+            titleNote: document.getElementById('blind-scan-title-note'),
             transferBtn: document.getElementById('blind-scan-transfer-btn'),
             registry: document.getElementById('blind-scan-registry'),
             footnote: document.getElementById('blind-scan-footnote'),
@@ -714,15 +719,59 @@
 
         state.blindScan.files.forEach((file) => {
             const row = document.createElement('tr');
+            const byName = !!file.title_card;
+            const ticked = !state.blindScan.skipped.has(file.relative_path);
+            const preview = buildBlindScanPreviewUrl(file);
+            row.className = byName ? (ticked ? 'bg-amber-50' : 'bg-gray-50 opacity-75') : '';
+            const where = byName
+                ? `<span class="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Saved under the name</span>
+                   <span class="block mt-1 font-semibold text-gray-800">${escapeHtml(file.matched_title || '')}</span>
+                   ${file.duplicate_of ? `<span class="block text-[11px] text-gray-500">Same card as ${escapeHtml(file.duplicate_of)}</span>` : ''}`
+                : escapeHtml(file.relative_path || '');
             row.innerHTML = `
-          <td class="px-4 py-2 text-sm font-medium text-gray-900">${escapeHtml(file.name || file.file_name || 'Document')}</td>
-          <td class="px-4 py-2 text-xs text-gray-600">${escapeHtml(file.relative_path || '')}</td>
+          <td class="px-3 py-2 text-center">${byName
+                ? `<input type="checkbox" class="h-4 w-4" data-title-card="${escapeHtml(file.relative_path)}" ${ticked ? 'checked' : ''} aria-label="Add ${escapeHtml(file.name || '')} to this file">`
+                : '<input type="checkbox" class="h-4 w-4" checked disabled aria-label="In the file\'s own folder">'}</td>
+          <td class="px-4 py-2 text-sm font-medium text-gray-900">${preview && byName
+                ? `<a href="${escapeHtml(preview)}" target="_blank" rel="noopener" class="text-blue-700 underline">${escapeHtml(file.name || 'Document')}</a>`
+                : escapeHtml(file.name || file.file_name || 'Document')}</td>
+          <td class="px-4 py-2 text-xs text-gray-600">${where}</td>
           <td class="px-4 py-2 text-sm text-gray-600">${escapeHtml(file.paper_size || 'A4')}</td>
           <td class="px-4 py-2 text-sm text-gray-600">${escapeHtml(file.document_type || 'Document')}</td>
           <td class="px-4 py-2 text-right text-sm text-gray-900">${formatFileSize(file.size || 0)}</td>
         `;
             tableBody.appendChild(row);
         });
+
+        tableBody.querySelectorAll('[data-title-card]').forEach(box => box.addEventListener('change', () => {
+            const key = box.getAttribute('data-title-card');
+            if (box.checked) state.blindScan.skipped.delete(key); else state.blindScan.skipped.add(key);
+            renderBlindScanModal();
+        }));
+        renderBlindScanTitleNote();
+    }
+
+    // What was found under the file's name, and a warning when another file has the same name.
+    function renderBlindScanTitleNote() {
+        const note = blindScanElements.titleNote;
+        if (!note) {
+            return;
+        }
+        const groups = state.blindScan.titleCards || [];
+        if (!groups.length) {
+            note.classList.add('hidden');
+            note.innerHTML = '';
+            return;
+        }
+        const ticked = state.blindScan.files.filter(f => f.title_card && !state.blindScan.skipped.has(f.relative_path)).length;
+        note.innerHTML = `
+          <p class="font-semibold text-amber-900">Index cards saved under the file's name</p>
+          <ul class="mt-1 space-y-1">${groups.map(g => `<li><b>${escapeHtml(g.title)}</b>: ${g.cards} card${g.cards === 1 ? '' : 's'}${g.cards !== g.new_cards ? ` (${g.cards - g.new_cards} identical cop${g.cards - g.new_cards === 1 ? 'y' : 'ies'})` : ''}.
+            ${g.other_files > 0
+                ? `<span class="text-red-700 font-semibold">${g.other_files} other file${g.other_files === 1 ? ' has' : 's have'} this name.</span> Open each card and tick only the ones for this file.`
+                : 'No other file has this name.'}</li>`).join('')}</ul>
+          <p class="mt-1 text-xs text-amber-800">${ticked} ticked: they go to this file's Index Cards. Unticked cards stay in Blind Scan.</p>`;
+        note.classList.remove('hidden');
     }
 
     async function startBlindScanTransfer(indexedFile) {
@@ -864,6 +913,7 @@
         }
 
         const stagedDocs = state.blindScan.files
+            .filter(file => !(file.title_card && state.blindScan.skipped.has(file.relative_path)))
             .map((file, index) => mapBlindManifestToUploadDoc(file, index))
             .filter(Boolean);
 
@@ -1099,7 +1149,11 @@
                     ...(state.csrfToken ? { 'X-CSRF-TOKEN': state.csrfToken } : {})
                 },
                 body: JSON.stringify({
-                    file_number: fileNumber
+                    file_number: fileNumber,
+                    // The indexed file: its title finds index cards saved under the name.
+                    file_indexing_id: Number(state.selectedIndexedFile) || null,
+                    // Look in this registry's blind-scan folder first.
+                    registry: blindScanElements.registry?.value || null
                 })
             });
 
@@ -1114,6 +1168,12 @@
             const counts = payload.counts || {};
 
             state.blindScan.files = files;
+            state.blindScan.titleCards = Array.isArray(payload.title_cards) ? payload.title_cards : [];
+            // Pre-ticked only when no other file has the name and the card is not a copy of another one.
+            const sharedNames = new Set(state.blindScan.titleCards.filter(t => t.other_files > 0).map(t => t.title));
+            state.blindScan.skipped = new Set(files
+                .filter(f => f.title_card && (f.duplicate_of || sharedNames.has(f.matched_title)))
+                .map(f => f.relative_path));
             state.blindScan.counts = {
                 total: counts.total ?? files.length,
                 byPaperSize: counts.by_paper_size || {},
@@ -1123,6 +1183,8 @@
         } catch (error) {
             console.error('Blind scan discovery failed:', error);
             state.blindScan.files = [];
+            state.blindScan.titleCards = [];
+            state.blindScan.skipped = new Set();
             state.blindScan.counts = {
                 total: 0,
                 byPaperSize: {},
@@ -1158,6 +1220,7 @@
                 file_number: state.selectedFileNumberForUpload,
                 file_indexing_id: Number(state.selectedIndexedFile) || null,
                 registry: blindScanElements.registry?.value,
+                registry_confirmed: isScanRegistryConfirmed(state.selectedFileNumberForUpload) ? 1 : 0,
                 // Same master folder a direct upload would use; omitted when blank
                 // so the file keeps whatever it is already classified as.
                 edms_file_type: elements.scanUploadFileType?.value || null,
@@ -1259,6 +1322,15 @@
         if (!status || fileId === lfStatusFileId) return;
         lfStatusFileId = fileId;
 
+        // A different file: pages auto-added from the previous file's LF folder
+        // do not belong to this one.
+        const before = state.uploadDocuments.length;
+        state.uploadDocuments = state.uploadDocuments.filter(doc => !doc.lfAuto || String(doc.lfAutoFileId) === String(fileId));
+        if (state.uploadDocuments.length !== before) {
+            state.uploadDocuments.forEach((doc, i) => { doc.displayOrder = i; });
+            updateUI();
+        }
+
         if (!fileId) {
             status.textContent = 'Select an indexed file first. LF images are added to its upload pages.';
             status.className = 'text-xs text-gray-500';
@@ -1277,8 +1349,10 @@
                     const folders = (result.entries || []).filter(entry => entry.directory).map(entry => entry.name);
                     const images = (result.entries || []).filter(entry => !entry.directory).length;
                     const parts = [folders.length ? folders.join(', ') : null, images ? `${images} image(s)` : null].filter(Boolean);
-                    status.textContent = `LF folder found for ${result.file_number || result.path}${parts.length ? ' (' + parts.join(' · ') + ')' : ''}. Browse to add its images.`;
+                    const found = `LF folder found for ${result.file_number || result.path}${parts.length ? ' (' + parts.join(' · ') + ')' : ''}`;
+                    status.textContent = `${found}. Adding its images...`;
                     status.className = 'text-xs text-green-700';
+                    autoAddLfScans(fileId, result, status, found);
                 } else {
                     status.textContent = result.message || 'No LF folder for this file on the scan server.';
                     status.className = 'text-xs text-yellow-700';
@@ -1289,6 +1363,74 @@
                 status.textContent = 'The LF folder could not be checked. Browse to try again.';
                 status.className = 'text-xs text-red-600';
             });
+    }
+
+    /**
+     * When the selected file has an LF folder, stage all of its images (the
+     * folder and its A3/A4/... subfolders) as upload pages straight away, the
+     * same way "Browse Large-Format Scans" adds a picked one. A3/A4/A5 folder
+     * names set the paper size; anything else is Custom. Images already staged
+     * are skipped, so re-selecting the file does not double them.
+     */
+    const LF_AUTO_MAX_IMAGES = 300;
+    async function autoAddLfScans(fileId, root, status, foundText) {
+        const stillCurrent = () => lfStatusFileId === fileId && state.selectedIndexedFile === fileId && state.uploadStatus !== 'uploading';
+        const browseUrl = window.largeFormatConfig?.browse || '/large-format-scans';
+        const images = [];
+        try {
+            const walk = async (listing, depth) => {
+                for (const entry of listing.entries || []) {
+                    if (images.length >= LF_AUTO_MAX_IMAGES) return;
+                    if (!entry.directory) { images.push(entry); continue; }
+                    if (depth >= 2) continue;
+                    const url = new URL(browseUrl, location.href);
+                    url.searchParams.set('path', entry.path);
+                    if (listing.library) url.searchParams.set('library', listing.library);
+                    const response = await fetch(url, { headers: { 'Accept': 'application/json' } });
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    const sub = await response.json();
+                    if (sub.matched) await walk(sub, depth + 1);
+                    if (!stillCurrent()) return;
+                }
+            };
+            await walk(root, 0);
+            if (!stillCurrent()) return;
+
+            const staged = new Set(state.uploadDocuments.map(doc => doc.lfPath).filter(Boolean));
+            const toAdd = images.filter(entry => !staged.has(entry.path));
+            let added = 0, failed = 0;
+            for (const entry of toAdd) {
+                if (!stillCurrent()) return;
+                status.textContent = `${foundText}. Adding images ${added + failed + 1} of ${toAdd.length}...`;
+                try {
+                    const file = await LargeFormatScans.file(entry);
+                    if (!stillCurrent()) return;
+                    const folder = String(entry.path).split('/').slice(-2, -1)[0] || '';
+                    const size = (folder.match(/^(A3|A4|A5)$/i) || [])[1];
+                    state.uploadDocuments.push({ file, fileName: file.name, fileSize: file.size,
+                        paperSize: size ? size.toUpperCase() : 'Custom', documentType: 'Other', source: 'large-format',
+                        displayOrder: state.uploadDocuments.length, lfPath: entry.path, lfAuto: true, lfAutoFileId: fileId });
+                    added++;
+                } catch (e) {
+                    failed++;
+                }
+            }
+            if (added) { applyDefinitionToStagedDocs(); updateUI(); }
+
+            const skipped = images.length - toAdd.length;
+            const bits = [`${added} image(s) added to the upload pages`];
+            if (skipped) bits.push(`${skipped} already added`);
+            if (failed) bits.push(`${failed} could not be loaded`);
+            if (images.length >= LF_AUTO_MAX_IMAGES) bits.push(`stopped at ${LF_AUTO_MAX_IMAGES}; browse for the rest`);
+            status.textContent = images.length
+                ? `${foundText}. ${bits.join('; ')}.`
+                : `${foundText}, but it holds no images.`;
+            status.className = failed ? 'text-xs text-yellow-700' : 'text-xs text-green-700';
+        } catch (e) {
+            if (!stillCurrent()) return;
+            status.textContent = `${foundText}, but its images could not be added automatically. Browse to add them.`;
+            status.className = 'text-xs text-yellow-700';
+        }
     }
 
     function syncConfirmButtonState(forceDisable = false) {
@@ -1309,8 +1451,10 @@
         const hasFile = Boolean(state.selectedIndexedFile);
         const hasMethod = Boolean(state.selectedUploadMethod);
         const hasRegistry = blindScanElements.registry ? Boolean(blindScanElements.registry.value) : true;
-        const blindScanReady = state.selectedUploadMethod !== 'blind'
-            || (!state.blindScan.loading && !state.blindScan.error && state.blindScan.files.length > 0);
+        // Blind scan only waits for the folder lookup. An empty or missing folder
+        // (its pages were already moved into the file) warns on Load Documents
+        // instead of blocking, so Upload More still works with LF scans or local files.
+        const blindScanReady = state.selectedUploadMethod !== 'blind' || !state.blindScan.loading;
 
         elements.confirmFileSelectBtn.disabled = !(hasFile && hasMethod && hasRegistry && blindScanReady);
     }
@@ -2361,6 +2505,9 @@
         formData.append('original_filename', doc.file?.name || doc.fileName || 'document');
         formData.append('display_order', computedDisplayOrder);
         formData.append('registry', registryValue);
+        if (isScanRegistryConfirmed(indexedFile.fileNumber)) {
+            formData.append('registry_confirmed', '1');
+        }
 
         // The EDMS master folder these scans go into. Blank is a valid answer —
         // the file then stays directly under its registry until someone classifies
@@ -2576,6 +2723,13 @@
 
         if (state.uploadDocuments.length === 0) {
             alert('Please select files to upload');
+            return;
+        }
+
+        // The registry can be changed after the file was picked (2026-11-16). Blind scans were
+        // discovered in the picked registry's folder, so those are not switched here.
+        const fileForRegistryCheck = findIndexedFileById(state.selectedIndexedFile);
+        if (fileForRegistryCheck && !(await ensureRegistryFits(fileForRegistryCheck.fileNumber, { allowSwitch: state.selectedUploadMethod !== 'blind' }))) {
             return;
         }
 
@@ -2829,6 +2983,30 @@
         updateSelectedUploadMethodLabel();
     }
 
+    // "Search by: File number / File name" is offered for the Cadastral Registry only.
+    function smartSearchBy() {
+        const box = document.getElementById('smart-search-by');
+        if (!box || box.classList.contains('hidden')) return 'number';
+        return box.querySelector('input[name="smart-search-by"]:checked')?.value || 'number';
+    }
+
+    function syncSmartSearchBy() {
+        const box = document.getElementById('smart-search-by');
+        if (!box) return;
+        const cadastral = blindScanElements.registry?.value === 'Cadastral Registry';
+        box.classList.toggle('hidden', !cadastral);
+        if (!cadastral) box.querySelector('input[value="number"]').checked = true;
+        updateSmartSearchPlaceholder();
+    }
+
+    function updateSmartSearchPlaceholder() {
+        const selectElement = elements.globalSelectedFileNoSelect;
+        if (!selectElement || typeof $ === 'undefined' || !$(selectElement).data('select2')) return;
+        const text = smartSearchBy() === 'name' ? 'Search file name' : 'Search file number';
+        $(selectElement).data('select2').$container.find('.select2-selection__placeholder').text(text);
+        $(selectElement).data('select2').options.options.placeholder = text;
+    }
+
     function initializeSmartFileNumberSelector() {
         const selectElement = elements.globalSelectedFileNoSelect;
         if (!selectElement) {
@@ -2873,6 +3051,9 @@
                     if (term) {
                         query.append('search', term);
                     }
+                    if (smartSearchBy() === 'name') {
+                        query.append('by', 'name');
+                    }
 
                     fetch(`${indexedFilesEndpoint}?${query.toString()}`, {
                         headers: { 'Accept': 'application/json' }
@@ -2886,9 +3067,10 @@
                         .then((data) => {
                             const files = data.success && Array.isArray(data.indexed_files) ? data.indexed_files : [];
                             indexedFiles = files;
+                            const byName = smartSearchBy() === 'name';
                             const results = files.map((file) => ({
                                 id: String(file.id),
-                                text: file.fileNumber || '',
+                                text: byName && file.fileTitle ? `${file.fileNumber || ''} - ${file.fileTitle}` : (file.fileNumber || ''),
                                 file
                             }));
                             success({ results });
@@ -2946,6 +3128,11 @@
             // Pass active search query to the server so results stay filtered
             if (state.searchQuery && state.searchQuery.trim()) {
                 params.set('search', state.searchQuery.trim());
+            }
+            // Keep the active source tab (Scanned / OSS-FC / Parcel / Other).
+            const activeSource = new URLSearchParams(window.location.search).get('source');
+            if (activeSource) {
+                params.set('source', activeSource);
             }
             let logUrl = state.logEndpoint;
             const queryString = params.toString();
@@ -3164,6 +3351,7 @@
                         'SLTR_Registry': 'SLTR Registry',
                         'ST_Registry': 'ST Registry',
                         'Deeds_Registry': 'Deeds Registry',
+                        'Survey_Registry': 'Survey Registry',
                     };
                     registryFromBatch = folderToRegistry[pathMatch[1]] || null;
                 }
@@ -5144,6 +5332,7 @@
         table.innerHTML = `
         <thead class="bg-gray-50">
           <tr>
+            <th class="px-4 py-3 text-left font-semibold text-gray-600 uppercase tracking-wide text-xs w-12">S/N</th>
             <th class="px-4 py-3 text-left font-semibold text-gray-600 uppercase tracking-wide text-xs">File Number</th>
             <th class="px-4 py-3 text-left font-semibold text-gray-600 uppercase tracking-wide text-xs">Document</th>
             <th class="px-4 py-3 text-left font-semibold text-gray-600 uppercase tracking-wide text-xs">Paper Size</th>
@@ -5161,6 +5350,8 @@
         table.appendChild(tbody);
 
         let rowsRendered = 0;
+        // S/N continues across server pages (20 files per page).
+        const serialOffset = ((parseInt(state.pagination?.currentPage, 10) || 1) - 1) * (parseInt(state.pagination?.perPage, 10) || 20);
 
         batches.forEach(batch => {
             if (!Array.isArray(batch.documents) || batch.documents.length === 0) {
@@ -5191,6 +5382,7 @@
 
             const row = document.createElement('tr');
             row.innerHTML = `
+          <td class="px-4 py-3 text-gray-500 whitespace-nowrap">${serialOffset + rowsRendered}</td>
           <td class="px-4 py-3 font-semibold text-gray-900 whitespace-nowrap">${safeFileNumber}</td>
           <td class="px-4 py-3 text-gray-700 whitespace-nowrap">Total Uploads: ${totalUploads}</td>
           <td class="px-4 py-3 text-gray-700 whitespace-nowrap">${paperSummary}</td>
@@ -5213,7 +5405,7 @@
         if (!rowsRendered) {
             const emptyRow = document.createElement('tr');
             emptyRow.innerHTML = `
-          <td colspan="8" class="px-4 py-6 text-center text-sm text-gray-500">
+          <td colspan="9" class="px-4 py-6 text-center text-sm text-gray-500">
             No uploaded documents available.
           </td>
         `;
@@ -6197,9 +6389,136 @@
         rotateRight();
     }
 
-    function selectIndexedFileTemp(fileId, skipWarning = false) {
+    /*
+     | Registry check (user, 2026-11-16: "fix the scan upload for the ST"). Same rules as the
+     | Blind Scan page and the server (App\Support\RegistrySeries, which refuses the upload anyway):
+     |   block  a dedicated-series number (ST-, SLTR-, DCIV-, SIT-, Survey, KANGIS) picked for another
+     |          series registry: its scans go to its own registry (offered as a switch).
+     |   warn   a Lands number picked for a dedicated-series registry: the user confirms.
+     | Cadastral, Secret, Deeds and Physical Planning are never checked.
+     */
+    const SERIES_REGISTRY_NAMES = { LANDS: 'Lands Registry', SIT: 'SIT Registry', ST: 'ST Registry', SLTR: 'SLTR Registry', DCIV: 'DCIV Registry', GKN: 'Survey Registry', KANGIS: 'KANGIS Registry' };
+    function expectedRegistryCode(fileNumber) {
+        const f = String(fileNumber || '').trim().toUpperCase();
+        if (!f) return null;
+        if (f.startsWith('ST-')) return 'ST';
+        if (f.startsWith('DCIV-') || f.startsWith('DCIV/')) return 'DCIV';
+        if (f.startsWith('SLTR-') || f.startsWith('SLTR/')) return 'SLTR';
+        if (f.startsWith('SIT-') || f.startsWith('SIT/')) return 'SIT';
+        if (/^(GKN[-\/ ]|LPKN[-\/ ]|LPPL-|RDKN-|MISC KN)/.test(f)) return 'GKN';
+        if (/^(KNML|MLKN|MNKL|KNGP)/.test(f)) return 'KANGIS';
+        if (/^(RES[-\/]|COM[-\/]|IND[-\/]|AG[-\/]|MISC[-\/]|CON-(RES|COM|IND|AG|MISC))/.test(f)) return 'LANDS';
+        return null;
+    }
+    function scanRegistryMismatch(fileNumber, registryName) {
+        const expected = expectedRegistryCode(fileNumber);
+        const chosen = Object.keys(SERIES_REGISTRY_NAMES).find(code => SERIES_REGISTRY_NAMES[code] === registryName) || null;
+        if (!expected || !chosen || expected === chosen) return null;
+        if (expected === 'SIT') {
+            // SIT files are kept under Land (user, 2026-11-15).
+            if (chosen === 'LANDS' || chosen === 'SIT') return null;
+            return { level: 'block', expectedName: SERIES_REGISTRY_NAMES.LANDS, chosenName: registryName };
+        }
+        return { level: expected === 'LANDS' ? 'warn' : 'block', expectedName: SERIES_REGISTRY_NAMES[expected], chosenName: registryName };
+    }
+    function registryConfirmKey(fileNumber, registryName) {
+        return String(fileNumber || '').trim().toUpperCase() + '|' + (registryName || '');
+    }
+    function currentScanRegistry() {
+        return elements.blindScanRegistry?.value || blindScanElements.registry?.value || '';
+    }
+    function isScanRegistryConfirmed(fileNumber) {
+        return state.registryConfirmedKey === registryConfirmKey(fileNumber, currentScanRegistry());
+    }
+    function scanRegistryHasOption(registryName) {
+        const select = blindScanElements.registry || elements.blindScanRegistry;
+        return Boolean(select) && [...select.options].some(o => o.value === registryName);
+    }
+    function switchScanRegistry(registryName) {
+        const select = blindScanElements.registry || elements.blindScanRegistry;
+        if (!scanRegistryHasOption(registryName)) return false;
+        select.value = registryName;
+        select.dispatchEvent(new Event('change'));
+        return true;
+    }
+    /** Resolves true when the file may go into the picked registry (after a switch or a confirm). */
+    async function ensureRegistryFits(fileNumber, { allowSwitch = true } = {}) {
+        const registryName = currentScanRegistry();
+        const mismatch = scanRegistryMismatch(fileNumber, registryName);
+        if (!mismatch || (mismatch.level === 'warn' && isScanRegistryConfirmed(fileNumber))) {
+            return true;
+        }
+        const canSwitch = allowSwitch && scanRegistryHasOption(mismatch.expectedName);
+        const text = mismatch.level === 'block'
+            ? `${fileNumber} is a ${mismatch.expectedName} file number, so its scans cannot go into the ${mismatch.chosenName}.`
+                + (canSwitch ? '' : ` Choose the ${mismatch.expectedName} and select the file again.`)
+            : `${fileNumber} is a ${mismatch.expectedName} file number but the ${mismatch.chosenName} was picked. Confirm the physical file is kept in the ${mismatch.chosenName}, or upload it to the ${mismatch.expectedName}.`;
+
+        let choice = 'cancel';
+        if (typeof Swal !== 'undefined') {
+            const result = await Swal.fire({
+                title: mismatch.level === 'block' ? 'Wrong registry' : 'Check the registry',
+                text,
+                icon: mismatch.level === 'block' ? 'error' : 'warning',
+                showConfirmButton: mismatch.level === 'warn' || canSwitch,
+                confirmButtonText: mismatch.level === 'warn' ? `Keep in ${mismatch.chosenName}` : `Upload to ${mismatch.expectedName}`,
+                showDenyButton: mismatch.level === 'warn' && canSwitch,
+                denyButtonText: `Upload to ${mismatch.expectedName}`,
+                showCancelButton: true,
+                cancelButtonText: 'Cancel',
+                reverseButtons: true
+            });
+            if (result.isConfirmed) choice = mismatch.level === 'warn' ? 'keep' : 'switch';
+            else if (result.isDenied) choice = 'switch';
+        } else if (mismatch.level === 'warn') {
+            choice = confirm(`${text}\n\nOK = keep in ${mismatch.chosenName}`) ? 'keep' : 'cancel';
+        } else if (canSwitch) {
+            choice = confirm(`${text}\n\nOK = upload to ${mismatch.expectedName}`) ? 'switch' : 'cancel';
+        } else {
+            alert(text);
+        }
+
+        if (choice === 'keep') {
+            state.registryConfirmedKey = registryConfirmKey(fileNumber, registryName);
+            return true;
+        }
+        if (choice === 'switch') {
+            return switchScanRegistry(mismatch.expectedName);
+        }
+        return false;
+    }
+    function resetSmartFileSelection() {
+        const selectElement = elements.globalSelectedFileNoSelect;
+        if (selectElement) {
+            if (typeof $ !== 'undefined' && typeof $.fn.select2 !== 'undefined' && $(selectElement).data('select2')) {
+                $(selectElement).val(null).trigger('change');
+            } else {
+                selectElement.value = '';
+            }
+        }
+        clearIndexedFileSelection();
+        renderIndexedFiles();
+    }
+
+    function selectIndexedFileTemp(fileId, skipWarning = false, skipRegistryCheck = false) {
         const normalizedId = String(fileId);
         const selectedFile = findIndexedFileById(normalizedId);
+
+        // The registry must fit the file number before anything else (2026-11-16).
+        if (!skipRegistryCheck && selectedFile) {
+            const mismatch = scanRegistryMismatch(selectedFile.fileNumber, currentScanRegistry());
+            if (mismatch && !(mismatch.level === 'warn' && isScanRegistryConfirmed(selectedFile.fileNumber))) {
+                ensureRegistryFits(selectedFile.fileNumber).then((ok) => {
+                    if (ok) {
+                        selectIndexedFileTemp(fileId, skipWarning, true);
+                        renderIndexedFiles();
+                    } else {
+                        resetSmartFileSelection();
+                    }
+                });
+                return;
+            }
+        }
 
         // Check if the file already has uploads and show warning if not skipped
         if (!skipWarning && selectedFile && selectedFile.has_scans) {
@@ -6217,7 +6536,7 @@
                 }).then((result) => {
                     if (result.isConfirmed) {
                         // Re-run this function but skip the warning to proceed with selection
-                        selectIndexedFileTemp(fileId, true);
+                        selectIndexedFileTemp(fileId, true, true);
                         renderIndexedFiles();
                     } else {
                         // Reset selection if canceled
@@ -6624,6 +6943,30 @@
         await loadSelectedFilePagePreview();
     }
 
+    /**
+     * Blind scan found no new pages for the file, usually because they were
+     * already uploaded. A warning only: the operator carries on uploading more.
+     */
+    function warnNoNewBlindScanPages(selectedFile) {
+        const fileNumber = selectedFile?.fileNumber || 'this file';
+        const existing = Number(selectedFile?.scans_count) || 0;
+        const pages = (state.uploadDocuments || []).length;
+        const message = [
+            existing
+                ? `${fileNumber} already has ${existing} uploaded document(s), and its blind-scan folder has no new pages.`
+                : `No blind-scan pages were found for ${fileNumber}.`,
+            pages
+                ? `The ${pages} page(s) already added will be uploaded to the file.`
+                : 'Add pages on the upload screen (browse or drop files), or use Browse Large-Format Scans.'
+        ].join(' ');
+
+        if (typeof Swal !== 'undefined') {
+            Swal.fire({ icon: 'warning', title: 'No new blind-scan pages', text: message });
+        } else {
+            alert(message);
+        }
+    }
+
     function selectIndexedFile() {
         const selectedFile = findIndexedFileById(state.selectedIndexedFile);
 
@@ -6646,26 +6989,22 @@
                 return;
             }
 
-            if (state.blindScan.error) {
-                alert(state.blindScan.error);
-                return;
-            }
-
-            if (!state.blindScan.files.length) {
-                alert('No blind scan documents were found for this file number.');
-                return;
-            }
-
-            // "Next" in the Blind Scan dialog is what stages the files.
-            // If the operator confirmed without going through it, stage them here
-            // rather than losing their selection.
-            if (!(state.blindScan.stagedFiles || []).length) {
+            if (state.blindScan.error || !state.blindScan.files.length) {
+                // Nothing new in the blind-scan folder: warn, don't block. Pages
+                // already added (LF scans) carry on, and the upload screen
+                // accepts files from this workstation.
+                closeBlindScanModal();
+                warnNoNewBlindScanPages(selectedFile);
+            } else if (!(state.blindScan.stagedFiles || []).length) {
+                // "Next" in the Blind Scan dialog is what stages the files.
+                // If the operator confirmed without going through it, stage them here
+                // rather than losing their selection.
                 stageBlindScanFiles();
                 return;
+            } else {
+                // Confirmed: only now do the staged pages reach the upload screen.
+                commitStagedBlindScanFiles();
             }
-
-            // Confirmed: only now do the staged pages reach the upload screen.
-            commitStagedBlindScanFiles();
         }
 
         state.showFileSelector = false;
@@ -7018,7 +7357,49 @@
             });
         }
 
+        // Survey Registry (2026-10-30): the file comes from the global file number selector (GKN / CO), since CO
+        // files are not in file_indexings; the server indexes a Survey file the first time it is picked.
+        function toggleSurveyPicker() {
+            const isSurvey = (blindScanElements.registry?.value || '') === 'Survey Registry';
+            document.getElementById('survey-file-picker')?.classList.toggle('hidden', !isSurvey);
+            document.getElementById('smart-fileno-selector-box')?.classList.toggle('hidden', isSurvey);
+        }
+
+        function openSurveyFilePicker() {
+            if (!window.GlobalFileNoModal) { alert('The file number selector is not available on this page.'); return; }
+            window.GlobalFileNoModal.open({
+                allowedTabs: ['gkn', 'co'],
+                initialTab: 'co',
+                callback: async (picked) => {
+                    const fileNumber = picked?.fileNumber;
+                    if (!fileNumber) return;
+                    try {
+                        const response = await fetch(surveyFileEndpoint, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', ...(state.csrfToken ? { 'X-CSRF-TOKEN': state.csrfToken } : {}) },
+                            body: JSON.stringify({ file_number: fileNumber }),
+                        });
+                        const data = await response.json().catch(() => ({}));
+                        if (!response.ok || !data.success || !data.file) {
+                            alert(data.message || 'This file could not be prepared for upload.');
+                            return;
+                        }
+                        indexedFiles = indexedFiles.filter(f => String(f.id) !== String(data.file.id));
+                        indexedFiles.unshift(data.file);
+                        selectIndexedFileTemp(String(data.file.id));
+                        renderIndexedFiles();
+                    } catch (error) {
+                        alert('This file could not be prepared for upload: ' + error.message);
+                    }
+                },
+            });
+        }
+
+        document.getElementById('survey-file-picker-btn')?.addEventListener('click', openSurveyFilePicker);
+        toggleSurveyPicker();
+
         if (blindScanElements.registry) {
+            blindScanElements.registry.addEventListener('change', toggleSurveyPicker);
             blindScanElements.registry.addEventListener('change', () => {
                 if (elements.globalSelectedFileNoSelect) {
                     const hasRegistry = Boolean(blindScanElements.registry.value);
@@ -7039,6 +7420,9 @@
         }
 
         initializeSmartFileNumberSelector();
+        blindScanElements.registry?.addEventListener('change', syncSmartSearchBy);
+        document.querySelectorAll('input[name="smart-search-by"]').forEach((radio) => radio.addEventListener('change', updateSmartSearchPlaceholder));
+        syncSmartSearchBy();
 
         // "Next" — stages the discovered files and shows them in Preview.
         if (blindScanElements.transferBtn) {

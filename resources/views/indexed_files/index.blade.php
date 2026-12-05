@@ -20,6 +20,8 @@
              */
             $hasSuperRole = $user && $user->isSuperAdmin();
             $canIndexFiles = $hasSuperRole || ($user && $user->canDo('Indexing', 'create'));
+            // Move to NR's route needs EDMS Update create; Reassign FileNo follows it.
+            $canManageScans = $hasSuperRole || ($user && $user->canDo('EDMS Update', 'create'));
         @endphp
 
         <div class="p-6 space-y-8 max-w-7xl mx-auto">
@@ -349,6 +351,10 @@
                                                 data-sort="created_at">Indexed Date</th>
                                             <th class="px-4 py-3 text-left font-semibold text-gray-700 text-xs uppercase tracking-wide"
                                                 data-sort="created_at">Indexed By</th>
+                                            <th class="px-4 py-3 text-left font-semibold text-gray-700 text-xs uppercase tracking-wide">
+                                                Updated By</th>
+                                            <th class="px-4 py-3 text-left font-semibold text-gray-700 text-xs uppercase tracking-wide">
+                                                Updated Date</th>
                                             <th class="px-4 py-3 text-left font-semibold text-gray-700 text-xs uppercase tracking-wide"
                                                 data-sort="tp_no">TP No</th>
                                             <th class="px-4 py-3 text-left font-semibold text-gray-700 text-xs uppercase tracking-wide"
@@ -379,7 +385,7 @@
                                     </thead>
                                     <tbody class="divide-y divide-gray-100" id="indexed-files-tbody">
                                         <tr class="text-center py-8">
-                                            <td colspan="25" class="text-gray-500 py-8">
+                                            <td colspan="27" class="text-gray-500 py-8">
                                                 <i data-lucide="loader" class="h-5 w-5 animate-spin inline-block"></i>
                                                 Loading...
                                             </td>
@@ -525,6 +531,11 @@
 
     @include('components.global-fileno-modal')
 
+    {{-- Move to NR and Reassign FileNo on the scanned-file viewer card. --}}
+    @if($canManageScans)
+        @include('indexed_files.partials.scan_action_dialogs')
+    @endif
+
     <div id="location-map-modal" class="fixed inset-0 z-50 hidden overflow-y-auto">
         <div class="fixed inset-0 bg-slate-900/70 backdrop-blur-sm"></div>
         <div class="relative mx-auto my-8 w-full max-w-5xl px-4">
@@ -586,6 +597,7 @@
 
     @push('styles')
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="{{ asset('css/record-state-versions.css') }}?v={{ @filemtime(public_path('css/record-state-versions.css')) }}">
     @endpush
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -599,10 +611,19 @@
     {{-- The File Snapshot card, reused by the action menu's "View Details" item so
          it shows the same card the indexing form shows after a save. --}}
     <script src="{{ asset('js/fileindexing/file-snapshot-card.js') }}?v={{ @filemtime(public_path('js/fileindexing/file-snapshot-card.js')) }}"></script>
+    {{-- Scanned-page viewer for the View Files link and the action menu's "View Scanned File"
+         (opens the Blind Scan folder; same viewer as Create File Index and Legal Search). --}}
+    <script>window.KLAES_SCAN_PAGES_URL = @json(route('scan-check.pages'));</script>
+    <script src="{{ asset('js/scanning/scan-viewer.js') }}?v={{ @filemtime(public_path('js/scanning/scan-viewer.js')) }}"></script>
 
     <script>
         window.indexedFilesConfig = {
             tableVariant: 'main',
+            // Record State Versions: the Version column and the earlier versions under an edited row.
+            recordVersionsUrlTemplate: @json(url('api/indexed-files/versions/__ID__')),
+            // Open Folio (the VFS) in place of View Scanned File (Kunle, 2026-11-14).
+            folioUrlTemplate: @json(url('vfs/folios/__ID__')),
+            scanCheckUrl: @json(route('scan-check.check')),
             listUrl: @json(route('indexed-files.api.list')),
             viewListUrl: @json(route('indexed-files.api.view-list')),
             filterOptionsUrl: @json(route('indexed-files.api.filter-options')),
@@ -619,8 +640,11 @@
             canEdit: @json($user && $user->canDo('Indexing', 'edit')),
             canDelete: @json($user && $user->canDo('Indexing', 'delete')),
             canPrint: @json($user && $user->canDo('Indexing', 'print')),
+            canManageScans: @json($canManageScans),
             // "Move to Indexing Duplicates" is hidden unless assign_role is Supper Admin.
             canMoveToIndexingDuplicates: @json($hasSuperRole),
+            // Move Transaction: same gate; MovedTransactionController re-checks.
+            canMoveTransactions: @json($hasSuperRole),
             // Master Delete: same gate, same reason — it erases the record from the
             // live tables with no archive behind it. IndexedFileTableController
             // re-checks the role; hiding the entry here is only a courtesy.
@@ -1106,6 +1130,7 @@
 
 
 
+    <script src="{{ asset('js/related-temp-expand.js') }}?v={{ @filemtime(public_path('js/related-temp-expand.js')) }}"></script>
     <script type="module" src="{{ asset('js/indexed-files/index.js') }}?v={{ filemtime(public_path('js/indexed-files/index.js')) }}"></script>
     <script type="module" src="{{ asset('js/indexed-files/view-indexing.js') }}?v={{ filemtime(public_path('js/indexed-files/view-indexing.js')) }}"></script>
 @endsection

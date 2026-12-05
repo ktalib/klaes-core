@@ -97,6 +97,18 @@ class FilearchiveController extends Controller
                 'icon' => 'layers',
                 'text_muted' => 'text-emerald-100',
             ],
+            'st' => [
+                'title' => 'ST',
+                'bg' => 'bg-gradient-to-r from-teal-600 via-teal-500 to-teal-700',
+                'icon' => 'building',
+                'text_muted' => 'text-teal-100',
+            ],
+            'survey' => [
+                'title' => 'SURVEY',
+                'bg' => 'bg-gradient-to-r from-pink-600 via-pink-500 to-pink-700',
+                'icon' => 'compass',
+                'text_muted' => 'text-pink-100',
+            ],
         ];
 
         return $themes[$normalized] ?? null;
@@ -138,6 +150,7 @@ class FilearchiveController extends Controller
                 'missing' => \App\Models\MissingFile::where('status', '!=', \App\Models\MissingFile::STATUS_FOUND)->count(),
             ];
             $activeStatusFilter = null;
+            $surveySections = $completedFiles->storage_sections ?? null;
 
             return view('filearchive.index', compact(
                 'PageTitle',
@@ -149,7 +162,8 @@ class FilearchiveController extends Controller
                 'yearOptions',
                 'registryOptions',
                 'statusCounts',
-                'activeStatusFilter'
+                'activeStatusFilter',
+                'surveySections'
             ));
         }
 
@@ -193,18 +207,13 @@ class FilearchiveController extends Controller
             ->orderBy('updated_at', 'desc');
 
         if (!$isStorageDemoMode) {
-            // Default behavior: only files where ALL scans are typed
-            $completedFiles->whereHas('pagetypings')
-                ->whereHas('scannings')
-                ->whereRaw(
-                    '(SELECT COUNT(*) FROM pagetypings WHERE pagetypings.file_indexing_id = file_indexings.id) >= '
-                    . '(SELECT COUNT(*) FROM scannings WHERE scannings.file_indexing_id = file_indexings.id)'
-                );
+            // Default behavior: only files where ALL scans are typed (ST: every scanned file)
+            $this->applyArchiveScope($completedFiles, $module);
         }
 
         // Apply registry/module filter (e.g. ?url=kangis => only KANGIS Registry files)
         if ($module !== '') {
-            $completedFiles->where('registry', 'like', '%' . $module . '%');
+            $this->whereModuleRegistry($completedFiles, $module);
         }
 
         // Apply search filters if provided
@@ -212,7 +221,12 @@ class FilearchiveController extends Controller
             $search = $request->get('search');
             $field = $request->get('field', 'all');
 
-            $completedFiles->where(function ($query) use ($search, $field) {
+            // An ST file number also finds its Land File, Primary ST and Unit(s) (CR-11112026-2 item 15).
+            $stFamily = in_array($field, ['all', 'fileNumber'], true) ? app(\App\Services\Vfs\StFamily::class)->numbers($search) : [];
+            $completedFiles->where(function ($query) use ($search, $field, $stFamily) {
+                if ($stFamily) {
+                    $query->orWhereIn('file_number', $stFamily);
+                }
                 if ($field === 'all' || $field === 'fileName') {
                     $query->orWhere('file_title', 'like', "%{$search}%");
                 }
@@ -369,6 +383,14 @@ class FilearchiveController extends Controller
                     WHEN '3' THEN 3
                     ELSE 4
                 END ASC,
+                -- Registry 1 has multiple file series; keep RES before COM within its year.
+                CASE
+                    WHEN file_number LIKE 'RES-%' THEN 1
+                    WHEN file_number LIKE 'COM-%' THEN 2
+                    WHEN file_number LIKE 'IND-%' THEN 3
+                    WHEN file_number LIKE 'AG-%' THEN 4
+                    ELSE 5
+                END ASC,
                 " . self::fileNumberOrderSql('ASC'));
                 break;
             case 'year_desc':
@@ -469,23 +491,20 @@ class FilearchiveController extends Controller
         $stats = Cache::remember($statsCacheKey, 300, function () use ($module, $isStorageDemoMode) {
             $statsBase = FileIndexing::query();
             if (!$isStorageDemoMode) {
-                $statsBase->whereHas('pagetypings')
-                    ->whereHas('scannings')
-                    ->whereRaw(
-                        '(SELECT COUNT(*) FROM pagetypings WHERE pagetypings.file_indexing_id = file_indexings.id) >= '
-                        . '(SELECT COUNT(*) FROM scannings WHERE scannings.file_indexing_id = file_indexings.id)'
-                    );
+                $this->applyArchiveScope($statsBase, $module);
             }
             if ($module !== '') {
-                $statsBase = $statsBase->where('registry', 'like', '%' . $module . '%');
+                $statsBase = $this->whereModuleRegistry($statsBase, $module);
             }
             return [
                 'total_archived' => (clone $statsBase)->count(),
                 'recently_added' => (clone $statsBase)
                     ->where('updated_at', '>=', now()->subDays(30))->count(),
-                'total_pages' => $module !== ''
-                    ? PageTyping::whereHas('fileIndexing', fn($q) => $q->where('registry', 'like', '%' . $module . '%'))->count()
-                    : PageTyping::count(),
+                'total_pages' => $this->isStModule($module)
+                    ? Scanning::whereHas('fileIndexing', fn($q) => $this->whereModuleRegistry($q, $module))->count()
+                    : ($module !== ''
+                    ? PageTyping::whereHas('fileIndexing', fn($q) => $this->whereModuleRegistry($q, $module))->count()
+                    : PageTyping::count()),
                 'storage_used' => $this->calculateStorageUsed($module),
             ];
         });
@@ -860,16 +879,214 @@ class FilearchiveController extends Controller
             ];
         });
 
+        // ST lists scanned files before they are typed (user, 2026-11-16), so its viewer also shows the
+        // scans no page points at yet, after the typed pages, and opens with the file's Commissioning
+        // Sheet and LGA Confirmation Sheet, drawn read-only as the VFS Commissioning folder draws them.
+        if ($this->isStModule($module) && ($pageTypeFilter === null || $pageTypeFilter === '')) {
+            $pages = collect($this->stSystemPages($file))
+                ->concat($pages)
+                ->concat($this->untypedScanPages($file, $resolveMedia, count($pages)))
+                ->map(fn (array $page) => $this->stPreviewable($page, $file))
+                // A page whose scan is truly gone is left out for now (user, 2026-11-16).
+                ->filter()
+                ->values();
+        }
+
         return response()->json([
             'success' => true,
             'file' => [
                 'id' => $file->id,
                 'file_number' => $file->file_number,
                 'file_title' => $file->file_title,
-                'total_pages' => $file->pagetypings->count()
+                'total_pages' => count($pages)
             ],
             'pages' => $pages
         ]);
+    }
+
+    /**
+     * ST viewer pages must preview in any browser (user, 2026-11-16, ST presentation). Scan links
+     * were absolute http:// URLs from APP_URL, which an https page blocks in the PDF frame (images
+     * are upgraded, so only the PDFs failed). Every scan page now goes through the same-site
+     * scan-preview route: a single-picture PDF shows as its JPEG, anything else streams inline.
+     * Null when the scan is nowhere on disk, so the page is left out.
+     */
+    private function stPreviewable(array $page, FileIndexing $file): ?array
+    {
+        if (!empty($page['is_system'])) {
+            return $page;
+        }
+        $scan = !empty($page['scanning_id']) ? Scanning::find($page['scanning_id']) : null;
+        $source = $scan ? $this->stScanSource($scan, $file) : null;
+        if ($source === null) {
+            return null;
+        }
+
+        $url = route('filearchive.scan-preview', ['scanning' => $scan->id], false);
+        $extension = strtolower(pathinfo($source, PATHINFO_EXTENSION));
+        $asImage = $extension !== 'pdf' || $this->singleJpegInPdf($this->paths->absolute($source)) !== null;
+
+        return array_merge($page, [
+            'viewer_url' => $url,
+            'thumbnail_url' => $asImage ? $url : null,
+            'media_type' => $asImage ? 'image' : 'pdf',
+            'pdf_page_number' => $asImage ? null : 1,
+            'is_broken' => false,
+            // Edits write to the typed page's own file, which the preview may not be.
+            'is_editable' => false,
+        ]);
+    }
+
+    /**
+     * Where an ST scan is on disk (public-disk relative), or null. A typed page whose PAGETYPING
+     * copy is gone falls back to the original Scan Upload file it was typed from:
+     * SCAN_UPLOAD/{file}/{file}_{display_order + 1}, e.g. ST-MIXED-2026-2's front cover.
+     */
+    private function stScanSource(Scanning $scan, FileIndexing $file): ?string
+    {
+        $found = $this->paths->resolveRelative($scan->document_path, $this->paths->contextFromScanning($scan, $file));
+        if ($found) {
+            return $found;
+        }
+
+        $number = trim((string) $file->file_number);
+        if ($number === '') {
+            return null;
+        }
+        $stem = 'EDMS/SCAN_UPLOAD/' . $number . '/' . $number . '_' . str_pad((string) (((int) $scan->display_order) + 1), 4, '0', STR_PAD_LEFT);
+        foreach (['pdf', 'jpg', 'jpeg', 'png'] as $extension) {
+            if (Storage::disk('public')->exists($stem . '.' . $extension)) {
+                return $stem . '.' . $extension;
+            }
+        }
+
+        return null;
+    }
+
+    /** The JPEG bytes when a PDF is one embedded JPEG picture (a scanner's PDF), else null. */
+    private function singleJpegInPdf(string $absolutePath): ?string
+    {
+        $data = @file_get_contents($absolutePath);
+        if ($data === false || preg_match_all('#/Subtype\s*/Image#', $data) !== 1 || strpos($data, '/DCTDecode') === false) {
+            return null;
+        }
+        $start = strpos($data, "\xFF\xD8\xFF");
+        $end = strrpos($data, "\xFF\xD9");
+        if ($start === false || $end === false || $end <= $start) {
+            return null;
+        }
+
+        return substr($data, $start, $end - $start + 2);
+    }
+
+    /** Same-site preview of an ST scan: see stPreviewable(). */
+    public function scanPreview(Scanning $scanning)
+    {
+        $file = FileIndexing::find($scanning->file_indexing_id);
+        abort_unless($file, 404);
+        $source = $this->stScanSource($scanning, $file);
+        abort_unless($source, 404);
+
+        $absolute = $this->paths->absolute($source);
+        $headers = ['Cache-Control' => 'private, max-age=3600', 'X-Frame-Options' => 'SAMEORIGIN'];
+        if (strtolower(pathinfo($source, PATHINFO_EXTENSION)) === 'pdf') {
+            $jpeg = $this->singleJpegInPdf($absolute);
+            if ($jpeg !== null) {
+                return response($jpeg, 200, $headers + ['Content-Type' => 'image/jpeg']);
+            }
+
+            return response()->file($absolute, $headers + [
+                'Content-Type' => 'application/pdf',
+                'Content-Disposition' => 'inline; filename="' . basename($absolute) . '"',
+            ]);
+        }
+
+        return response()->file($absolute, $headers);
+    }
+
+    /** The Commissioning Sheet / LGA Confirmation Sheet the file has been issued, as viewer pages. */
+    private function stSystemPages(FileIndexing $file): array
+    {
+        $docs = app(\App\Services\Vfs\VfsFolioPresenter::class)->systemDocuments($file);
+
+        return collect($docs)->filter(fn (array $doc) => $doc['available'])->values()
+            ->map(fn (array $doc) => $this->viewerOnlyPage([
+                'page_code' => $doc['title'],
+                'page_type' => ['id' => null, 'name' => 'Commissioning', 'code' => 'SYS'],
+                'viewer_url' => route('vfs.system-document', ['fileIndexing' => $file->id, 'key' => $doc['key']], false),
+                'media_type' => 'document',
+                'created_at' => $doc['date'] ? Carbon::parse($doc['date'])->format('Y-m-d H:i:s') : null,
+                'is_system' => true,
+            ]))->all();
+    }
+
+    /** Scans of the file that no typed page points at yet, as viewer pages. */
+    private function untypedScanPages(FileIndexing $file, \Closure $resolveMedia, int $typedCount): array
+    {
+        $typedScanIds = PageTyping::where('file_indexing_id', $file->id)->whereNotNull('scanning_id')
+            ->pluck('scanning_id')->map(fn ($id) => (int) $id)->all();
+
+        return Scanning::where('file_indexing_id', $file->id)
+            ->whereNotIn('id', $typedScanIds ?: [0])
+            ->orderBy('display_order')->orderBy('id')
+            ->get(['id', 'file_indexing_id', 'document_path', 'display_order', 'original_filename', 'document_type', 'created_at'])
+            ->values()
+            ->map(function (Scanning $scan, int $i) use ($file, $resolveMedia, $typedCount) {
+                $media = $resolveMedia($scan->document_path, $this->paths->contextFromScanning($scan, $file));
+
+                return $this->viewerOnlyPage([
+                    'page_number' => $typedCount + $i + 1,
+                    'page_code' => 'Scan ' . ($i + 1),
+                    'viewer_url' => $media['viewer_url'] ?? null,
+                    'thumbnail_url' => $media['thumbnail_url'] ?? null,
+                    'media_type' => $media['media_type'] ?? 'document',
+                    // A PDF scan opens at its first page; it is not one page of a typed PDF.
+                    'pdf_page_number' => 1,
+                    'scanning_id' => $scan->id,
+                    'scanning_display_order' => $scan->display_order,
+                    'scanning_original_filename' => $scan->original_filename,
+                    'scanning_document_type' => $scan->document_type,
+                    'scanning_document_path' => $scan->document_path,
+                    'is_broken' => empty($media['viewer_url']),
+                    'created_at' => optional($scan->created_at)->format('Y-m-d H:i:s'),
+                ]);
+            })->all();
+    }
+
+    /** A viewer page with no typed page behind it: shown, never QC'd or edited. */
+    private function viewerOnlyPage(array $page): array
+    {
+        return array_merge([
+            'pagetyping_id' => null,
+            'page_number' => null,
+            'page_type' => null,
+            'page_subtype' => null,
+            'page_code' => null,
+            'definition' => null,
+            'definition_code' => null,
+            'serial_number' => null,
+            'cover_type' => null,
+            'typed_by' => null,
+            'viewer_url' => null,
+            'thumbnail_url' => null,
+            'media_type' => 'document',
+            'media_source' => null,
+            'pdf_page_number' => null,
+            'scanning_id' => null,
+            'scanning_display_order' => null,
+            'scanning_original_filename' => null,
+            'scanning_document_type' => null,
+            'scanning_document_path' => null,
+            'is_editable' => false,
+            'is_broken' => false,
+            'is_untyped' => true,
+            'qc_status' => null,
+            'qc_reviewed_by' => null,
+            'qc_reviewed_at' => null,
+            'qc_override_note' => null,
+            'has_qc_issues' => false,
+            'created_at' => null,
+        ], $page);
     }
 
     /**
@@ -1297,6 +1514,104 @@ class FilearchiveController extends Controller
     }
 
     /**
+     * What "Delete File" would remove for one Doc-WARE card (Super Admin only).
+     * $id is a file_indexings id, or a storage-demo-* card id on the
+     * folder-listed archives.
+     */
+    public function deletePreview(Request $request, $id, \App\Services\Edms\EdmsFileDeletionService $deletions)
+    {
+        [$file, $folders, $fileNumber] = $this->resolveDeletionTarget((string) $id, (string) $request->get('url', ''));
+        if (!$file && !$folders) {
+            return response()->json(['success' => false, 'message' => 'File could not be resolved.'], 404);
+        }
+
+        $preview = $deletions->preview($file, $folders, $fileNumber);
+        unset($preview['scanning_ids'], $preview['pagetyping_ids']);
+
+        return response()->json(['success' => true, 'preview' => $preview]);
+    }
+
+    /**
+     * Doc-WARE "Delete File" (Super Admin only, route-gated by super.admin).
+     * Documents are moved to the EDMS trash with a manifest, never unlinked.
+     */
+    public function delete(Request $request, $id, \App\Services\Edms\EdmsFileDeletionService $deletions)
+    {
+        $data = $request->validate([
+            'reason' => 'required|string|min:5|max:1000',
+            'confirm_file_number' => 'required|string|max:255',
+        ]);
+
+        $module = (string) $request->get('url', '');
+        [$file, $folders, $fileNumber] = $this->resolveDeletionTarget((string) $id, $module);
+        if (!$file && !$folders) {
+            return response()->json(['success' => false, 'message' => 'File could not be resolved.'], 404);
+        }
+
+        $expected = $file ? $file->file_number : $fileNumber;
+        if (strcasecmp(trim($data['confirm_file_number']), trim((string) $expected)) !== 0) {
+            return response()->json([
+                'success' => false,
+                'message' => 'The file number you typed does not match ' . $expected . '.',
+            ], 422);
+        }
+
+        try {
+            $result = $deletions->delete($file, trim($data['reason']), (int) Auth::id(), $folders, $fileNumber);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            Log::error('Doc-WARE delete failed', ['id' => $id, 'error' => $e->getMessage()]);
+
+            return response()->json(['success' => false, 'message' => 'Delete failed: ' . $e->getMessage()], 500);
+        }
+
+        foreach (['kangis', 'sltr', 'dciv', 'cadastral'] as $listing) {
+            self::bustFolderIndexCache($listing);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => sprintf(
+                '%s deleted: %d scan(s), %d typed page(s), %d file(s) moved to the EDMS trash.',
+                $expected,
+                $result['counts']['scannings'],
+                $result['counts']['pagetypings'],
+                $result['files_moved']
+            ),
+        ]);
+    }
+
+    /**
+     * @return array{0: ?FileIndexing, 1: string[], 2: ?string} the indexing row,
+     *         any card folder to sweep, and the file number shown on the card
+     */
+    private function resolveDeletionTarget(string $id, string $module): array
+    {
+        if (ctype_digit($id)) {
+            $file = FileIndexing::on('sqlsrv')->find((int) $id);
+
+            return [$file, [], $file ? $file->file_number : null];
+        }
+
+        if (!str_starts_with($id, 'storage-demo-')) {
+            return [null, [], null];
+        }
+
+        $folder = $this->decodeStorageDemoPath($id, $module);
+        if (!$folder || !$this->isStorageDemoDirectory($folder, $module)) {
+            return [null, [], null];
+        }
+
+        // The card is a folder named after the file number; if that number is
+        // indexed, its scans and typed pages go with the folder.
+        $fileNumber = strtoupper(basename($folder));
+        $file = FileIndexing::on('sqlsrv')->where('file_number', basename($folder))->first();
+
+        return [$file, [$folder], $file ? $file->file_number : $fileNumber];
+    }
+
+    /**
      * Printable File Movement History sheet for a file, populated from the
      * file tracker module's movement_log (all trackers ever opened for the
      * file number, so previously logged-out files keep their full history).
@@ -1620,12 +1935,7 @@ class FilearchiveController extends Controller
      */
     public function search(Request $request)
     {
-        $query = FileIndexing::whereHas('pagetypings')
-            ->whereHas('scannings')
-            ->whereRaw(
-                '(SELECT COUNT(*) FROM pagetypings WHERE pagetypings.file_indexing_id = file_indexings.id) >= '
-                . '(SELECT COUNT(*) FROM scannings WHERE scannings.file_indexing_id = file_indexings.id)'
-            )
+        $query = $this->applyArchiveScope(FileIndexing::query(), (string) $request->get('url', ''))
             ->with([
                 'pagetypings.typedBy',
                 'scannings',
@@ -1650,14 +1960,20 @@ class FilearchiveController extends Controller
         }
 
         if ($module !== '') {
-            $query->where('registry', 'like', '%' . $module . '%');
+            $this->whereModuleRegistry($query, $module);
         }
 
         // Apply filters
         if ($request->filled('search')) {
             $search = $request->get('search');
-            $query->where(function ($q) use ($search) {
-                $q->where('file_title', 'like', "%{$search}%")
+            // An ST file number also finds its Land File, Primary ST and Unit(s); an SUA only itself
+            // (CR-11112026-2 item 15, user 2026-11-12).
+            $stFamily = app(\App\Services\Vfs\StFamily::class)->numbers($search);
+            $query->where(function ($q) use ($search, $stFamily) {
+                if ($stFamily) {
+                    $q->whereIn('file_number', $stFamily);
+                }
+                $q->orWhere('file_title', 'like', "%{$search}%")
                     ->orWhere('file_number', 'like', "%{$search}%")
                     ->orWhereHas('pagetypings', function ($subQ) use ($search) {
                         $subQ->where('page_type', 'like', "%{$search}%");
@@ -1703,7 +2019,7 @@ class FilearchiveController extends Controller
 
         if ($module !== '') {
             $query->whereHas('fileIndexing', function ($q) use ($module) {
-                $q->where('registry', 'like', '%' . $module . '%');
+                $this->whereModuleRegistry($q, $module);
             });
         }
 
@@ -1729,9 +2045,47 @@ class FilearchiveController extends Controller
         return number_format($value, $power === 0 ? 0 : 1) . ' ' . $units[$power];
     }
 
+    /**
+     * Narrows to the registry the ?url= module stands for. ST matches its registry exactly:
+     * "st" as a substring is in every "... Registry" value, so ?url=st listed the Lands
+     * Registry files instead of the ST ones (2026-11-16). Other modules keep the substring match.
+     */
+    private function isStModule(string $module): bool
+    {
+        return strtolower(trim($module)) === 'st';
+    }
+
+    /**
+     * Which files the archive lists: those whose every scan is page-typed. ST lists every scanned
+     * file, typed or not (user, 2026-11-16: "Scanned, but no page typed, let them display").
+     */
+    private function applyArchiveScope($query, string $module)
+    {
+        if ($this->isStModule($module)) {
+            return $query->whereHas('scannings');
+        }
+
+        return $query->whereHas('pagetypings')
+            ->whereHas('scannings')
+            ->whereRaw(
+                '(SELECT COUNT(*) FROM pagetypings WHERE pagetypings.file_indexing_id = file_indexings.id) >= '
+                . '(SELECT COUNT(*) FROM scannings WHERE scannings.file_indexing_id = file_indexings.id)'
+            );
+    }
+
+    private function whereModuleRegistry($query, string $module)
+    {
+        if ($this->isStModule($module)) {
+            return $query->where('registry', 'ST Registry');
+        }
+
+        return $query->where('registry', 'like', '%' . $module . '%');
+    }
+
     private function isStorageDemoMode(string $module): bool
     {
-        $allowed = ['kangis', 'sltr', 'dciv', 'cadastral'];
+        // Survey lists its scan folders as they are, without page typing for now (user, 2026-11-03).
+        $allowed = ['kangis', 'sltr', 'dciv', 'cadastral', 'survey'];
         return in_array(strtolower(trim($module)), $allowed, true);
     }
 
@@ -1742,6 +2096,7 @@ class FilearchiveController extends Controller
             'sltr' => 'SLTR_Registry',
             'dciv' => 'DCIV_Registry',
             'cadastral' => 'Cadastral_Registry',
+            'survey' => 'Survey_Registry',
         ];
         return $map[strtolower(trim($module))] ?? 'KANGIS_Registry';
     }
@@ -1829,6 +2184,16 @@ class FilearchiveController extends Controller
         $sortedPaths = collect($folderIndex['sorted']);   // [{path, ts}]
         $totalFiles  = (int) ($folderIndex['total_files'] ?? 0);
 
+        // Survey has two tabs (user, 2026-11-06): its files, and the scanned layout maps. Each lists and counts only its own.
+        $sections = null;
+        if (strtolower(trim($module)) === 'survey') {
+            $isLayout = fn ($entry) => \App\Services\Survey\TpLargeFormat::isLayoutFolder($entry['path']);
+            $sections = ['files' => $sortedPaths->reject($isLayout)->count(), 'layouts' => $sortedPaths->filter($isLayout)->count()];
+            $wantLayouts = $request->get('section') === 'layouts';
+            $sortedPaths = $sortedPaths->filter(fn ($entry) => $isLayout($entry) === $wantLayouts)->values();
+            $totalFiles = $sortedPaths->sum(fn ($entry) => count($groups[$entry['path']] ?? []));
+        }
+
         // ── Apply search filter (cheap — only basename matching) ─────────────
         if ($search !== '') {
             $sortedPaths = $sortedPaths->filter(
@@ -1880,6 +2245,7 @@ class FilearchiveController extends Controller
 
         $paginator->storage_total_pages = $totalFiles;
         $paginator->storage_total_bytes = null;
+        $paginator->storage_sections = $sections;
 
         return $paginator;
     }
@@ -2026,6 +2392,13 @@ class FilearchiveController extends Controller
         }
 
         $roots[] = "EDMS/UPLOAD/{$folderName}";
+
+        // Survey also shows what is scanned but not yet page-typed (user, 2026-11-03): the blind scans
+        // (CO files and others, EDMS/BLIND_SCAN/Survey_Registry_Raw/<file no>/A4/...) and Survey uploads.
+        if (strtolower(trim($module)) === 'survey') {
+            $roots[] = "EDMS/BLIND_SCAN/{$folderName}_Raw";
+            $roots[] = "EDMS/SCAN_UPLOAD/{$folderName}";
+        }
 
         return array_values(array_unique($roots));
     }

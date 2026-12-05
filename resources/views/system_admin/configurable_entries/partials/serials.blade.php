@@ -2,23 +2,24 @@
     Serial Initialization.
 
     The starting serial for each file-number generator: the serial the paper
-    register had already reached before KLAES began numbering. Set once per
-    counter, locked on the spot, and from then on read-only — the generator
-    continues from it, so a counter set too low re-issues file numbers that
-    already exist on files in the registry.
+    register had already reached before KLAES began numbering. Every counter
+    stays editable so a wrong entry can be corrected — the generator continues
+    from it, so a counter set too low re-issues file numbers that already exist
+    on files in the registry.
 
     Registers and their counters come from ConfigurableEntriesController::SERIAL_REGISTERS.
 --}}
 @php
     $allCounters = $registers->flatMap(fn ($r) => $r->counters);
+    $setCount = $allCounters->where('exists', true)->count();
 @endphp
 
 <div x-data="{ activeSerialRegister: @js($registers->keys()->first() ?? '') }">
 <div class="ce-tiles">
     @foreach([
         ['Registers', $registers->count(), 'library', 'blue'],
-        ['Counters locked', $allCounters->where('locked', true)->count(), 'lock', 'green'],
-        ['Not yet locked', $allCounters->where('locked', false)->count(), 'circle-dashed', 'orange'],
+        ['Counters set', $setCount, 'check-circle', 'green'],
+        ['Not yet set', $allCounters->count() - $setCount, 'pencil', 'orange'],
     ] as [$label, $value, $icon, $tone])
         <div class="iw-card"><div class="iw-card-body flex items-center gap-3" style="padding:16px 18px">
             <span class="iw-icon-tile {{ $tone }}"><i data-lucide="{{ $icon }}" class="h-5 w-5"></i></span>
@@ -32,18 +33,18 @@
         <i data-lucide="info" class="h-4 w-4 mt-0.5"></i>
         <div>
             Enter the <strong>last serial already used on paper</strong> for the counter — not the next one. The first file number
-            the generator mints continues after it. Land and Deeds keep a counter per year, so each new year starts its own;
-            Survey keeps one counter for good. A counter that is not <em>Locked</em> can still be set, but its last serial is
-            already live — the generator has been counting up on it — so it is a number that has been issued, not a blank.
+            the generator mints continues after it. Land and DCIV keep a counter per year, so each new year starts its own;
+            Survey keeps one counter for good. A counter that has been used already stands at a live serial — the generator
+            has been counting up on it — so its last serial is a number that has been issued, not a blank.
         </div>
     </div>
 
     <div class="iw-alert danger">
         <i data-lucide="alert-octagon" class="h-4 w-4 mt-0.5"></i>
         <div>
-            <strong>Initializing is one-time and cannot be undone here.</strong> The counter locks the moment it is saved, because
-            a counter set below what the registry has already issued would hand out file numbers that exist on other files.
-            Check the paper register before you save; once locked, only the database can change it.
+            <strong>Every counter can be edited and saved here.</strong> Take care when lowering one: a counter set below what
+            the registry has already issued hands out file numbers that exist on other files. Check the paper register before
+            you save — every change is recorded in the audit trail.
         </div>
     </div>
 
@@ -74,7 +75,7 @@
                         </div>
                         <div class="iw-card-sub">
                             Used by {{ $register->where }} ·
-                            {{ $register->locked_count }} of {{ $register->counters->count() }} {{ \Illuminate\Support\Str::plural('counter', $register->counters->count()) }} locked
+                            Serials can be edited and saved
                         </div>
                     </div>
                 </div>
@@ -89,9 +90,9 @@
                             <th class="text-right">Last serial</th>
                             <th>Next file number gets</th>
                             <th>Status</th>
-                            <th>Initialized by</th>
-                            <th>Initialized at</th>
-                            <th class="text-right">Set the starting serial</th>
+                            <th>Last saved by</th>
+                            <th>Last saved at</th>
+                            <th class="text-right">Edit last serial</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -114,12 +115,14 @@
                                     @endif
                                 </td>
                                 <td>
-                                    @if($counter->locked)
-                                        <span class="ce-pill green">Locked</span>
+                                    @if($register->key === 'deeds')
+                                        <span class="ce-pill blue">Editable</span>
+                                    @elseif($counter->locked)
+                                        <span class="ce-pill green">Set</span>
                                     @elseif($counter->initialized)
-                                        <span class="ce-pill yellow">Initialized, not locked</span>
+                                        <span class="ce-pill yellow">Initialized</span>
                                     @elseif($counter->exists)
-                                        <span class="ce-pill yellow">Counting, not locked</span>
+                                        <span class="ce-pill yellow">Counting, not set</span>
                                     @else
                                         <span class="ce-pill">Never used</span>
                                     @endif
@@ -129,16 +132,12 @@
                                     {{ $counter->initialized_at ? \Illuminate\Support\Carbon::parse($counter->initialized_at)->format('d M Y, H:i') : '—' }}
                                 </td>
                                 <td class="text-right">
-                                    @if($counter->locked)
-                                        <span class="ce-muted inline-flex items-center gap-1"><i data-lucide="lock" class="h-3.5 w-3.5"></i> Set once, locked</span>
-                                    @else
                                         @php
                                             // A counter already counting is warned about by name: lowering it
                                             // hands out serials the generator has issued once already.
-                                            $confirm = 'Initialize ' . addslashes($counter->label) . ($register->yearly ? ' for ' . $register->year : '')
-                                                . ' at the serial entered, and lock it?'
-                                                . ($counter->exists ? '\n\nThis counter already stands at ' . $counter->last_serial . '. A lower value re-issues serials that have already been given out.' : '')
-                                                . '\n\nThe next file number under it continues from there. This cannot be undone from this screen.';
+                                            $confirm = 'Save ' . addslashes($counter->label) . ($register->yearly ? ' for ' . $register->year : '')
+                                                . ' at the serial entered? The next file number continues after it.'
+                                                . ($counter->exists ? '\n\nCurrent last serial: ' . $counter->last_serial . '. A lower value re-issues serials that have already been given out.' : '');
                                         @endphp
                                         <form method="POST" action="{{ route('configurable-entries.serials.initialize', $register->key) }}"
                                               class="inline-flex items-center gap-2 justify-end"
@@ -150,10 +149,9 @@
                                                    placeholder="e.g. 0"
                                                    class="iw-input iw-mono text-right" style="width:104px">
                                             <button class="iw-btn iw-btn-primary iw-btn-sm whitespace-nowrap">
-                                                <i data-lucide="lock" class="h-3.5 w-3.5"></i> Initialize &amp; lock
+                                                <i data-lucide="save" class="h-3.5 w-3.5"></i> {{ $counter->locked || $register->key === 'deeds' ? 'Save serial' : 'Initialize' }}
                                             </button>
                                         </form>
-                                    @endif
                                 </td>
                             </tr>
                         @empty

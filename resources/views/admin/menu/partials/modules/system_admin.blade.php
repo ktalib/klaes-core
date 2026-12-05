@@ -12,6 +12,13 @@
     </div>
 
     <div class="pl-4 mt-1 space-y-0.5 hidden" data-content="admin">
+      {{-- Dashboard (KLAES sidebar outline, 2026-11-10): App\Services\ModuleDashboards. Commented out for now (user, 2026-11-10). --}}
+      {{--
+      <a href="{{ route('module-dashboard.show', 'system_admin') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('module-dashboard.show') && request()->route('module') === 'system_admin' ? 'active' : '' }}">
+        <i data-lucide="layout-dashboard" class="h-4 w-4 text-slate-500"></i>
+        <span>Dashboard</span>
+      </a>
+      --}}
       @if($hasRole('System Settings') || $hasRole('Supper Admin') || auth()->user()->isSuperAdmin())
         @php
           $ceActive = request()->routeIs('configurable-entries.*');
@@ -30,28 +37,6 @@
           </a>
         </div>
       @endif
-      {{-- Departments hidden from the sidebar for now; the routes and pages are untouched. --}}
-      {{--
-      @if($hasRole('Departments') || $hasRole('System Settings') || $hasRole('Supper Admin'))
-        <a href="{{ route('departments.index') }}"
-          class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('departments.*') ? 'active' : '' }}">
-          <i data-lucide="building" class="h-4 w-4 text-slate-500"></i>
-          <span>Departments</span>
-        </a>
-      @endif
-      --}}
-
-      {{-- User Roles hidden from the sidebar for now; the routes and pages are untouched. --}}
-      {{--
-      @if($hasRole('User Roles') || $hasRole('System Settings') || $hasRole('Supper Admin'))
-        <a href="{{ route('user-roles.index') }}"
-          class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('user-roles.*') ? 'active' : '' }}">
-          <i data-lucide="shield" class="h-4 w-4 text-slate-500"></i>
-          <span>User Roles</span>
-        </a>
-      @endif
-      --}}
-
       @if($hasRole('User Account'))
         <a href="{{ route('user-activity-logs.index') }}?url=admin"
           class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('user-activity-log.index') ? 'active' : '' }}">
@@ -75,12 +60,14 @@
           </a>
         @endif
 
-        <a href="{{route('users.index')}}"
+        <a data-tab-card="users" href="{{route('users.index')}}"
           class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('users.index') ? 'active' : '' }}">
           <i data-lucide="user-cog" class="h-4 w-4 text-slate-500"></i>
           <span>User Account</span>
         </a>
       @endif
+
+      {{-- Departments and User Roles: managed under Configurable Entries (Change Request 22102026, item 18). --}}
 
       @if(auth()->user()->assign_role === 'Supper Admin')
         {{-- <a href="{{ route('admin.manual-linkage.index') }}"
@@ -142,30 +129,36 @@
         </a>
       @endif
          @if($hasRole('System Settings'))
-        <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
-          data-section="smsManagement">
-          <div class="flex items-center gap-2">
-            <i data-lucide="message-square" class="h-4 w-4 text-slate-500"></i>
-            <span>Bulk SMS Management</span>
-          </div>
-          <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200" data-chevron="smsManagement"></i>
-        </div>
-        <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="smsManagement">
-          @foreach(\App\Models\SmsSetting::senderOptions() as $smsGroup => $smsSenderId)
-            @php
-              // The URL carries the readable name; the group key resolves too,
-              // so an older bookmark still highlights the right row.
-              $smsCurrent = strtolower((string) request()->route('sender'));
-              $smsActive = request()->routeIs('sms-management.index')
-                && in_array($smsCurrent, [strtolower($smsGroup), strtolower((string) $smsSenderId)], true);
-            @endphp
-            <a href="{{ route('sms-management.index', ['sender' => strtolower((string) $smsSenderId)]) }}"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $smsActive ? 'active' : '' }}">
-              <i data-lucide="send" class="h-4 w-4 text-slate-500"></i>
-              <span>{{ $smsSenderId }}</span>
-            </a>
-          @endforeach
-        </div>
+        {{-- One entry; the senders (KLAES, KANOMLPP, KANGIS) are tabs on the page itself. --}}
+        @php
+          $smsFirstSender = collect(\App\Models\SmsSetting::senderOptions())->first();
+        @endphp
+        <a href="{{ route('sms-management.index', ['sender' => strtolower((string) $smsFirstSender)]) }}"
+          class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('sms-management.*') ? 'active' : '' }}">
+          <i data-lucide="message-square" class="h-4 w-4 text-slate-500"></i>
+          <span>Bulk SMS Management</span>
+        </a>
+      @endif
+
+      @if($hasRole('System Settings') || $hasRole('Supper Admin'))
+        <a href="{{ route('information-products.verification') }}"
+          class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('information-products.verification') ? 'active' : '' }}">
+          <i data-lucide="scan-line" class="h-4 w-4 text-slate-500"></i>
+          <span>Verify QRCode</span>
+        </a>
+
+        {{-- One entry; the four apps are tabs on the page itself. --}}
+        <a href="{{ route('system-admin.mobile-apps.show', 'file-tracking') }}"
+          class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('system-admin.mobile-apps.*') ? 'active' : '' }}">
+          <i data-lucide="smartphone" class="h-4 w-4 text-slate-500"></i>
+          <span>KLAES Mobile Apps</span>
+        </a>
+
+        <a href="{{ route('system-admin.klaes-documentation') }}"
+          class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('system-admin.klaes-documentation*') ? 'active' : '' }}">
+          <i data-lucide="library" class="h-4 w-4 text-slate-500"></i>
+          <span>KLAES Documentation</span>
+        </a>
       @endif
     </div>
   </div>

@@ -53,6 +53,10 @@ use Illuminate\Validation\Rule;
  *                          registries (cadastral_settings & co., read through
  *                          App\Services\Cadastral\CadastralSettings) and who holds each job post
  *                          (cadastral_officers)
+ *   Kano MDAs              kano_mdas: the State MDAs offered as an OP Source (App\Support\OpSource)
+ *                          and as the External sender on File Movement
+ *   SPAS Bill Items        spa_bill_items, the Special Assignment contravention tariff
+ *                          (App\Services\SpaBillItemTariff); moved here from the SPAS Bills page
  *
  * Forms submit by AJAX (instrument_workflow partials/ajax) and answer through
  * RunsWorkflowActions. Access: the 'System Settings' role, or Super Admin.
@@ -75,23 +79,55 @@ class ConfigurableEntriesController extends Controller
      * cyan, violet, fuchsia or rose to name.
      */
     public const TABS = [
-        'revenue' => ['label' => 'Revenue Items', 'icon' => 'banknote', 'accent' => '#1d4ed8', 'tint' => '#eff6ff'],
-        'billing' => ['label' => 'Bill Formulas', 'icon' => 'sigma', 'accent' => '#6d28d9', 'tint' => '#f5f3ff'],
-        'departments' => ['label' => 'Departments', 'icon' => 'building', 'accent' => '#a21caf', 'tint' => '#fdf4ff'],
-        'units' => ['label' => 'Units', 'icon' => 'network', 'accent' => '#7e22ce', 'tint' => '#faf5ff'],
-        'user-roles' => ['label' => 'User Roles', 'icon' => 'shield', 'accent' => '#be123c', 'tint' => '#fff1f2'],
-        'module-permissions' => ['label' => 'Module Permissions', 'icon' => 'shield-check', 'accent' => '#4338ca', 'tint' => '#eef2ff'],
-        'fileno' => ['label' => 'FileNo Prefix & SerialNo', 'icon' => 'hash', 'accent' => '#c2410c', 'tint' => '#fff7ed'],
-        'serials' => ['label' => 'Serial Initialization', 'icon' => 'list-ordered', 'accent' => '#047857', 'tint' => '#ecfdf5'],
-        'volume' => ['label' => 'Deeds Instrument Volume', 'icon' => 'book-marked', 'accent' => '#b45309', 'tint' => '#fffbeb'],
-        'pipeline' => ['label' => 'Instrument Registration Pipeline', 'icon' => 'git-commit-horizontal', 'accent' => '#4d7c0f', 'tint' => '#f7fee7'],
-        'deeds-workflow' => ['label' => 'Valuation - Consent - Registration', 'icon' => 'workflow', 'accent' => '#4d7c0f', 'tint' => '#f7fee7'],
-        'land-rates' => ['label' => 'Land Rates (G.Rent & LUC)', 'icon' => 'map', 'accent' => '#0f766e', 'tint' => '#f0fdfa'],
-        'logos' => ['label' => 'Logos', 'icon' => 'image', 'accent' => '#4338ca', 'tint' => '#eef2ff'],
-        'signatories' => ['label' => 'Signatories', 'icon' => 'pen-line', 'accent' => '#9d174d', 'tint' => '#fdf2f8'],
+        'revenue' => ['label' => 'Revenue Items', 'icon' => 'banknote', 'accent' => '#1d4ed8', 'tint' => '#eff6ff', 'group' => 'revenue'],
+        'billing' => ['label' => 'Bill Formulas', 'icon' => 'sigma', 'accent' => '#6d28d9', 'tint' => '#f5f3ff', 'group' => 'revenue'],
+        // KLAES REV-M: one tab, a sub-tab per Bill Master type (SPAS items, folded Bill Formulas).
+        'bill-settings' => ['label' => 'Bill Settings', 'icon' => 'receipt-text', 'accent' => '#047857', 'tint' => '#ecfdf5', 'group' => 'revenue'],
+        'departments' => ['label' => 'Departments', 'icon' => 'building', 'accent' => '#a21caf', 'tint' => '#fdf4ff', 'group' => 'admin'],
+        'units' => ['label' => 'Units', 'icon' => 'network', 'accent' => '#7e22ce', 'tint' => '#faf5ff', 'group' => 'admin'],
+        'user-roles' => ['label' => 'User Roles', 'icon' => 'shield', 'accent' => '#be123c', 'tint' => '#fff1f2', 'group' => 'admin'],
+        'module-permissions' => ['label' => 'Module Permissions', 'icon' => 'shield-check', 'accent' => '#4338ca', 'tint' => '#eef2ff', 'group' => 'admin'],
+        'fileno' => ['label' => 'FileNo Prefix & SerialNo', 'icon' => 'hash', 'accent' => '#c2410c', 'tint' => '#fff7ed', 'group' => 'lands'],
+        'serials' => ['label' => 'Serial Initialization', 'icon' => 'list-ordered', 'accent' => '#047857', 'tint' => '#ecfdf5', 'group' => 'admin'],
+        'volume' => ['label' => 'Deeds Instrument Volume', 'icon' => 'book-marked', 'accent' => '#b45309', 'tint' => '#fffbeb', 'group' => 'deeds'],
+        'pipeline' => ['label' => 'Instrument Registration Pipeline', 'icon' => 'git-commit-horizontal', 'accent' => '#4d7c0f', 'tint' => '#f7fee7', 'group' => 'deeds'],
+        'deeds-workflow' => ['label' => 'Valuation - Consent - Registration', 'icon' => 'workflow', 'accent' => '#4d7c0f', 'tint' => '#f7fee7', 'group' => 'deeds'],
+        'land-rates' => ['label' => 'Land Rates (G.Rent & LUC)', 'icon' => 'map', 'accent' => '#0f766e', 'tint' => '#f0fdfa', 'group' => 'revenue'],
+        'logos' => ['label' => 'Logos', 'icon' => 'image', 'accent' => '#4338ca', 'tint' => '#eef2ff', 'group' => 'admin'],
+        'surveyor-portal' => ['label' => 'KN-MLPP-SG Portal', 'icon' => 'globe-2', 'accent' => '#1d4ed8', 'tint' => '#eff6ff', 'group' => 'survey'],
+        'signatories' => ['label' => 'Signatories', 'icon' => 'pen-line', 'accent' => '#9d174d', 'tint' => '#fdf2f8', 'group' => 'admin'],
+        // The Kano State MDAs list (OP Source = Kano MDAs, File Movement External sender).
+        'kano-mdas' => ['label' => 'Kano MDAs', 'icon' => 'landmark', 'accent' => '#0369a1', 'tint' => '#f0f9ff', 'group' => 'lands'],
         // Green like the fee sheet it configures (green-700 on green-50).
-        'cadastral' => ['label' => 'Cadastral', 'icon' => 'compass', 'accent' => '#15803d', 'tint' => '#f0fdf4'],
-        'map-types' => ['label' => 'Map Types', 'icon' => 'map-pin', 'accent' => '#0e7490', 'tint' => '#ecfeff', 'route' => 'sdi.admin.map-types.index'],
+        'cadastral' => ['label' => 'Cadastral', 'icon' => 'compass', 'accent' => '#15803d', 'tint' => '#f0fdf4', 'group' => 'cadastral'],
+        // The Special Assignment (SPAS) contravention tariff. Lime, the SPAS colour.
+        'spa-bill-items' => ['label' => 'SPAS Bill Items', 'icon' => 'receipt', 'accent' => '#4d7c0f', 'tint' => '#f7fee7', 'group' => 'revenue'],
+        'map-types' => ['label' => 'Map Types', 'icon' => 'map-pin', 'accent' => '#0e7490', 'tint' => '#ecfeff', 'route' => 'sdi.admin.map-types.index', 'group' => 'survey'],
+        // Survey settings (CR 30102026, 2026-10-31): sharing ratios, Classmark, land rates, beacon prefixes.
+        'survey-settings' => ['label' => 'Survey', 'icon' => 'compass', 'accent' => '#be185d', 'tint' => '#fdf2f8', 'group' => 'survey'],
+        // Plotting layer default fields (user, 2026-11-27): what every plotting layer's Points / Lines / Polygon carry.
+        'plotting-fields' => ['label' => 'Plotting Layer Fields', 'icon' => 'layers', 'accent' => '#be185d', 'tint' => '#fdf2f8', 'group' => 'survey'],
+        // Survey map versions (user, 2026-11-27): who may create geodatabase versions (App\Services\Survey\Gdb\VersionPolicy).
+        'survey-versions' => ['label' => 'Survey Versions', 'icon' => 'git-branch', 'accent' => '#1d4ed8', 'tint' => '#eff6ff', 'group' => 'survey'],
+        // Survey compensation: the Farm Features catalogue (economic trees + cash crops, 2026-10-25).
+        // Was "Economic Tree Rates", a link into Compensation Mgt; since 2026-11-18 it opens here as
+        // a tab (farmFeatures() below) and Compensation Mgt is not lit up.
+        'survey-tree-rates' => ['label' => 'Farm Features', 'icon' => 'tree-pine', 'accent' => '#be185d', 'tint' => '#fdf2f8', 'route' => 'configurable-entries.farm-features', 'group' => 'survey'],
+        // Indexing piece-rate pay (Kunle, 2026-11-01): the approved rate card, effective-dated.
+        'indexing-pay' => ['label' => 'Indexing Pay', 'icon' => 'wallet', 'accent' => '#047857', 'tint' => '#ecfdf5', 'group' => 'lands'],
+    ];
+
+    /**
+     * The departments the tab bar is grouped under, in display order (user, 2026-11-18).
+     * Each TABS entry names its `group`; a group with no available tab is not shown.
+     */
+    public const TAB_GROUPS = [
+        'admin' => ['label' => 'Administration', 'icon' => 'settings'],
+        'revenue' => ['label' => 'Revenue & Billing', 'icon' => 'banknote'],
+        'lands' => ['label' => 'Lands Registry', 'icon' => 'folder-open'],
+        'deeds' => ['label' => 'Deeds', 'icon' => 'book-marked'],
+        'cadastral' => ['label' => 'Cadastral', 'icon' => 'compass'],
+        'survey' => ['label' => 'Survey & GIS', 'icon' => 'map'],
     ];
 
     /**
@@ -107,18 +143,37 @@ class ConfigurableEntriesController extends Controller
      *   fileno    withdrawn on request.
      *   pipeline  withdrawn in favour of 'deeds-workflow' below, which configures
      *             Valuation -> Consent -> Registration, the pipeline Deeds runs.
+     *   cadastral hidden 2026-10-16 (not in the sidebar doc); shown again 2026-10-26 at the user's request.
+     *   billing, spa-bill-items
+     *             moved under 'bill-settings' (2026-10-19): SPAS Bill Items is the
+     *             Contravention sub-tab, Bill Formulas is the engine behind the
+     *             other sub-tabs plus "Other formulas". Their routes still save.
      */
-    public const HIDDEN_TABS = ['pipeline', 'fileno'];
+    public const HIDDEN_TABS = ['pipeline', 'fileno', 'billing', 'spa-bill-items'];
 
     /**
-     * Document signatories the Signatories tab always offers.
+     * Bill Settings sub-tabs whose items live in a module's own table rather than
+     * the Bill Formulas engine, and those on hold.
+     */
+    private const BILL_SETTINGS_MODULE_TABS = [
+        'contravention_bill' => 'spa',
+        'land_use_charge' => 'hold',
+    ];
+
+    /**
+     * Document signatories the Signatories tab always offers, in display order.
      *
      * Created on first view so their name and signature fields are simply present to be
      * filled in, and refused deletion so the ones the printed documents expect cannot be
-     * removed by accident. Further signatories -- a Surveyor-General, a
-     * Director of Lands -- are added from the tab and may be removed freely.
+     * removed by accident.
      */
-    public const DEFAULT_SIGNATORIES = ['Honourable Commissioner', 'Executive Governor', 'Permanent Secretary'];
+    public const DEFAULT_SIGNATORIES = [
+        'Executive Governor',
+        'Honourable Commissioner',
+        'DG',
+        'Permanent Secretary',
+        'SG',
+    ];
 
     /**
      * The hand-offs of Valuation -> Consent -> Print -> Registration, in order.
@@ -156,7 +211,7 @@ class ConfigurableEntriesController extends Controller
      * per year; Deeds and Survey keep one per fixed prefix, Deeds per year and
      * Survey once for good. `keys` null means "read them from the prefix table".
      * One table and one action serve all three because the rule is identical:
-     * initialize once, lock immediately, never edit through a screen again.
+     * set the last serial, and correct it here later if it was entered wrong.
      *
      * @var array<string, array>
      */
@@ -174,7 +229,7 @@ class ConfigurableEntriesController extends Controller
             'icon' => 'map',
         ],
         'deeds' => [
-            'label' => 'Deeds — DCIV file numbers',
+            'label' => 'DCIV file numbers',
             'where' => 'DCIV Management → Generate New FileNo (DCIVFileNo)',
             'model' => \App\Models\DcivSerialControl::class,
             'table' => 'dciv_serial_control',
@@ -186,16 +241,31 @@ class ConfigurableEntriesController extends Controller
             'icon' => 'book-marked',
         ],
         'survey' => [
-            'label' => 'Survey — GKN file numbers',
-            'where' => 'Survey → Generate New FileNo (GKNFileNo)',
+            'label' => 'Survey — File numbers',
+            'where' => 'Survey → Generate New FileNo (GKNFileNo); LPKN also numbers Survey → GKN → Computation Files',
             'model' => \App\Models\GknSerialControl::class,
             'table' => 'gkn_serial_control',
             'key' => 'prefix',
             'key_label' => 'Prefix',
-            'keys' => ['GKN', 'LPKN', 'MISCS'],
+            'keys' => ['GKN', 'LPKN', 'MISCS', 'LPPL', 'RDKN'],
             'yearly' => false,
             'by' => 'id',
             'icon' => 'ruler',
+        ],
+        // Computation Files (CR 30102026 items 13-14). LPKN (Survey, Government) shares the Survey file-number
+        // counter above (user, 2026-11-03: "both LPKN should share the same serial numbers"), so it has no
+        // counter of its own here. LPPL (Cadastral, Private) is LPPL-<year>-<serial>.
+        'computation' => [
+            'label' => 'Computation Files — Private (LPPL)',
+            'where' => 'Cadastral → Computation Files (LPPL-year-serial)',
+            'model' => \App\Models\Survey\SurveyComputationSerial::class,
+            'table' => 'survey_computation_serials',
+            'key' => 'prefix',
+            'key_label' => 'Prefix',
+            'keys' => ['LPPL'],
+            'yearly' => true,
+            'by' => 'id',
+            'icon' => 'folder-archive',
         ],
     ];
 
@@ -253,10 +323,14 @@ class ConfigurableEntriesController extends Controller
             'module-permissions' => fn () => $schema->hasTable('module_permissions'),
             // Reuses signing_officers -- no table of its own.
             'signatories' => fn () => $schema->hasTable('signing_officers'),
+            'kano-mdas' => fn () => $schema->hasTable('kano_mdas'),
             // Waits for 2026_10_01_100000_create_cadastral_settings_tables. Until it
             // runs, CadastralSettings serves config/cadastral_module.php and there is
             // nowhere to save an edit, so a tab would only offer forms that fail.
             'cadastral' => fn () => $schema->hasTable('cadastral_settings'),
+            'spa-bill-items' => fn () => $schema->hasTable('spa_bill_items'),
+            'bill-settings' => fn () => $schema->hasTable('bill_master_types') && $schema->hasColumn('bill_master_types', 'payment_methods'),
+            'indexing-pay' => fn () => $schema->hasTable('indexing_pay_settings'),
         ];
 
         return array_filter(
@@ -265,6 +339,41 @@ class ConfigurableEntriesController extends Controller
                 && (!isset($requires[$key]) || ($requires[$key])()),
             ARRAY_FILTER_USE_KEY
         );
+    }
+
+    /**
+     * The available tabs under their departments (TAB_GROUPS order); empty departments drop out.
+     */
+    private function tabGroups(array $tabs): array
+    {
+        $tabGroups = [];
+        foreach (self::TAB_GROUPS as $groupKey => $group) {
+            $members = array_filter($tabs, fn ($meta) => ($meta['group'] ?? 'admin') === $groupKey);
+            if ($members) {
+                $tabGroups[$groupKey] = $group + ['tabs' => $members];
+            }
+        }
+
+        return $tabGroups;
+    }
+
+    /**
+     * Farm Features as a Configurable Entries tab (user, 2026-11-18): the Survey
+     * catalogue TreeController builds, drawn under this page's tab bar on its own
+     * route, so the sidebar shows Configurable Entries rather than Compensation Mgt.
+     * Saves still post to the Survey routes and come back here.
+     */
+    public function farmFeatures(Request $request)
+    {
+        $this->authorizeAdmin();
+
+        $view = app(\App\Http\Controllers\Survey\TreeController::class)->index($request);
+
+        return view('system_admin.configurable_entries.farm-features', $view->getData() + [
+            'ceTab' => 'survey-tree-rates',
+            'tabGroups' => $this->tabGroups($this->availableTabs()),
+            'treesRoute' => 'configurable-entries.farm-features',
+        ]);
     }
 
     public function index(Request $request, WorkflowPipeline $pipeline, ScheduleFileNumberService $schedules, InstrumentRegistrationService $registration)
@@ -277,7 +386,7 @@ class ConfigurableEntriesController extends Controller
         if ($route = $tabs[$tab]['route'] ?? null) {
             return redirect()->route($route);
         }
-        $data = ['tab' => $tab, 'tabs' => $tabs];
+        $data = ['tab' => $tab, 'tabs' => $tabs, 'tabGroups' => $this->tabGroups($tabs)];
 
         return view('system_admin.configurable_entries.index', $data + match ($tab) {
             'revenue' => $this->revenueData($request),
@@ -293,9 +402,148 @@ class ConfigurableEntriesController extends Controller
             'deeds-workflow' => $this->deedsWorkflowData(),
             'land-rates' => $this->landRatesData($request),
             'logos' => $this->logosData($request),
+            'surveyor-portal' => [
+                'portalSettings' => app(\App\Services\SurveyorPortalSettings::class)->values(),
+            ],
             'signatories' => $this->signatoriesData(),
+            'kano-mdas' => $this->kanoMdasData($request),
             'cadastral' => $this->cadastralData(),
+            'spa-bill-items' => $this->spaBillItemsData(),
+            'bill-settings' => $this->billSettingsData($request),
+            'survey-settings' => \App\Services\Survey\SurveySettings::tabData(),
+            'plotting-fields' => \App\Services\Survey\PlottingFieldDefaults::tabData(),
+            'survey-versions' => ['versionPolicy' => app(\App\Services\Survey\Gdb\VersionPolicy::class)->tabData()],
+            'indexing-pay' => \App\Services\IndexingPay\IndexingPaySettings::tabData(),
         });
+    }
+
+    // ---- Bill Settings (KLAES REV-M) -----------------------------------------
+
+    /**
+     * One sub-tab per top-level Bill Master type (docs/plans/KLAES_REVM_Bill_Master_Plan.md).
+     * Each shows the type's settings, then its bill items: from the module's own
+     * table where it has one (SPAS), otherwise from the Bill Formulas engine, a
+     * billing_types row whose code is the bill type code. "Other formulas" keeps
+     * every formula not tied to a bill type.
+     */
+    private function billSettingsData(Request $request): array
+    {
+        $types = \App\Models\BillMasterType::query()->whereNull('parent_code')->orderBy('sort_order')->get();
+        $subs = $types->pluck('code')->push('other')->all();
+        $sub = in_array($request->query('sub'), $subs, true) ? $request->query('sub') : $types->first()?->code;
+
+        $data = [
+            'billSettingsTypes' => $types,
+            'billSettingsSub' => $sub,
+            'billSettingsType' => $types->firstWhere('code', $sub),
+            'billSettingsSource' => self::BILL_SETTINGS_MODULE_TABS[$sub] ?? 'engine',
+            'billSettingsChildren' => \App\Models\BillMasterType::query()->where('parent_code', $sub)->orderBy('sort_order')->get(),
+        ];
+
+        if ($data['billSettingsSource'] === 'spa') {
+            $ready = Schema::connection('sqlsrv')->hasTable('spa_bill_items');
+
+            return $data + ['billSettingsSpaReady' => $ready] + ($ready ? $this->spaBillItemsData() : []);
+        }
+        if ($data['billSettingsSource'] === 'hold') {
+            return $data;
+        }
+
+        $billing = $this->billingData();
+        $billing['billingTypes'] = $sub === 'other'
+            ? $billing['billingTypes']->whereNotIn('code', $types->pluck('code')->all())->values()
+            : $billing['billingTypes']->where('code', $sub)->values();
+
+        return $data + $billing;
+    }
+
+    /** A bill type's settings: on/off, whether it takes payment, and which methods. */
+    public function saveBillSettingsType(Request $request, string $code)
+    {
+        $this->authorizeAdmin();
+
+        $methods = array_keys(config('billing.payment_methods', []));
+        $data = $request->validate([
+            'is_active' => 'nullable|boolean',
+            'accepts_payment' => 'nullable|boolean',
+            'payment_methods' => 'nullable|array',
+            'payment_methods.*' => ['string', Rule::in($methods)],
+            'is_recurring' => 'nullable|boolean',
+            'payment_cycle' => ['nullable', 'string', Rule::in(array_keys(config('billing.cycles', [])))],
+            'remind_days_before' => 'nullable|integer|min:0|max:90',
+        ]);
+
+        return $this->attempt(function () use ($data, $code, $methods) {
+            $row = \App\Models\BillMasterType::query()->where('code', $code)->firstOrFail();
+            $chosen = array_values(array_intersect($methods, $data['payment_methods'] ?? []));
+            if (!empty($data['accepts_payment']) && !$chosen) {
+                throw WorkflowGuardException::because('Pick at least one payment method, or switch off "Accepts payment".');
+            }
+            $recurring = !empty($data['is_recurring']);
+            if ($recurring && empty($data['payment_cycle'])) {
+                throw WorkflowGuardException::because('Choose the payment cycle, or switch off "Recurring bill".');
+            }
+            if ($recurring && $row->code === 'land_use_charge') {
+                throw WorkflowGuardException::because('Land Use Charge is on hold.');
+            }
+
+            $fields = ['is_active', 'accepts_payment', 'payment_methods', 'is_recurring', 'payment_cycle', 'remind_days_before']; // the Revenue Code is not edited here
+            $before = $row->only($fields);
+            $row->fill([
+                'is_active' => !empty($data['is_active']),
+                'accepts_payment' => !empty($data['accepts_payment']),
+                'payment_methods' => implode(',', $chosen),
+                'is_recurring' => $recurring,
+                'payment_cycle' => $recurring ? $data['payment_cycle'] : $row->payment_cycle,
+                'remind_days_before' => (int) ($data['remind_days_before'] ?? $row->remind_days_before ?? 7),
+            ])->save();
+
+            app(\App\Services\AuditService::class)->logAction('Bill Settings Updated', 'BillMasterType', $row->id, $before,
+                $row->only($fields), $row->code);
+
+            return "{$row->name} settings saved.";
+        }, 'Bill settings saved.');
+    }
+
+    // ---- SPAS Bill Items ----------------------------------------------------
+
+    /**
+     * The Special Assignment contravention tariff. Moved here from the SPAS Bills
+     * page; bills are still raised from it automatically by SpaBillingService.
+     */
+    private function spaBillItemsData(): array
+    {
+        $tariff = app(\App\Services\SpaBillItemTariff::class);
+
+        return [
+            'spaBillItems' => $tariff->all(),
+            'spaBillTotal' => $tariff->total(),
+            'spaBillSupportsOnDemand' => \App\Models\SpaBillItem::supportsOnDemand(),
+        ];
+    }
+
+    public function saveSpaBillItems(Request $request)
+    {
+        $this->authorizeAdmin();
+
+        $request->validate([
+            'items'             => 'required|array',
+            'items.*.id'        => 'nullable|integer',
+            'items.*.name'      => 'required|string|max:150',
+            'items.*.amount'    => 'required|numeric|min:0',
+            'items.*.is_active' => 'required|boolean',
+            'items.*.is_on_demand' => 'nullable|boolean',
+        ], [
+            'items.required' => 'Keep at least one item. Switch an item off rather than removing them all.',
+        ]);
+
+        $tariff = app(\App\Services\SpaBillItemTariff::class);
+
+        return $this->attempt(function () use ($request, $tariff) {
+            $tariff->save($request->input('items'), (string) (Auth::user()->name ?? Auth::id()));
+
+            return 'Tariff saved. Each contravention will be billed ₦' . number_format($tariff->total(), 2) . '.';
+        }, 'Tariff saved.');
     }
 
     // ---- Signatories --------------------------------------------------------
@@ -308,9 +556,8 @@ class ConfigurableEntriesController extends Controller
      * separates them from the staff officers on the Land Officer Settings screen -- see
      * App\Models\LandOfficer::scopeDocumentSignatories().
      *
-     * The Commissioner, the Governor and the Permanent Secretary are created on first view
-     * so their name and signature fields are simply there to fill in; anything beyond them
-     * is added from the tab.
+     * Standard signatories are created on first view so their name and signature fields
+     * are ready to fill in; additional signatories are added from the tab.
      */
     private function signatoriesData(): array
     {
@@ -322,10 +569,21 @@ class ConfigurableEntriesController extends Controller
             }
         }
 
+        $signatories = \App\Models\LandOfficer::documentSignatories()
+            ->orderBy('id')
+            ->get(['id', 'name', 'rank', 'signature_file']);
+        $standardOrder = array_flip(self::DEFAULT_SIGNATORIES);
+
         return [
-            'signatories' => \App\Models\LandOfficer::documentSignatories()
-                ->orderBy('id')
-                ->get(['id', 'name', 'rank', 'signature_file']),
+            'signatories' => $signatories
+                ->sortBy(function ($signatory) use ($standardOrder) {
+                    if ($signatory->rank === 'SG') {
+                        return count($standardOrder);
+                    }
+
+                    return $standardOrder[$signatory->rank] ?? count($standardOrder) - 1;
+                })
+                ->values(),
             'defaultSignatories' => self::DEFAULT_SIGNATORIES,
         ];
     }
@@ -381,6 +639,205 @@ class ConfigurableEntriesController extends Controller
         return back()->with('success', 'Signatory removed.');
     }
 
+    // ---- Kano MDAs ------------------------------------------------------------
+
+    /** The categories every MDA list offers, before any added through "Other". */
+    private const MDA_CATEGORIES = ['Office', 'Ministry', 'Agency'];
+
+    /**
+     * kano_mdas: the Kano State MDAs offered as an OP Source (App\Support\OpSource) and
+     * as the External sender on File Movement. Both screens keep the chosen NAME as
+     * text, so a rename is carried onto the Occupancy Permits that hold the old name,
+     * and an MDA that a permit names is switched off rather than deleted.
+     */
+    private function kanoMdasData(Request $request): array
+    {
+        $q = trim((string) $request->query('q', ''));
+        $category = trim((string) $request->query('category', ''));
+        $status = (string) $request->query('status', '');
+
+        $all = DB::connection('sqlsrv')->table('kano_mdas')->orderBy('sort_order')->orderBy('name')->get();
+        $used = $this->mdaUsageCounts();
+
+        $rows = $all->filter(function ($m) use ($q, $category, $status) {
+            if ($q !== '' && mb_stripos($m->name, $q) === false) return false;
+            if ($category !== '' && strcasecmp((string) $m->category, $category) !== 0) return false;
+            if ($status === 'active' && !$m->is_active) return false;
+            if ($status === 'off' && $m->is_active) return false;
+            return true;
+        })->values();
+
+        return [
+            'mdas' => $rows,
+            'mdaTotal' => $all->count(),
+            'mdaActive' => $all->where('is_active', true)->count(),
+            'mdaUsage' => $used,
+            'mdaCategories' => $this->mdaCategories($all),
+            'mdaFilters' => ['q' => $q, 'category' => $category, 'status' => $status],
+        ];
+    }
+
+    /** Listed categories first, then any other a row already carries. */
+    private function mdaCategories($all = null): array
+    {
+        $all ??= DB::connection('sqlsrv')->table('kano_mdas')->get(['category']);
+        $categories = self::MDA_CATEGORIES;
+        foreach ($all as $m) {
+            $c = trim((string) $m->category);
+            if ($c !== '' && !in_array(mb_strtolower($c), array_map('mb_strtolower', $categories), true)) {
+                $categories[] = $c;
+            }
+        }
+
+        return $categories;
+    }
+
+    /** Occupancy Permits per MDA name (lower-cased), from pra.op_source_other. */
+    private function mdaUsageCounts(): array
+    {
+        return DB::connection('sqlsrv')->table('pra')
+            ->where('op_source', \App\Support\OpSource::MDA)
+            ->whereNotNull('op_source_other')
+            ->where(fn ($w) => $w->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->selectRaw('LOWER(LTRIM(RTRIM(op_source_other))) AS k, COUNT(*) AS c')
+            ->groupByRaw('LOWER(LTRIM(RTRIM(op_source_other)))')
+            ->pluck('c', 'k')->map(fn ($c) => (int) $c)->all();
+    }
+
+    /** Create or update one MDA. */
+    public function saveKanoMda(Request $request, ?int $mda = null)
+    {
+        $this->authorizeAdmin();
+
+        $data = $request->validate([
+            'name' => 'required|string|max:100',
+            'category' => 'required|string|max:50',
+            'category_other' => 'nullable|string|max:50',
+            'sort_order' => 'nullable|integer|min:0',
+            'is_active' => 'nullable|boolean',
+        ], [
+            'name.required' => 'Enter the name of the MDA.',
+            'name.max' => 'The MDA name may not be longer than 100 characters (the length an OP Source can hold).',
+        ]);
+
+        return $this->attempt(function () use ($data, $mda) {
+            $db = DB::connection('sqlsrv');
+            $squash = fn ($v) => trim(preg_replace('/\s+/u', ' ', (string) $v));
+
+            // Proper names: spacing tidied, capitals kept as typed (KAROTA, SUBEB ...).
+            $name = $squash($data['name']);
+            if ($name === '') {
+                throw WorkflowGuardException::because('Enter the name of the MDA.');
+            }
+
+            $category = $squash($data['category']);
+            if ($category === 'Other') {
+                $category = $squash($data['category_other'] ?? '');
+                if ($category === '') {
+                    throw WorkflowGuardException::because('Category is Other: specify the category.');
+                }
+                // A category is a label: each word capitalised ("parastatal" -> "Parastatal").
+                $category = mb_convert_case($category, MB_CASE_TITLE);
+            }
+            // A listed category typed in by hand (any case) is that category.
+            foreach ($this->mdaCategories() as $listed) {
+                if (strcasecmp($listed, $category) === 0) {
+                    $category = $listed;
+                }
+            }
+
+            $row = $mda ? $db->table('kano_mdas')->where('id', $mda)->first() : null;
+            if ($mda && !$row) {
+                throw WorkflowGuardException::because('That MDA no longer exists. Reload the page.');
+            }
+
+            // One MDA, one spelling: a name already listed in any case or spacing is refused.
+            $clash = $db->table('kano_mdas')
+                ->whereRaw("LOWER(LTRIM(RTRIM(name))) = ?", [mb_strtolower($name)])
+                ->when($mda, fn ($w) => $w->where('id', '<>', $mda))
+                ->first();
+            if ($clash) {
+                throw WorkflowGuardException::because("\"{$clash->name}\" is already in the list" . ($clash->is_active ? '.' : ' (switched off). Switch it back on instead.'));
+            }
+
+            $values = [
+                'name' => $name,
+                'category' => $category,
+                'sort_order' => isset($data['sort_order'])
+                    ? (int) $data['sort_order']
+                    : ($row->sort_order ?? ((int) $db->table('kano_mdas')->max('sort_order') + 10)),
+                'is_active' => $mda ? (int) (bool) ($data['is_active'] ?? false) : 1,
+                'updated_at' => now(),
+            ];
+
+            $carried = 0;
+            $db->transaction(function () use ($db, $mda, $row, $values, &$carried) {
+                if ($mda) {
+                    $db->table('kano_mdas')->where('id', $mda)->update($values);
+                    // Permits keep the MDA as text: carry a rename onto them so they still
+                    // reopen on this MDA rather than as "Other".
+                    if ($row->name !== $values['name']) {
+                        $carried = $db->table('pra')
+                            ->where('op_source', \App\Support\OpSource::MDA)
+                            ->whereRaw('LTRIM(RTRIM(op_source_other)) = ?', [$row->name])
+                            ->update(['op_source_other' => $values['name'], 'updated_at' => now()]);
+                    }
+                } else {
+                    $db->table('kano_mdas')->insert($values + ['created_at' => now()]);
+                }
+            });
+
+            \Illuminate\Support\Facades\Log::info('Configurable Entries: Kano MDA saved', [
+                'id' => $mda, 'before' => $row ? (array) $row : null, 'after' => $values,
+                'permits_renamed' => $carried, 'by' => Auth::id(),
+            ]);
+
+            return "{$name} saved." . ($carried ? " {$carried} Occupancy " . \Illuminate\Support\Str::plural('Permit', $carried) . ($carried === 1 ? ' now shows' : ' now show') . ' the new name.' : '');
+        }, 'MDA saved.');
+    }
+
+    /** Switch an MDA on or off: off removes it from every MDA dropdown, records keep it. */
+    public function toggleKanoMda(int $mda)
+    {
+        $this->authorizeAdmin();
+
+        return $this->attempt(function () use ($mda) {
+            $db = DB::connection('sqlsrv');
+            $row = $db->table('kano_mdas')->where('id', $mda)->first();
+            if (!$row) {
+                throw WorkflowGuardException::because('That MDA no longer exists. Reload the page.');
+            }
+            $db->table('kano_mdas')->where('id', $mda)->update(['is_active' => $row->is_active ? 0 : 1, 'updated_at' => now()]);
+            \Illuminate\Support\Facades\Log::info('Configurable Entries: Kano MDA switched', ['id' => $mda, 'name' => $row->name, 'is_active' => !$row->is_active, 'by' => Auth::id()]);
+
+            return $row->is_active
+                ? "{$row->name} switched off. It is no longer offered; records that name it keep it."
+                : "{$row->name} switched back on.";
+        }, 'MDA updated.');
+    }
+
+    /** Delete an MDA that no Occupancy Permit names; one in use can only be switched off. */
+    public function deleteKanoMda(int $mda)
+    {
+        $this->authorizeAdmin();
+
+        return $this->attempt(function () use ($mda) {
+            $db = DB::connection('sqlsrv');
+            $row = $db->table('kano_mdas')->where('id', $mda)->first();
+            if (!$row) {
+                throw WorkflowGuardException::because('That MDA no longer exists. Reload the page.');
+            }
+            $uses = $this->mdaUsageCounts()[mb_strtolower(trim($row->name))] ?? 0;
+            if ($uses > 0) {
+                throw WorkflowGuardException::because("{$row->name} is the Source of {$uses} Occupancy " . \Illuminate\Support\Str::plural('Permit', $uses) . '. Switch it off instead of deleting it.');
+            }
+            $db->table('kano_mdas')->where('id', $mda)->delete();
+            \Illuminate\Support\Facades\Log::info('Configurable Entries: Kano MDA deleted', ['row' => (array) $row, 'by' => Auth::id()]);
+
+            return "{$row->name} deleted.";
+        }, 'MDA deleted.');
+    }
+
     // ---- Departments --------------------------------------------------------
 
     private function departmentsData(): array
@@ -413,6 +870,10 @@ class ConfigurableEntriesController extends Controller
         return [
             'units' => $units,
             'departmentCount' => $parents->count(),
+            // File Movement units (CR 30102026 item 34): what Send to offers, by offices.department.
+            'fmUnits' => \App\Services\FileTracking\FileMovementUnits::all(),
+            'fmInstalled' => \App\Services\FileTracking\FileMovementUnits::installed(),
+            'fmDepartments' => \App\Http\Controllers\SystemAdmin\FileMovementUnitsController::departments(),
         ];
     }
 
@@ -855,6 +1316,10 @@ class ConfigurableEntriesController extends Controller
         $mappings = InstrumentFeeMapping::query()->with(['applicationItem', 'registrationItem', 'approvalItem'])->get()->keyBy('instrument_type');
 
         return [
+            // KLAES REV-M: the bill types with their (one) Revenue Code, read-only here.
+            'billTypeCodes' => Schema::connection('sqlsrv')->hasColumn('bill_master_types', 'revenue_code')
+                ? \App\Models\BillMasterType::query()->whereNull('parent_code')->with('children')->orderBy('sort_order')->get()
+                : collect(),
             'items' => $items,
             'search' => $search,
             'category' => $category,
@@ -1135,8 +1600,7 @@ class ConfigurableEntriesController extends Controller
     /**
      * One group per register that exists on this deployment, each listing every
      * counter it can hold with the row behind it (if any). A counter with no row
-     * is Pending and can be initialized; one that is locked is shown read-only,
-     * because that is the whole point of locking it.
+     * is Pending and can be initialized; one already set can still be edited.
      */
     private function serialsData(): array
     {
@@ -1152,7 +1616,8 @@ class ConfigurableEntriesController extends Controller
 
             /** @var class-string<\Illuminate\Database\Eloquent\Model> $model */
             $model = $meta['model'];
-            $rows = $model::query()->when($meta['yearly'], fn ($q) => $q->where('year', $year))->get();
+            $rows = $model::query()->when($meta['yearly'], fn ($q) => $q->where('year', $year))
+                ->when(isset($meta['fixed_year']), fn ($q) => $q->where('year', $meta['fixed_year']))->get();
 
             $clean = fn ($value) => trim((string) $value);
 
@@ -1212,9 +1677,9 @@ class ConfigurableEntriesController extends Controller
     }
 
     /**
-     * Set a counter's last serial and lock it. One-time by design: a locked
-     * counter is refused here, so the only way past it is the database — which
-     * is what keeps the generator from minting a file number twice.
+     * Set or correct a counter's last serial. The first save marks it initialized
+     * (is_locked, as the generators read it); later saves edit it. Moving a counter
+     * backwards re-issues serials, so that is flagged in the message and the audit.
      */
     public function initializeSerial(Request $request, string $register)
     {
@@ -1240,22 +1705,15 @@ class ConfigurableEntriesController extends Controller
 
             /** @var class-string<\Illuminate\Database\Eloquent\Model> $model */
             $model = $meta['model'];
-            $keys = [$meta['key'] => $name] + ($meta['yearly'] ? ['year' => $year] : []);
+            $keys = [$meta['key'] => $name] + ($meta['yearly'] ? ['year' => $year] : (isset($meta['fixed_year']) ? ['year' => $meta['fixed_year']] : []));
 
-            // The lock is the gate, not the initialized flag: the Land register was
-            // seeded with rows marked initialized but left unlocked so the real
-            // starting serial could still be set. That is the gate the old screen
-            // used and the one the generator itself checks.
+            // Every counter stays editable here, Land and Survey as well as Deeds: a
+            // wrongly entered starting serial has to be correctable without the
+            // database. is_locked is still set, because the generators read it as
+            // "initialized"; it no longer blocks a later save. Lowering a counter is
+            // warned about in the confirm and recorded in the audit trail below.
             $existing = $model::query()->where($keys)->first();
-            if ($existing && $existing->is_locked) {
-                throw WorkflowGuardException::because(sprintf(
-                    '%s %s is already initialized at %d%s and locked. Only the database can change it now.',
-                    $meta['key_label'],
-                    self::SERIAL_KEY_LABELS[$name] ?? $name,
-                    (int) $existing->last_serial,
-                    $meta['yearly'] ? " for {$year}" : ''
-                ));
-            }
+            $isUpdate = $existing && $existing->is_locked;
 
             $row = $model::query()->updateOrCreate($keys, [
                 'last_serial' => $lastSerial,
@@ -1272,18 +1730,22 @@ class ConfigurableEntriesController extends Controller
             $was = $existing ? (int) $existing->last_serial : null;
             $backwards = $was !== null && $lastSerial < $was;
 
+            $updated = $register === 'deeds' || $isUpdate;
+
             app(\App\Services\AuditService::class)->logAction(
-                'Serial Initialized',
+                $updated ? 'Serial Updated' : 'Serial Initialized',
                 class_basename($meta['model']),
                 $row->getKey(),
                 $existing ? ['last_serial' => $was] : null,
                 ['register' => $register, $meta['key'] => $name, 'year' => $meta['yearly'] ? $year : null, 'last_serial' => $lastSerial],
-                "{$meta['label']}: {$label} initialized at {$lastSerial} and locked."
+                ("{$meta['label']}: {$label} " . ($updated ? 'updated' : 'initialized') . " at {$lastSerial}.")
                     . ($backwards ? " The counter was moved BACK from {$was}." : '')
             );
 
             return sprintf(
-                '%s %s is initialized at %d%s and locked. The next file number under it will be serial %d.',
+                $updated
+                    ? '%s %s is saved at %d%s. The next file number under it will be serial %d.'
+                    : '%s %s is initialized at %d%s. The next file number under it will be serial %d.',
                 $meta['key_label'],
                 $label,
                 $lastSerial,
@@ -1292,7 +1754,7 @@ class ConfigurableEntriesController extends Controller
             ) . ($backwards
                 ? " The counter was moved BACK from {$was}: serials " . ($lastSerial + 1) . "–{$was} will be issued a second time."
                 : '');
-        }, 'Serial initialized.');
+        }, 'Serial saved.');
     }
 
     // ---- Deeds Instrument Volume --------------------------------------------
@@ -1788,6 +2250,7 @@ class ConfigurableEntriesController extends Controller
                     'missing' => $relative === '' || !is_file(public_path($relative)),
                 ];
             }
+
         }
 
         // Counts for the whole catalogue, and per area for the index cards. 250-odd
@@ -1851,6 +2314,107 @@ class ConfigurableEntriesController extends Controller
             'logoMaxKb' => (int) config('alaes_logos.max_kilobytes', 4096),
             'logoExtensions' => (array) config('alaes_logos.allowed_extensions', []),
         ];
+    }
+
+    /** Save the MLPP-SG Portal's identity, theme, support details and logo overrides. */
+    public function saveSurveyorPortalSettings(Request $request)
+    {
+        $this->authorizeAdmin();
+
+        $beaconRequestSmsPhone = trim((string) $request->input('beacon_request_sms_phone', ''));
+        $request->merge([
+            'beacon_request_sms_phone' => \App\Rules\NigerianPhone::normalize($beaconRequestSmsPhone),
+        ]);
+
+        $validated = $request->validate([
+            'brand_name' => 'required|string|max:80',
+            'portal_name' => 'required|string|max:120',
+            'office_name' => 'required|string|max:160',
+            'ministry_line' => 'required|string|max:200',
+            'ministry_address' => 'required|string|max:255',
+            'support_email' => 'nullable|email|max:255',
+            'support_phone' => 'nullable|string|max:50',
+            'beacon_request_sms_phone' => ['required', 'string', 'max:50', new \App\Rules\NigerianPhone()],
+            'how_title' => 'required|string|max:120',
+            'how_subtitle' => 'required|string|max:255',
+            'how_steps' => 'required|array|size:4',
+            'how_steps.*.title' => 'required|string|max:100',
+            'how_steps.*.text' => 'required|string|max:500',
+            'private_title' => 'required|string|max:120',
+            'private_description' => 'required|string|max:500',
+            'private_example' => 'required|string|max:80',
+            'ready_title' => 'required|string|max:120',
+            'ready_items' => 'required|array|size:4',
+            'ready_items.*' => 'required|string|max:200',
+            'primary_color' => ['required', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'primary_dark_color' => ['required', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'green_color' => ['required', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'gold_color' => ['required', 'regex:/^#[0-9A-Fa-f]{6}$/'],
+            'logos' => 'sometimes|array',
+            'logos.wordmark' => 'nullable|image|mimes:png,jpg,jpeg,webp|max:4096',
+            'logos.seal' => 'nullable|image|mimes:png,jpg,jpeg,webp|max:4096',
+            'logos.registration_banner' => 'nullable|image|mimes:png,jpg,jpeg,webp|max:4096',
+            'logos.favicon' => 'nullable|image|mimes:png,jpg,jpeg,webp|max:4096',
+            'restore_logo' => 'sometimes|array',
+            'restore_logo.*' => 'boolean',
+            // NIS / SURCON flash banners (CR 11112026-2, item 11).
+            'flash_banners_on' => 'sometimes|boolean',
+            'flash_banners' => 'sometimes|array|max:10',
+            'flash_banners.*.org' => ['nullable', \Illuminate\Validation\Rule::in(\App\Services\SurveyorPortalSettings::BANNER_ORGS)],
+            'flash_banners.*.title' => 'nullable|string|max:120',
+            'flash_banners.*.text' => 'nullable|string|max:300',
+            'flash_banners.*.link' => 'nullable|url:http,https|max:255',
+        ], [
+            'flash_banners.*.link.url' => 'A banner link must be a full web address starting with https://.',
+            'primary_color.regex' => 'Use a valid six-digit hex colour, for example #0B3A7E.',
+            'primary_dark_color.regex' => 'Use a valid six-digit hex colour, for example #082B5E.',
+            'green_color.regex' => 'Use a valid six-digit hex colour, for example #15803D.',
+            'gold_color.regex' => 'Use a valid six-digit hex colour, for example #C99A1E.',
+        ]);
+
+        $values = [];
+        foreach ([
+            'brand_name', 'portal_name', 'office_name', 'ministry_line', 'ministry_address', 'support_email', 'support_phone',
+            'primary_color', 'primary_dark_color', 'green_color', 'gold_color',
+            'how_title', 'how_subtitle', 'private_title', 'private_description',
+            'private_example', 'ready_title',
+        ] as $key) {
+            $value = trim((string) ($validated[$key] ?? ''));
+            $values[$key] = str_ends_with($key, '_color') ? strtoupper($value) : $value;
+        }
+        $values['beacon_request_sms_phone'] = $beaconRequestSmsPhone;
+        $values['how_steps'] = array_map(fn (array $step) => [
+            'title' => trim($step['title']),
+            'text' => trim($step['text']),
+        ], $validated['how_steps']);
+        $values['ready_items'] = array_map('trim', $validated['ready_items']);
+        // Flash banners: blank rows dropped; a row needs its body and a title.
+        $values['flash_banners_on'] = $request->boolean('flash_banners_on') ? '1' : '0';
+        $values['flash_banners'] = app(\App\Services\SurveyorPortalSettings::class)->cleanBanners(
+            array_values(array_filter((array) ($validated['flash_banners'] ?? []), fn ($b) => trim((string) ($b['title'] ?? '')) !== ''))
+        );
+
+        $logoDefaults = \App\Services\SurveyorPortalSettings::DEFAULT_LOGO_PATHS;
+        $directory = public_path('assets/logo/surveyor-portal');
+        foreach ($logoDefaults as $key => $defaultPath) {
+            if ($request->boolean("restore_logo.{$key}")) {
+                $values["logo_{$key}"] = $defaultPath;
+            }
+
+            if ($request->hasFile("logos.{$key}")) {
+                $file = $request->file("logos.{$key}");
+                \Illuminate\Support\Facades\File::ensureDirectoryExists($directory);
+                $filename = \Illuminate\Support\Str::uuid() . '.' . $file->extension();
+                $file->move($directory, $filename);
+                $values["logo_{$key}"] = 'assets/logo/surveyor-portal/' . $filename;
+            }
+        }
+
+        app(\App\Services\SurveyorPortalSettings::class)->save($values);
+
+        return redirect()
+            ->route('configurable-entries.index', ['tab' => 'surveyor-portal'])
+            ->with('success', 'KN-MLPP-SG Portal settings saved.');
     }
 
     /** Replace one slot's image. The upload is kept beside the shipped logos, named for its slot. */
@@ -1954,6 +2518,7 @@ class ConfigurableEntriesController extends Controller
      */
     public const CADASTRAL_SETTING_GROUPS = [
         'fees' => 'Fee sheet rates',
+        'workflow' => 'Workflow policy',
         'area' => 'Area fee rules',
         'transport' => 'Transport bands',
         'numbering' => 'Numbering',
@@ -2039,6 +2604,7 @@ class ConfigurableEntriesController extends Controller
             'cadPosts' => (array) config('cadastral_module.posts', []),
             'cadNeededBy' => $neededBy,
             'cadOfficers' => $officers,
+            'cadHou' => $this->cadastralHeadOfUnitData(),
             'cadUsers' => $users,
             'cadUserNames' => $userNames,
         ];
@@ -2453,6 +3019,123 @@ class ConfigurableEntriesController extends Controller
                 ? ($userName ?: 'Nobody') . ' ' . ($isActive ? 'now holds ' : 'no longer holds ') . ($postLabels[$post] ?? $post) . '.'
                 : 'Officer saved.';
         }, 'Officer saved.');
+    }
+
+    /**
+     * The Head of Unit card: the on/off switch and each unit's head, plus the users who hold
+     * the unit's desk role (listed first in its head picker). See HeadApproval.
+     */
+    private function cadastralHeadOfUnitData(): array
+    {
+        $db = DB::connection('sqlsrv');
+        $def = app(\App\Services\CadastralDept\WorkflowDefinition::class);
+        $settings = new \App\Services\Cadastral\CadastralSettings();
+        $ha = \App\Services\CadastralDept\HeadApproval::class;
+
+        // Desk-role holders, read the way the app reads roles (User::assignedRoleNames: assign_role
+        // holds role names, ids or both), lower-cased.
+        $assigned = \App\Models\User::query()->whereNotNull('assign_role')->where('assign_role', '!=', '')->get()
+            ->mapWithKeys(fn ($u) => [(int) $u->id => array_map('mb_strtolower', $u->assignedRoleNames())]);
+
+        $units = [];
+        foreach ($def->desks() as $desk => $meta) {
+            if (empty($meta['head'])) {
+                continue;
+            }
+            $want = array_map('mb_strtolower', \App\Services\CadastralDept\DeskAccess::rolesFor($desk));
+            $staff = $assigned->filter(fn ($roles) => (bool) array_intersect($roles, $want))->keys()->map(fn ($id) => (int) $id)->values()->all();
+            $row = $settings->row($ha::SETTING_HEAD . $desk);
+            $units[$desk] = [
+                'unit' => $meta['label'],
+                'head' => $meta['head'],
+                'head_user_id' => $ha::headUserId($desk),
+                'staff' => $staff,
+                'updated_by' => $row->updated_by ?? null,
+                'updated_at' => $row->updated_at ?? null,
+            ];
+        }
+
+        $on = $settings->row($ha::SETTING_ON);
+
+        return [
+            'enabled' => $ha::enabled(),
+            'updated_by' => $on->updated_by ?? null,
+            'updated_at' => $on->updated_at ?? null,
+            'units' => $units,
+            'central_admin_role' => \App\Services\CadastralDept\DeskAccess::centralAdminRole(),
+        ];
+    }
+
+    /**
+     * Save the Head of Unit card (2026-10-27): head approval on/off and one head per unit.
+     * Stored in cadastral_settings (dept.head_approval, dept.unit_head.<desk>), audited.
+     * A unit left on "No head yet" is covered by Super Admin; Central Admin covers every unit.
+     */
+    public function saveCadastralHeadOfUnit(Request $request)
+    {
+        $this->authorizeAdmin();
+
+        $ha = \App\Services\CadastralDept\HeadApproval::class;
+        $def = app(\App\Services\CadastralDept\WorkflowDefinition::class);
+        $units = array_filter($def->desks(), fn ($m) => !empty($m['head']));
+
+        $rules = ['head_approval' => 'required|boolean'];
+        $names = ['head_approval' => 'Head of Unit approval'];
+        foreach ($units as $desk => $meta) {
+            $rules['heads.' . $desk] = ['nullable', 'integer', Rule::exists('sqlsrv.users', 'id')];
+            $names['heads.' . $desk] = $meta['head'];
+        }
+        $data = $request->validate($rules, [], $names);
+
+        return $this->attempt(function () use ($data, $units, $ha) {
+            $this->requireCadastralTables();
+            $settings = new \App\Services\Cadastral\CadastralSettings();
+            $db = DB::connection('sqlsrv');
+
+            $wanted = [$ha::SETTING_ON => ['bool', (bool) $data['head_approval'], 'Head of Unit approval']];
+            foreach ($units as $desk => $meta) {
+                $wanted[$ha::SETTING_HEAD . $desk] = ['int', (int) ($data['heads'][$desk] ?? 0), $meta['head'] . ' (Head of Unit)'];
+            }
+
+            $before = [];
+            $after = [];
+            foreach ($wanted as $key => [$type, $value, $label]) {
+                $old = $key === $ha::SETTING_ON ? $ha::enabled() : ($ha::headUserId(substr($key, strlen($ha::SETTING_HEAD))) ?? 0);
+                if ($old === $value) {
+                    continue;
+                }
+                $before[$key] = $old;
+                $after[$key] = $value;
+            }
+            if ($after === []) {
+                return 'No change - those values are already saved.';
+            }
+
+            $db->transaction(function () use ($db, $after, $wanted) {
+                foreach ($after as $key => $value) {
+                    [$type, , $label] = $wanted[$key];
+                    $values = [
+                        'value' => \App\Services\Cadastral\CadastralSettings::encode($value, $type),
+                        'value_type' => $type,
+                        'label' => $label,
+                        'group' => 'head_of_unit',
+                        'updated_by' => Auth::id(),
+                        'updated_at' => now(),
+                    ];
+                    // Update-then-insert: sqlsrv has no insertOrIgnore.
+                    $updated = $db->table('cadastral_settings')->where('key', $key)->update($values);
+                    if (!$updated) {
+                        $db->table('cadastral_settings')->insert($values + ['key' => $key, 'created_at' => now()]);
+                    }
+                }
+            });
+            \App\Services\Cadastral\CadastralSettings::forget();
+
+            app(\App\Services\AuditService::class)->logAction('Cadastral Head of Unit Updated', 'CadastralSetting', null,
+                $before, $after, 'Head of Unit changed: ' . implode(', ', array_map(fn ($k) => $wanted[$k][2], array_keys($after))));
+
+            return 'Head of Unit saved. Head of Unit approval is ' . ($data['head_approval'] ? 'ON' : 'OFF') . '.';
+        }, 'Head of Unit saved.');
     }
 
     private function authorizeAdmin(): void

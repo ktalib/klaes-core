@@ -88,7 +88,7 @@
       </div>
     </div>
 
-    <!-- Requests Today — SCB Monitors only. Lives here rather than on the File
+    <!-- Requests Today — Registry Monitors only. Lives here rather than on the File
          Requests screen so that screen stays a compact working queue. -->
     <div id="fsTodayCard" class="fs-today" onclick="setActiveTab('requests')" hidden>
       <div class="fs-today-head">
@@ -110,7 +110,7 @@
       <div class="quick-action-btn" onclick="setActiveTab('scanner')">
         <div class="qa-ic"><i class="fas fa-qrcode"></i></div><span>Scan QR</span>
       </div>
-      <!-- SCB Monitors don't raise searches — they work the request queue — so the
+      <!-- Registry Monitors don't raise searches — they work the request queue — so the
            Quick Search shortcut is replaced by one into their File Requests View. -->
       <div class="quick-action-btn" data-qa="search" onclick="setActiveTab('files')">
         <div class="qa-ic"><i class="fas fa-magnifying-glass"></i></div><span>Quick Search</span>
@@ -354,7 +354,7 @@
       <div class="role-grid">
         <span class="role-chip" data-role="officer">Officer</span>
         <span class="role-chip" data-role="ofs">OFS Officer</span>
-        <span class="role-chip" data-role="scb">SCB Monitor</span>
+        <span class="role-chip" data-role="scb">Registry Monitor</span>
         <span class="role-chip active" data-role="admin">Super Admin</span>
       </div>
     </div>

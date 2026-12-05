@@ -23,10 +23,14 @@ document.addEventListener('DOMContentLoaded', function () {
     window.handleSubmit = handleSubmit;
     window.populateForm = populateForm;
     const isInstrumentCaptureCreatePage = window.location.pathname.toLowerCase().includes('/instruments/create');
+    // instruments/edit: saves the one record through PUT /instruments/{id}.
+    const isInstrumentEditPage = /\/instruments\/\d+\/edit\/?$/i.test(window.location.pathname);
     // Serial-only OP lookup (fetch candidates, let the user pick one) is restricted
     // to the MLS File Number Generator page. Everywhere else keeps the 5-field
     // disambiguation flow — see the comment in lookupOpSerialNumberAndAutofill().
-    const isMlsFileNumberGeneratorPage = window.location.pathname.toLowerCase().replace(/\/+$/, '') === '/file-numbers';
+    // Survey's OP pages opt in to the same serial pick-list with window.opSerialPickLookup (user, 2026-11-18).
+    const isMlsFileNumberGeneratorPage = window.location.pathname.toLowerCase().replace(/\/+$/, '') === '/file-numbers'
+        || window.opSerialPickLookup === true;
 
     // Wire up `#close-property-form` and cancel button for the property modal dialog on the instruments capture page
     const propDialogCloseBtn = document.getElementById('close-property-form');
@@ -257,6 +261,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (typeData) {
                     // Update current logic for the selected subtype
                     currentInstrumentType = subtype; // Update global state
+                    updateRequiredStars();
 
                     elements.dialogTitle.textContent = captureDialogTitle(subtype, typeData);
                     applyDialogTitleAccent();
@@ -307,23 +312,21 @@ document.addEventListener('DOMContentLoaded', function () {
 
     if (elements.regSerialInput) {
         elements.regSerialInput.addEventListener('input', updateRegistrationParticulars);
-        elements.regSerialInput.addEventListener('input', _scheduleOpCandidateCheck);
         elements.regSerialInput.addEventListener('blur', _scheduleOpCandidateCheck);
     }
     if (elements.regVolumeInput) {
         elements.regVolumeInput.addEventListener('input', updateRegistrationParticulars);
-        elements.regVolumeInput.addEventListener('input', _scheduleOpCandidateCheck);
         elements.regVolumeInput.addEventListener('blur', _scheduleOpCandidateCheck);
     }
     if (elements.regPageInput) {
-        elements.regPageInput.addEventListener('input', _scheduleOpCandidateCheck);
         elements.regPageInput.addEventListener('blur', _scheduleOpCandidateCheck);
     }
-    // Plot number and Allottee help disambiguate when serial+page+vol collide.
+    // The existing-OP check runs when the officer leaves a field, not while
+    // typing: on every keystroke pause it re-checked a half-typed value and
+    // the "OP Does Not Exist" card kept coming back.
     ['plotNumber', 'secondPartyName', 'tp_no'].forEach((id) => {
         const el = document.getElementById(id);
         if (el) {
-            el.addEventListener('input', _scheduleOpCandidateCheck);
             el.addEventListener('blur', _scheduleOpCandidateCheck);
         }
     });
@@ -331,10 +334,10 @@ document.addEventListener('DOMContentLoaded', function () {
     if (elements.opSerialNumberInput) {
         elements.opSerialNumberInput.addEventListener('blur', lookupOpSerialNumberAndAutofill);
         elements.opSerialNumberInput.addEventListener('change', lookupOpSerialNumberAndAutofill);
-        // The exact existing-OP check uses the OP serial together with the
-        // allottee and registration particulars. Trigger it here too, so it
-        // still runs when the serial is the final value the officer enters.
-        elements.opSerialNumberInput.addEventListener('input', _scheduleOpCandidateCheck);
+        // First entry: check the OP serial on its own. The exact existing-OP
+        // check (serial + allottee + reg particulars) runs here too, so it
+        // still fires when the serial is the final value the officer enters.
+        elements.opSerialNumberInput.addEventListener('blur', checkOpSerialFirstEntry);
         elements.opSerialNumberInput.addEventListener('blur', _scheduleOpCandidateCheck);
 
         // As-you-type search + Enter-to-search only on the MLS File Number Generator
@@ -418,6 +421,47 @@ document.addEventListener('DOMContentLoaded', function () {
      * take (read-only — the number is only consumed at registration). Blank when
      * the vault is not configured, so the line never shows a misleading value.
      */
+    // Register clash guard (InstrumentRegistrationService::clashGuardStatus):
+    // `blocked` = the register will refuse the next number, `warning` = its
+    // volume is about to roll into an occupied one. Written as a note under the
+    // banner, not a popup: the preview is fetched while the "You are about to
+    // register" Swal is open, and a second Swal would replace it.
+    function paintRegisterGuard(targetId, data) {
+        const el = document.getElementById(targetId);
+        if (!el) return;
+        const noteId = targetId + '-guard';
+        let note = document.getElementById(noteId);
+        const text = data && (data.blocked ? data.block_message : data.warning);
+        if (!text) {
+            if (note) note.remove();
+            return;
+        }
+        const anchor = el.closest('div, p, li') || el;
+        if (!note) {
+            note = document.createElement('div');
+            note.id = noteId;
+            anchor.insertAdjacentElement('afterend', note);
+        }
+        note.style.cssText = 'margin-top:6px;padding:6px 8px;border-radius:6px;font-size:12px;text-align:left;'
+            + (data.blocked
+                ? 'background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;font-weight:600;'
+                : 'background:#fffbeb;color:#b45309;border:1px solid #fde68a;');
+        note.textContent = (data.blocked ? 'Registration paused: ' : 'Warning: ') + text;
+    }
+
+    // The same note, as markup for the "You are about to register" popup.
+    function registerGuardMarkup(data) {
+        const text = data && (data.blocked ? data.block_message : data.warning);
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = (data.blocked ? 'Registration paused: ' : 'Warning: ') + text;
+        div.style.cssText = 'margin-top:10px;padding:8px 10px;border-radius:8px;font-size:13px;text-align:left;'
+            + (data.blocked
+                ? 'background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;font-weight:600;'
+                : 'background:#fffbeb;color:#b45309;border:1px solid #fde68a;');
+        return div.outerHTML;
+    }
+
     function fetchRegistrationPreview(instrumentType, opType) {
         if (!instrumentType) return Promise.resolve(null);
 
@@ -480,6 +524,7 @@ document.addEventListener('DOMContentLoaded', function () {
         fetchRegistrationPreview(instrumentType, opType).then(data => {
             const value = data ? data[field || 'formatted'] : null;
             vaultPreviewByTarget[targetId] = (value === 0 || value) ? String(value) : '\u2014';
+            paintRegisterGuard(targetId, data);
             // Painted rather than assigned: this answer can land AFTER a missing
             // number was chosen, and must not overwrite it with the vault's.
             paintRegistrationPreview(targetId);
@@ -856,6 +901,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     + 'font-size:22px;color:' + opts.accent + ';">'
                     + volume + '</strong></p>'
                     + '</div>'
+                    + registerGuardMarkup(preview)
                     + (report ? backfillNoticeMarkup(report) : ''),
                 width: report ? 500 : 440,
                 showCancelButton: true,
@@ -1188,6 +1234,16 @@ document.addEventListener('DOMContentLoaded', function () {
      * something else writes a number, e.g. TEMP allocation for an OP).
      * ------------------------------------------------------------------------ */
     const FILE_NUMBER_SEARCH_URL = '/api/file-numbers/indexing-search';
+    // Instruments a consent authorises pick from the Applications for Consent
+    // (/deeds-applications) instead: they cannot be registered without one, and
+    // temporary "(T)" files exist there but never in the indexing table.
+    const CONSENT_FILE_SEARCH_URL = '/api/file-numbers/consent-search';
+    const CONSENT_SOURCED_TYPES = {
+        'deed-of-assignment': 'Assignment',
+        'deed-of-gift': 'Gift',
+        'deed-of-mortgage': 'Mortgage',
+        'tripartite-mortgage': 'Mortgage'
+    };
     let fileNumberSyncing = false;   // guards the two-way mirror against a loop
 
     function fileNumberSelectEl() {
@@ -1211,11 +1267,19 @@ document.addEventListener('DOMContentLoaded', function () {
                 ? jQuery('#registration-dialog')
                 : jQuery(document.body),
             ajax: {
-                url: FILE_NUMBER_SEARCH_URL,
+                // Read per request: the same dropdown serves every instrument type.
+                url: () => (CONSENT_SOURCED_TYPES[currentInstrumentType]
+                    ? CONSENT_FILE_SEARCH_URL
+                    : FILE_NUMBER_SEARCH_URL),
                 dataType: 'json',
                 delay: 250,
                 cache: true,
-                data: params => ({ q: params.term || '', page: params.page || 1, per_page: 30 }),
+                data: params => ({
+                    q: params.term || '',
+                    page: params.page || 1,
+                    per_page: 30,
+                    consent_type: CONSENT_SOURCED_TYPES[currentInstrumentType] || '',
+                }),
                 processResults: (data, params) => ({
                     results: (data && data.results) ? data.results : [],
                     pagination: { more: !!(data && data.pagination && data.pagination.more) },
@@ -1424,8 +1488,12 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
 
+    // The fields the property description is built from.
+    const PROPERTY_DESCRIPTION_FIELDS = ['house_no', 'plotNumber', 'desc_lga', 'desc_district', 'propertyState', 'manual_district', 'streetName', 'manual_street_name'];
+    let propertyDescriptionReleaseBound = false;
+
     // Property Description Auto-update listeners
-    ['house_no', 'plotNumber', 'desc_lga', 'desc_district', 'propertyState', 'manual_district', 'streetName', 'manual_street_name'].forEach(id => {
+    PROPERTY_DESCRIPTION_FIELDS.forEach(id => {
         const el = document.getElementById(id);
         if (el) {
             const eventType = el.tagName === 'SELECT' ? 'change' : 'input';
@@ -1591,10 +1659,86 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function getTpLookupUrls() {
         const urls = window.InstrumentCaptureConfig?.urls || {};
+        const search = urls.tpLookupSearch || '/instruments/tp-lookups/search';
         return {
-            search: urls.tpLookupSearch || '/instruments/tp-lookups/search',
+            search,
             store: urls.tpLookupStore || '/instruments/tp-lookups',
+            check: urls.tpLookupCheck || search.replace(/\/search(\?.*)?$/, '/check'),
         };
+    }
+
+    // The same rule as App\Support\TpNumberKey::problem() (user, 2026-11-05): an OP's TP No is required,
+    // and reads TP or BLM / a known agency / letter-only area codes / the layout number. Keep the two alike.
+    const TP_AGENCIES = ['K', 'KN', 'KNUP', 'KNUPDA', 'KUNPDA', 'KNUPD', 'KW', 'KANO', 'KAS', 'KASEPPA', 'KASSEPA', 'KASSEPPA',
+        'KASSEP', 'KASEPA', 'KSSEPA', 'MLPP', 'MIPP', 'MLP', 'MLUPP', 'PP', 'UDB', 'UBD', 'MB'];
+    function tpNoProblem(raw) {
+        const shown = (raw || '').toString().trim();
+        const s = shown.replace(/\s+/g, '').toUpperCase();
+        if (!s) return 'TP No is required for an Occupancy Permit (OP).';
+        const parts = s.split('/');
+        if (!['TP', 'BLM'].includes(parts[0])) return `TP No "${shown}" must start with TP/ (or BLM/) and use / between parts, e.g. TP/KN/215M.`;
+        if (parts.length < 3) return `TP No "${shown}" needs the agency and the layout number, e.g. TP/KN/215M or TP/MLPP/DKD/001.`;
+        if (parts.includes('')) return `TP No "${shown}" has an empty part (two slashes together, or one at the end).`;
+        if (!TP_AGENCIES.includes(parts[1])) return `TP No "${shown}": "${parts[1]}" is not a known agency. Use K, KN, KNUPDA, MLPP, KASEPPA, PP, UDB or MB.`;
+        for (const seg of parts.slice(2, -1)) {
+            if (!/^[A-Z]+$/.test(seg)) return `TP No "${shown}": "${seg}" is not an area code. Area codes are letters only (DKD, KBT, UC).`;
+        }
+        const serial = parts[parts.length - 1];
+        if (!/^\d+[A-Z]{0,2}$/.test(serial)) return `TP No "${shown}": "${serial}" is not a layout number. It is digits, then up to two letters (215M, 001, 5A).`;
+        return '';
+    }
+
+    // The same rule for other OP screens on pages that load this file (OSS Match OP's "OP details needed").
+    window.KlaesTpNo = { problem: tpNoProblem };
+
+    function isOpCapture() {
+        return currentInstrumentType === 'occupancy-permit' || currentInstrumentType === 'Occupancy Permit';
+    }
+
+    // The red * on TP No: shown while an OP is being captured, the only time it is required.
+    function updateRequiredStars() {
+        document.getElementById('tp_no_required_star')?.classList.toggle('hidden', !isOpCapture());
+    }
+
+    // Editing an OP: the TP No it was saved with. Left as it was, it is not checked, so an older OP with a
+    // blank or misspelt one can still be edited for something else (InstrumentController::update does the same).
+    function rememberLoadedTp(value) {
+        const selectEl = document.getElementById('tp_no');
+        if (selectEl) selectEl.dataset.loaded = (value || '').toString().trim();
+    }
+
+    function isEditingWithLoadedTp() {
+        const storeUrl = document.getElementById('storeUrl')?.value || '';
+        const selectEl = document.getElementById('tp_no');
+        if (!selectEl || selectEl.dataset.loaded === undefined) return false;
+        if (!storeUrl.includes(getCaptureEndpoints().base + '/') || storeUrl.endsWith('/store')) return false;
+        return getTpLookupValue().toUpperCase() === selectEl.dataset.loaded.toUpperCase();
+    }
+
+    function showTpNote(text, tone) {
+        const note = document.getElementById('tp_no_note');
+        if (!note) return;
+        note.textContent = text || '';
+        note.classList.toggle('hidden', !text);
+        note.style.color = tone === 'error' ? '#dc2626' : (tone === 'warn' ? '#b45309' : '#047857');
+    }
+
+    // Under the TP No box on an OP: red when it cannot be saved, amber when it is not in Public Layout
+    // Plans (still saves), green with the layout it names. Other instrument types get no note.
+    let tpCheckSeq = 0;
+    async function runTpCheck() {
+        const value = getTpLookupValue();
+        const seq = ++tpCheckSeq;
+        if (!isOpCapture() || !value || value === '__other__') { showTpNote(''); return; }
+        const problem = tpNoProblem(value);
+        if (problem) { showTpNote(problem, 'error'); return; }
+        try {
+            const res = await fetch(getTpLookupUrls().check + '?tp_no=' + encodeURIComponent(value), { headers: { Accept: 'application/json' } });
+            const d = res.ok ? await res.json() : null;
+            if (seq !== tpCheckSeq || !d) return;
+            const ops = d.ops ? ` ${d.ops.toLocaleString()} OP(s) already on this layout.` : '';
+            showTpNote((d.message || '') + (d.ok ? ops : ''), !d.ok ? 'error' : (d.in_register ? 'ok' : 'warn'));
+        } catch (e) { /* the note is a help only; the save still checks */ }
     }
 
     /**
@@ -1642,6 +1786,10 @@ document.addEventListener('DOMContentLoaded', function () {
         const manualEl = document.getElementById('manual_tp_no');
         const value = manualEl?.value?.trim().toUpperCase() || '';
         if (!selectEl || selectEl.value !== '__other__' || !value || value === 'OTHER' || value === 'OTHERS') {
+            return value;
+        }
+        // A misspelt number would join the TP list everyone picks from; the note under the box says why.
+        if (tpNoProblem(value)) {
             return value;
         }
 
@@ -1700,14 +1848,17 @@ document.addEventListener('DOMContentLoaded', function () {
 
             jQuery(selectEl).on('select2:select', function (event) {
                 setTpLookupManualVisibility(event.params?.data?.id === '__other__');
+                runTpCheck();
             });
             jQuery(selectEl).on('select2:clear', function () {
                 setTpLookupManualVisibility(false);
+                runTpCheck();
             });
         }
 
         selectEl.addEventListener('change', () => {
             setTpLookupManualVisibility(selectEl.value === '__other__');
+            runTpCheck();
         });
 
         const manualEl = document.getElementById('manual_tp_no');
@@ -1717,6 +1868,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 updatePropertyDescription();
             });
             manualEl.addEventListener('blur', () => {
+                runTpCheck();
                 persistManualTpLookup().catch(error => console.warn(error.message || error));
             });
         }
@@ -1851,6 +2003,9 @@ document.addEventListener('DOMContentLoaded', function () {
     function updateSolicitorOfficeAddress() {
         const addressField = document.getElementById('solicitorAddress');
         if (!addressField) return;
+        // Edit: the stored address stands until the officer changes the location
+        // (released by the listener below).
+        if (addressField.dataset.keepStored === '1') return;
 
         const parts = getSolicitorAddressParts();
         addressField.value = parts.join(', ');
@@ -1898,6 +2053,25 @@ document.addEventListener('DOMContentLoaded', function () {
 
     window.handleSolicitorDistrictChange = handleSolicitorDistrictChange;
     window.updateSolicitorOfficeAddress = updateSolicitorOfficeAddress;
+
+    // Release the Edit hold on the solicitor address when the officer, not the
+    // form restoring itself, changes the solicitor's location.
+    (function bindSolicitorAddressRelease() {
+        const ids = ['solicitorDistrict', 'solicitorDistrictOther', 'solicitorDistrictCustom', 'solicitorLga', 'solicitorCity', 'solicitorState'];
+        const release = (target) => {
+            const field = document.getElementById('solicitorAddress');
+            if (!field || field.dataset.keepStored !== '1' || !target || !ids.includes(target.id)) return;
+            delete field.dataset.keepStored;
+            // A new state reloads its LGAs first; that handler recomposes itself.
+            if (target.id !== 'solicitorState') updateSolicitorOfficeAddress();
+        };
+        ['input', 'change'].forEach(type => document.addEventListener(type, (e) => {
+            if (e.isTrusted) release(e.target);
+        }, true));
+        if (window.jQuery) {
+            jQuery(document).on('select2:select select2:unselect', (e) => release(e.target));
+        }
+    })();
 
     function attachSolicitorListeners() {
         const sidebarToggle = document.getElementById('includeSolicitorSidebar');
@@ -3723,7 +3897,8 @@ document.addEventListener('DOMContentLoaded', function () {
             'tripartite-mortgage': 'Mortgage'
         };
         if (!consentGatedTypes.hasOwnProperty(currentInstrumentType)) return true;
-        if (duplicateCheckState.isUpdateMode) return true;
+        // Editing a registered instrument: its consent was checked at capture.
+        if (duplicateCheckState.isUpdateMode || window.editRecordData) return true;
 
         const fileNo = (elements.displayFileno?.value || '').trim();
         if (!fileNo) return true; // no file yet — don't block
@@ -4780,6 +4955,7 @@ document.addEventListener('DOMContentLoaded', function () {
             storeUrlInput.value = `${getCaptureEndpoints().base}/${record.id}`;
             setHidden('_method', 'PUT');
         }
+        rememberLoadedTp(record.tp_no);
 
         populateForm(record);
         
@@ -4842,6 +5018,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     function getSubmitLabel() {
+        if (isInstrumentEditPage) return 'Update Instrument';
         const override = (window.ossOpSubmitLabel || '').toString().trim();
         if (override) return override;
         // A CofO draws its number from a pagination vault rather than the deed
@@ -4948,6 +5125,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     function setOssOpSubmitMode(isContinueMode) {
+        if (isInstrumentEditPage) return;
         if (window.ossOpContext !== true && window.ffrExistingManualRegistration !== true && isInstrumentCaptureCreatePage) return;
         window.ossOpSubmitLabel = isContinueMode
             ? 'Continue with File Commissioning'
@@ -4974,6 +5152,16 @@ document.addEventListener('DOMContentLoaded', function () {
        ══════════════════════════════════════════════════════════════════════════ */
     const OPCF_LOOKUP_URL = '/lands-one-stop-shop/applications/op-resettlement/op-commissioned-file';
     const OPCF_SAVE_URL = '/lands-one-stop-shop/applications/op-resettlement/op-capture-commissioned';
+    // The Transfer of Title that follows when the OP's allottee is not the file's holder (user, 2026-11-19).
+    const OPCF_TOT_URL = '/lands-one-stop-shop/applications/save-ffr-change-of-name';
+    // Names compared as the server does loosely: case, spacing and punctuation ignored.
+    const opcfSameName = (a, b) => {
+        const n = v => (v || '').toString().toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+        return n(a) !== '' && n(a) === n(b);
+    };
+    // 2026 commissionings only (user, 2026-11-05); the server enforces it, see
+    // OpResettlementApplicationController::COMMISSIONED_OP_YEAR.
+    const OPCF_YEAR = 2026;
     let opcfFile = null;        // resolved commissioned file; null until Check succeeds
     let opcfWired = false;      // band listeners are attached once, lazily
 
@@ -5028,32 +5216,56 @@ document.addEventListener('DOMContentLoaded', function () {
         if (opcfWired) return;
         opcfWired = true;
 
-        const input = opcfEl('opcf-file-no');
-
-        // Same picker the rest of the app uses, scoped to MLS — a commissioned OP file
-        // is always an MLS number. The field is disabled, so this is the only way in, and
-        // the lookup runs straight off the selection rather than a separate confirm step.
-        const selectBtn = opcfEl('opcf-select-btn');
-        if (selectBtn) {
-            selectBtn.addEventListener('click', () => {
-                if (typeof window.GlobalFileNoModal === 'undefined' || typeof window.GlobalFileNoModal.open !== 'function') {
-                    opcfShowError('The global file selector is not loaded on this page — type the file number instead.');
-                    return;
-                }
-                window.GlobalFileNoModal.open({
-                    allowedTabs: ['mls'],
-                    autoPopulateGenericFields: false,
-                    callback: function (fileData) {
-                        const picked = (fileData && fileData.fileNumber ? fileData.fileNumber : '')
-                            .toString().trim().replace(/-+$/, '');
-                        if (!picked) return;
-                        if (input) input.value = picked.toUpperCase();
-                        opcfResetLookup();
-                        opcfLookup();
-                    },
-                });
-            });
+        const select = opcfEl('opcf-file-no');
+        if (!select || !(window.jQuery && jQuery.fn.select2)) {
+            opcfShowError('The indexed file-number dropdown is unavailable.');
+            return;
         }
+
+        const $select = jQuery(select);
+        $select.select2({
+            width: '100%',
+            placeholder: select.dataset.placeholder || 'Search indexed commissioned files',
+            allowClear: true,
+            minimumInputLength: 0,
+            dropdownParent: jQuery('#registration-dialog').length
+                ? jQuery('#registration-dialog')
+                : jQuery(document.body),
+            ajax: {
+                url: '/api/file-numbers/indexing-search',
+                dataType: 'json',
+                delay: 250,
+                cache: true,
+                data: params => ({
+                    q: params.term || '',
+                    page: params.page || 1,
+                    per_page: 30,
+                    commissioned_year: OPCF_YEAR,
+                }),
+                processResults: data => ({
+                    results: (data && data.results) ? data.results : [],
+                    pagination: { more: !!(data && data.pagination && data.pagination.more) },
+                }),
+            },
+            templateResult: item => {
+                if (!item.id) return item.text;
+                const subtitle = item.subtitle || item.file_title || '';
+                const registry = item.registry ? ' | ' + escapeHtmlText(item.registry) : '';
+                return jQuery(
+                    '<div class="fileno-option">'
+                    + '<div class="fileno-option__no">' + escapeHtmlText(item.text) + escapeHtmlText(registry) + '</div>'
+                    + (subtitle ? '<div class="fileno-option__sub">' + escapeHtmlText(subtitle) + '</div>' : '')
+                    + '</div>'
+                );
+            },
+            templateSelection: item => item.text || item.id || '',
+        });
+
+        $select.on('select2:select', function () {
+            opcfResetLookup();
+            opcfLookup();
+        });
+        $select.on('select2:clear', opcfResetLookup);
     }
 
     function opcfLookup() {
@@ -5098,6 +5310,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 seed('plotNumber', d.plot_no);
                 seed('propertyDescription', d.location);
                 seed('lga', d.lga);
+                seed('tp_no', d.tp_no);
             })
             .catch(err => {
                 console.error('Commissioned file lookup failed', err);
@@ -5157,6 +5370,8 @@ document.addEventListener('DOMContentLoaded', function () {
             lga: val('lga'),
             location: val('propertyDescription'),
             plot_no: val('plotNumber'),
+            // The dialog's TP No. box (user, 2026-11-19: it was never sent).
+            tp_no: val('tp_no') || val('tp_no_other'),
             serial_no: val('serial_no'),
             page_no: val('reg_page_no') || val('reg_page_no_display'),
             volume_no: val('volume_no'),
@@ -5164,23 +5379,39 @@ document.addEventListener('DOMContentLoaded', function () {
             deeds_time: val('registrationTime'),
         };
 
+        // The OP went to someone other than the file's holder: the plot changed hands, so offer the
+        // Transfer of Title (allottee -> holder) in the same step (user, 2026-11-19: RES-2026-1604).
+        const holder = (opcfFile.file_name || '').toString().trim();
+        const changedHands = holder !== '' && holder !== '—' && !opcfSameName(allottee, holder);
+        const esc = v => (v || '').toString().replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const totNote = changedHands
+            ? `<div class="mt-3 text-left text-xs bg-amber-50 border border-amber-300 rounded-lg p-3 space-y-2">
+                 <div class="font-semibold text-amber-800">The OP holder is not the file's holder.</div>
+                 <div>OP allottee: <b>${esc(allottee)}</b> &middot; File title: <b>${esc(holder)}</b></div>
+                 <label class="flex items-start gap-2"><input type="checkbox" id="opcfAlsoTot" checked style="margin-top:2px;">
+                   <span>Also create the Transfer of Title: <b>${esc(allottee)}</b> &rarr; <b>${esc(holder)}</b></span></label>
+               </div>`
+            : `<p class="mt-2 text-left text-xs text-gray-500">No Transfer of Title is created — the
+                   holder is not changing.</p>`;
+
         Swal.fire({
-            icon: 'question',
+            icon: changedHands ? 'warning' : 'question',
             title: 'Capture OP and Match?',
-            html: `This writes one PRA row — the Occupancy Permit for <b>${opcfFile.file_no}</b>.
+            html: `This writes the Occupancy Permit for <b>${esc(opcfFile.file_no)}</b>.
                    <div class="mt-3 text-left text-xs bg-gray-50 border border-gray-200 rounded-lg p-3 space-y-1">
-                     <div><b>OP:</b> Kano State Government &rarr; <span class="text-emerald-700 font-semibold">${allottee}</span></div>
-                     <div><b>File No:</b> ${opcfFile.file_no} <span class="text-gray-400">(system ${systemFileno || 'TEMP'})</span></div>
-                     <div><b>Prop ID:</b> ${opcfFile.prop_id || 'will be allocated'}</div>
+                     <div><b>OP:</b> Kano State Government &rarr; <span class="text-emerald-700 font-semibold">${esc(allottee)}</span></div>
+                     <div><b>File No:</b> ${esc(opcfFile.file_no)} <span class="text-gray-400">(system ${esc(systemFileno || 'TEMP')})</span></div>
+                     <div><b>Prop ID:</b> ${esc(opcfFile.prop_id || 'will be allocated')}</div>
                    </div>
-                   <p class="mt-2 text-left text-xs text-gray-500">No Transfer of Title is created — the
-                   holder is not changing.</p>`,
+                   ${totNote}`,
             showCancelButton: true,
             confirmButtonText: 'Yes, Capture',
             cancelButtonText: 'Cancel',
             confirmButtonColor: '#2563eb',
+            preConfirm: () => ({ alsoTot: changedHands && !!document.getElementById('opcfAlsoTot')?.checked }),
         }).then(result => {
             if (!result.isConfirmed) return;
+            const alsoTot = !!(result.value && result.value.alsoTot);
 
             const csrf = document.querySelector('input[name="_token"]')?.value
                 || document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
@@ -5204,8 +5435,31 @@ document.addEventListener('DOMContentLoaded', function () {
                     window._opCaptureSubmitted = true;
                     window.opCommissionedFileMode = false;
                     if (typeof closeRegistrationDialog === 'function') closeRegistrationDialog();
-                    Swal.fire({ icon: 'success', title: 'Occupancy Permit created', text: d.message })
-                        .then(() => window.location.reload());
+                    const done = (icon, title, text) => Swal.fire({ icon, title, text }).then(() => window.location.reload());
+                    if (!alsoTot) {
+                        done('success', 'Occupancy Permit created', d.message);
+                        return;
+                    }
+                    // Then the Transfer of Title, through the same save the Change of Name flow uses.
+                    fetch(OPCF_TOT_URL, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
+                        body: JSON.stringify({
+                            source_file_no: opcfFile.file_no,
+                            party_1: allottee,
+                            party_2: holder,
+                            op_serial_number: payload.op_serial_number,
+                        }),
+                    })
+                        .then(r => r.json().then(t => ({ ok: r.ok, t })).catch(() => ({ ok: r.ok, t: {} })))
+                        .then(({ ok: totOk, t }) => totOk && t.success
+                            ? done('success', 'OP and Transfer of Title created',
+                                'Occupancy Permit for ' + allottee + ', then Transfer of Title ' + allottee + ' → ' + holder + '.')
+                            : done('warning', 'OP created; Transfer of Title not created',
+                                (t.message || 'Unknown error.') + ' Add the Transfer of Title from the OSS screen.'))
+                        .catch(() => done('warning', 'OP created; Transfer of Title not created',
+                            'The request failed. Add the Transfer of Title from the OSS screen.'));
                 })
                 .catch(err => {
                     console.error('Commissioned-file capture failed', err);
@@ -5230,7 +5484,13 @@ document.addEventListener('DOMContentLoaded', function () {
         window._opCaptureSubmitted = false;
 
         const input = opcfEl('opcf-file-no');
-        if (input) input.value = '';
+        if (input) {
+            if (window.jQuery && jQuery(input).hasClass('select2-hidden-accessible')) {
+                jQuery(input).val(null).trigger('change');
+            } else {
+                input.value = '';
+            }
+        }
         opcfResetLookup();
 
         openRegistrationDialog('occupancy-permit');
@@ -5383,8 +5643,19 @@ document.addEventListener('DOMContentLoaded', function () {
         const modalContainer = document.querySelector('#generateModal [x-data="fileNumberGenerator()"]');
         const component = modalContainer && modalContainer._x_dataStack ? modalContainer._x_dataStack[0] : null;
 
-        const fileName = (record.party_2_name || record.party_1_name || '').toString().trim();
+        let fileName = (record.party_2_name || record.party_1_name || '').toString().trim();
+        // plotNo is this OP's own plot (used to strip it out of the location);
+        // commissionPlotNo is what the commissioning card shows — every merged plot.
         const plotNo = (record.plot_number || '').toString().trim();
+        let commissionPlotNo = plotNo;
+        let mergerNames = (record.merger_file_name || '').toString().trim();
+        let mergerPlots = (record.merger_plot_nos || '').toString().trim();
+        // A later OP of a merger picked from the lookup: add its holder and plot.
+        // (A newly typed OP was already added in submitPraRecord, which marks the
+        // record skip_op_saved_dialog.)
+        if (window._isOngoingMerger === true && record.skip_op_saved_dialog !== true) {
+            rememberMergerOp(record.party_2_name, record.plot_number);
+        }
         const tpNo = (record.tp_no || '').toString().trim();
         const lga = (record.lga || record.survey_lga || '').toString().trim();
         const street = (record.street_name || '').toString().trim();
@@ -5584,7 +5855,11 @@ document.addEventListener('DOMContentLoaded', function () {
         // this guard the user sees the same dialog twice and has to click
         // "Continue with File Commissioning" two times before the commission
         // modal opens.
-        if (window.ossOpContext === true && !isFfrExistingManualRegistrationFlow() && window._isOngoingMerger !== true && record && record.skip_op_saved_dialog !== true) {
+        // Shown after EVERY OP of a merger too (it used to be skipped once a merger
+        // was under way, which sent the second OP straight to commissioning with
+        // only its own holder and plot): the officer either adds another OP or
+        // chooses Continue with File Commissioning for the whole group.
+        if (window.ossOpContext === true && !isFfrExistingManualRegistrationFlow() && record && record.skip_op_saved_dialog !== true) {
             const opSavedAction = await showOpSavedActionsDialog({ propId: record.prop_id });
 
             if (opSavedAction === 'end') {
@@ -5622,6 +5897,9 @@ document.addEventListener('DOMContentLoaded', function () {
                     await stampPraMergerGroup(record.prop_id, window._mergerGroupId);
                 }
 
+                // This OP's holder and plot join the merged file's name and plot.
+                rememberMergerOp(record.party_2_name, record.plot_number);
+
                 resetOpFormForNextMergerCapture();
                 if (elements.submitBtn) {
                     elements.submitBtn.dataset.submitting = '';
@@ -5634,6 +5912,38 @@ document.addEventListener('DOMContentLoaded', function () {
                 return;
             }
             // 'proceed' (or after Subdivision flagged) — fall through to commission.
+        }
+
+        // Merger → Continue with File Commissioning: the one commissioned file
+        // carries every merged OP's holder and plot. The holders also go out as the
+        // source "original owner", so the Land commissioning check (file title must
+        // match the OP allottee) sees the same names on both sides, and the
+        // post-commission step sees no name change and records no Transfer of Title:
+        // a merger with the same holders is not a change of ownership.
+        if (!mergerNames && window._isOngoingMerger === true) {
+            const summary = mergerSummary();
+            mergerNames = summary.names;
+            mergerPlots = summary.plots;
+        }
+        if (mergerNames) {
+            fileName = mergerNames;
+            if (window.pendingExistingOpPraContext) {
+                window.pendingExistingOpPraContext.merger_source_parties = mergerNames;
+            }
+            if (window.lastCommissionSourceOp) {
+                window.lastCommissionSourceOp.original_owner = mergerNames;
+            }
+        }
+        if (mergerPlots) {
+            commissionPlotNo = mergerPlots;
+            if (window.pendingExistingOpPraContext) {
+                window.pendingExistingOpPraContext.merger_plot_nos = mergerPlots;
+            }
+        }
+        const sourceOriginalOwner = mergerNames || record.party_2_name || record.party_2 || record.Grantee || '';
+        if (window._isOngoingMerger === true) {
+            // The merger ends here: the next OP captured starts a new one.
+            resetMergerState();
         }
 
         if (component) {
@@ -5655,7 +5965,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             component.defaultAllocationType = defaultAllocationType;
             component.batchMode = false;
-            component.plotNo = plotNo;
+            component.plotNo = commissionPlotNo;
             component.tpNo = tpNo;
             component.location = location;
             component.lga = lga;
@@ -5670,7 +5980,7 @@ document.addEventListener('DOMContentLoaded', function () {
             component.sourceSerialNo = record.serial_no || '';
             component.sourcePageNo = record.page_no || record.serial_no || '';
             component.sourceVolumeNo = record.volume_no || '';
-            component.sourceOriginalOwner = record.party_2_name || record.party_2 || record.Grantee || '';
+            component.sourceOriginalOwner = sourceOriginalOwner;
             // Existing OP linkage should be enforced; brand-new OP flow keeps this false.
             component.requireOpSource = hasExistingSource;
 
@@ -5679,7 +5989,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 component.currentEntryIndex = 0;
             }
 
-            component.locationEntries[0].plotNo = plotNo;
+            component.locationEntries[0].plotNo = commissionPlotNo;
             component.locationEntries[0].tpNo = tpNo;
             component.locationEntries[0].location = location;
             component.locationEntries[0].lga = lga;
@@ -5741,7 +6051,7 @@ document.addEventListener('DOMContentLoaded', function () {
         setHidden('source_serial_no', record.serial_no || '');
         setHidden('source_page_no', record.page_no || record.serial_no || '');
         setHidden('source_volume_no', record.volume_no || '');
-        setHidden('source_original_owner', record.party_2_name || record.party_2 || record.Grantee || '');
+        setHidden('source_original_owner', sourceOriginalOwner);
         setHidden('require_op_source', hasExistingSource ? '1' : '0');
 
         if (typeof window.openCommissionFileNoModal === 'function') {
@@ -5959,7 +6269,22 @@ document.addEventListener('DOMContentLoaded', function () {
         return `${hh}:${mm}`;
     }
 
+    // True while populateForm() is writing a saved record into the form.
+    let restoringRecord = false;
+
     function populateForm(data) {
+        restoringRecord = true;
+        try {
+            populateFormFields(data);
+        } finally {
+            restoringRecord = false;
+        }
+    }
+
+    function populateFormFields(data) {
+        // The consent gate and the duplicate / OP checks stand down for an update.
+        duplicateCheckState.isUpdateMode = true;
+
         // Configure form for UPDATE
         let methodField = elements.registrationForm.querySelector('input[name="_method"]');
         if (!methodField) {
@@ -5975,12 +6300,21 @@ document.addEventListener('DOMContentLoaded', function () {
             // Update URL to the update route: /instruments/{id}
             storeUrlInput.value = `${getCaptureEndpoints().base}/${data.id}`;
         }
+        rememberLoadedTp(data.tp_no);
 
         safeSetValue('firstPartyName', data.party_1_name);
         safeSetValue('secondPartyName', data.party_2_name);
-        safeSetValue('firstPartyStreet', data.party_1_address);
+        // party_N_street is the stored address with its district / LGA / state
+        // taken back off (InstrumentController::withEditableAddressParts());
+        // saving appends them again, so the full address must not go back in.
+        const street = (n) => data[`party_${n}_street`] ?? data[`party_${n}_address`];
+        restoreSelectOrManual('firstPartyStreet', street(1));
         safeSetValue('firstPartyPhone', data.party_1_phone);
-        safeSetValue('secondPartyStreet', data.party_2_address);
+        safeSetValue('firstPartyHouseNo', data.party_1_house_no);
+        safeSetValue('firstPartyPlotNo', data.party_1_plot_no);
+        restoreSelectOrManual('secondPartyStreet', street(2));
+        safeSetValue('secondPartyHouseNo', data.party_2_house_no);
+        safeSetValue('secondPartyPlotNo', data.party_2_plot_no);
         safeSetValue('secondPartyPhone', data.party_2_phone);
         safeSetValue('secondPartyGender', data.party_2_gender);
 
@@ -5990,9 +6324,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 toggle.checked = true;
                 toggle.dispatchEvent(new Event('change'));
                 safeSetValue('coMortgagorName', data.party_3_name);
-                safeSetValue('coMortgagorAddress', data.party_3_address);
-                safeSetValue('coMortgagorDistrict', data.party_3_district);
-                safeSetValue('coMortgagorState', data.party_3_state);
+                safeSetValue('coMortgagorAddress', street(3));
+                restoreSelectOrManual('coMortgagorDistrict', data.party_3_district);
+                restoreStateOrClear('coMortgagorState', data.party_3_state);
                 safeSetValue('coMortgagorLga', data.party_3_lga);
                 safeSetValue('coMortgagorPhone', data.party_3_phone);
             }
@@ -6004,9 +6338,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 toggle.checked = true;
                 toggle.dispatchEvent(new Event('change'));
                 safeSetValue('thirdPartyName', data.party_4_name);
-                safeSetValue('thirdPartyAddress', data.party_4_address);
-                safeSetValue('thirdPartyDistrict', data.party_4_district);
-                safeSetValue('thirdPartyState', data.party_4_state);
+                safeSetValue('thirdPartyAddress', street(4));
+                restoreSelectOrManual('thirdPartyDistrict', data.party_4_district);
+                restoreStateOrClear('thirdPartyState', data.party_4_state);
                 safeSetValue('thirdPartyLga', data.party_4_lga);
                 safeSetValue('thirdPartyPhone', data.party_4_phone);
             }
@@ -6018,9 +6352,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 toggle.checked = true;
                 toggle.dispatchEvent(new Event('change'));
                 safeSetValue('party5Name', data.party_5_name);
-                safeSetValue('party5Address', data.party_5_address);
-                safeSetValue('party5District', data.party_5_district);
-                safeSetValue('party5State', data.party_5_state);
+                safeSetValue('party5Address', street(5));
+                restoreSelectOrManual('party5District', data.party_5_district);
+                restoreStateOrClear('party5State', data.party_5_state);
                 safeSetValue('party5Lga', data.party_5_lga);
                 safeSetValue('party5Phone', data.party_5_phone);
             }
@@ -6035,7 +6369,13 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         }
         safeSetValue('solicitorName', data.solicitor_name);
+        safeSetValue('solicitorPhone', data.solicitor_phone);
+        // The stored office address, unchanged. Picking a district / LGA / state
+        // normally rewrites this field; on Edit that waits until the officer
+        // changes one of them (see updateSolicitorOfficeAddress()).
         safeSetValue('solicitorAddress', data.solicitor_address);
+        const solicitorAddressEl = document.getElementById('solicitorAddress');
+        if (solicitorAddressEl && data.solicitor_address) solicitorAddressEl.dataset.keepStored = '1';
         safeSetValue('plotDescription', data.property_description);
         safeSetValue('plotLocation', data.properties_location || data.location); // Fallback
         safeSetValue('house_no', data.house_no);
@@ -6087,28 +6427,24 @@ document.addEventListener('DOMContentLoaded', function () {
         safeSetValue('leaseTerm', data.leaseTerm || data.lease_term);
         safeSetValue('subLeaseAmount', data.subLeaseAmount || data.sub_lease_amount);
         // Populate State and then LGA
+        restoreStateOrClear('firstPartyState', data.party_1_state);
         if (data.party_1_state) {
-            safeSetValue('firstPartyState', data.party_1_state);
             fetchLgas(data.party_1_state, 'firstPartyLga', data.party_1_lga || data.party_1_city);
         }
-        if (data.party_1_district) {
-            safeSetValue('firstPartyDistrict', data.party_1_district);
-        }
+        restoreSelectOrManual('firstPartyDistrict', data.party_1_district);
 
+        restoreStateOrClear('secondPartyState', data.party_2_state);
         if (data.party_2_state) {
-            safeSetValue('secondPartyState', data.party_2_state);
             fetchLgas(data.party_2_state, 'secondPartyLga', data.party_2_lga || data.party_2_city);
         }
-        if (data.party_2_district) {
-            safeSetValue('secondPartyDistrict', data.party_2_district);
+        restoreSelectOrManual('secondPartyDistrict', data.party_2_district);
+
+        if (data.party_3_state) {
+            fetchLgas(data.party_3_state, 'coMortgagorLga', data.party_3_lga || data.party_3_city);
         }
 
-        if (data.party_3_district) {
-            safeSetValue('coMortgagorDistrict', data.party_3_district);
-        }
-
+        restoreStateOrClear('solicitorState', data.solicitor_state);
         if (data.solicitor_state) {
-            safeSetValue('solicitorState', data.solicitor_state);
             fetchLgas(data.solicitor_state, 'solicitorLga', data.solicitor_lga || data.solicitor_city);
         }
         if (data.solicitor_district) {
@@ -6140,7 +6476,9 @@ document.addEventListener('DOMContentLoaded', function () {
         // setCofoVariant() above has already loaded that variant's options.
         if (data.cofo_type) {
             safeSetValue('cofoType', data.cofo_type);
-        } else if (data.op_type) {
+        } else if (data.op_type && currentInstrumentType !== 'occupancy-permit') {
+            // An OP keeps its type in op_type (the radio below); copying it into
+            // the CofO Type select wrote it into cofo_type on save.
             safeSetValue('cofoType', data.op_type);
         } else if (data.coo_recertification) {
             safeSetValue('cofoType', 'Recertification');
@@ -6196,13 +6534,118 @@ document.addEventListener('DOMContentLoaded', function () {
             safeSetValue('lpkn_no', data.lpkn_no);
         }
 
-        // Refresh property description once all fields are set
-        updatePropertyDescription();
+        // Property LGA: the record's lga when it has one (the select is
+        // prefilled from it server-side). Older captures stored the LGA only
+        // inside the description ("1793, CHALAWA MADOBI, KUMBOTSO, KANO"), so
+        // take it from there, but only on an exact match with a listed LGA.
+        const descLga = document.getElementById('desc_lga');
+        if (descLga && !getSelectValueById('desc_lga') && data.property_description) {
+            const parts = String(data.property_description).split(',').map(p => p.trim().toLowerCase()).filter(Boolean);
+            const hit = Array.from(descLga.options).find(o => o.value && parts.includes(o.value.trim().toLowerCase()));
+            if (hit) {
+                hit.selected = true;
+                descLga.dispatchEvent(new Event('change', { bubbles: true }));
+                if (window.jQuery && jQuery.fn.select2 && jQuery(descLga).hasClass('select2-hidden-accessible')) {
+                    jQuery(descLga).trigger('change.select2');
+                }
+            }
+        }
+
+        // Property District: the record's district, matched exactly. Captures
+        // that filled only this section's District never stored it (see
+        // InstrumentCaptureService::postedDistrict()), so fall back to the
+        // district named in the description, on an exact option match only.
+        const descParts = String(data.property_description || '').split(',').map(p => p.trim()).filter(Boolean);
+        const descDistrict = document.getElementById('desc_district');
+        if (data.district) {
+            restoreSelectOrManual('desc_district', data.district);
+        } else if (descDistrict) {
+            const hit = Array.from(descDistrict.options).find(o => o.value && !isOtherValue(o.value)
+                && descParts.some(p => p.toLowerCase() === o.value.trim().toLowerCase()));
+            if (hit) safeSetValue('desc_district', hit.value);
+        }
+
+        // Keep the description as registered, less a leading plot / house number:
+        // the plot has its own field and is no longer part of the description.
+        // It is rebuilt from the fields only once the officer changes one of them.
+        const plotNos = [data.plot_number, data.house_no].filter(Boolean).map(v => String(v).trim().toLowerCase());
+        let storedDescription = data.property_description;
+        if (descParts.length > 1) {
+            const first = descParts[0].toLowerCase().replace(/^(plot|house)\s*(no\.?)?\s*/, '');
+            // A number only: "PIECE OF LAND" sometimes sits in the plot field too.
+            if (/\d/.test(first) && plotNos.includes(first)) storedDescription = descParts.slice(1).join(', ');
+        }
+        keepStoredPropertyDescription(storedDescription);
 
         updateRegistrationParticulars();
 
         // Update Submit Button Text
         applySubmitButtonLabel();
+    }
+
+    /**
+     * Edit mode: put a stored value back into a select exactly as saved.
+     * setSelectOrManual() matches loosely, which is right for autofill but would
+     * swap a saved street or district for a different option that merely
+     * contains it. Here only an exact (case-insensitive) option counts;
+     * anything else goes into the select's "Others" + specify field verbatim.
+     */
+    function restoreSelectOrManual(id, value) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        // An empty saved value clears whatever an earlier autofill put there.
+        if (value == null || String(value).trim() === '') {
+            const config = manualSelectConfig[id];
+            const manual = document.getElementById(config ? config.inputId : ('manual_' + id));
+            if (manual) manual.value = '';
+            if (config && config.containerId) document.getElementById(config.containerId)?.classList.add('hidden');
+            restoreStateOrClear(id, '');
+            return;
+        }
+        if (el.tagName !== 'SELECT') {
+            safeSetValue(id, value);
+            return;
+        }
+        const wanted = String(value).trim();
+        const exact = Array.from(el.options).find(o => o.value.trim().toLowerCase() === wanted.toLowerCase());
+        if (exact) {
+            safeSetValue(id, exact.value);
+            return;
+        }
+        const other = Array.from(el.options).find(o => isOtherValue(o.value));
+        const config = manualSelectConfig[id];
+        const manual = document.getElementById(config ? config.inputId : ('manual_' + id));
+        if (other && manual) {
+            safeSetValue(id, other.value);
+            manual.value = wanted;
+            if (config && config.containerId) document.getElementById(config.containerId)?.classList.remove('hidden');
+            return;
+        }
+        safeSetValue(id, wanted);
+        if (el.value !== wanted) {
+            el.appendChild(new Option(wanted, wanted, true, true));
+            safeSetValue(id, wanted);
+        }
+    }
+
+    /**
+     * Edit mode: a State select defaults to Kano. When the record has no state
+     * for that party, clear it, or saving would write Kano onto a party (or an
+     * absent co-mortgagor / solicitor) that never had one.
+     */
+    function restoreStateOrClear(id, value) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (value != null && String(value).trim() !== '') {
+            safeSetValue(id, value);
+            return;
+        }
+        el.value = '';
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        if (window.jQuery && jQuery.fn.select2 && jQuery(el).hasClass('select2-hidden-accessible')) {
+            jQuery(el).trigger('change.select2');
+        }
+        updateCustomSelect(id, '');
     }
 
     function safeSetValue(id, value) {
@@ -6221,6 +6664,13 @@ document.addEventListener('DOMContentLoaded', function () {
             el.value = value;
             el.dispatchEvent(new Event('input', { bubbles: true }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
+            // Text inputs upper-case themselves on input (components/instrument-input).
+            // Opening a record must not rewrite what it holds, so the stored text
+            // goes back as it was; anything the officer types is still upper-cased.
+            if (restoringRecord && el.tagName === 'INPUT' && el.value !== String(value)
+                && el.value === String(value).toUpperCase()) {
+                el.value = value;
+            }
             if (window.jQuery && jQuery.fn.select2 && jQuery(el).hasClass('select2-hidden-accessible')) {
                 jQuery(el).trigger('change.select2');
             }
@@ -6630,6 +7080,14 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         }
 
+        // A stored SLTR / ST "... Certificate of Occupancy" is a tab of the CofO
+        // form, not a form of its own (populateForm() selects the tab).
+        if (!type && Object.values(cofoVariants).some(v =>
+            v.instrumentType.toLowerCase() === String(instrumentType).trim().toLowerCase())) {
+            typeKey = 'certificate-of-occupancy';
+            type = instrumentTypes[typeKey];
+        }
+
         if (!type) {
             console.error('Unknown instrument type:', instrumentType);
             return;
@@ -6664,6 +7122,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         currentInstrumentType = typeKey;
+        updateRequiredStars();
         // Every open starts on the vault's own next number and re-surveys the
         // missing ones, even for the register that was on screen last time: a gap
         // filled elsewhere must not still be on offer. Where a notice popup asked
@@ -7152,6 +7611,8 @@ document.addEventListener('DOMContentLoaded', function () {
             preserveDefaultGrantor = '',
             skipRegDateTimeFill = false
         } = options;
+
+        resetOpCandidatePrompts();
 
         if (hideDialog && elements.registrationDialog) {
             elements.registrationDialog.classList.add('hidden');
@@ -8099,6 +8560,63 @@ document.addEventListener('DOMContentLoaded', function () {
     let _opCandidateDismissedKey = null;
     let _opCandidateCheckTimer = null;
     let _opCandidateCheckInFlight = false;
+    // The "OP Does Not Exist" card shows at most twice per OP entry: once
+    // after the OP serial (first entry) and once when the last of the five
+    // fields is filled. Later edits still re-check silently, so an exact
+    // existing-OP match is never missed. Reset with the form.
+    let _opSerialStageShown = false;
+    let _opSerialStageCheckedFor = null;
+    let _opFinalStageShown = false;
+
+    function resetOpCandidatePrompts() {
+        _opCandidateDismissedKey = null;
+        _opSerialStageShown = false;
+        _opSerialStageCheckedFor = null;
+        _opFinalStageShown = false;
+    }
+
+    function _showOpDoesNotExist() {
+        return Swal.fire({
+            icon: 'info',
+            title: 'OP Does Not Exist',
+            html: `<p style="font-size:13px;color:#475569;">The system will create a <strong>new OP</strong> based on the details you provide when you submit.</p>`,
+            confirmButtonText: 'OK',
+            confirmButtonColor: '#2563eb',
+        });
+    }
+
+    async function checkOpSerialFirstEntry() {
+        if (currentInstrumentType !== 'occupancy-permit') return;
+        // The Generator page lists serial matches itself.
+        if (isMlsFileNumberGeneratorPage) return;
+        if (duplicateCheckState.isUpdateMode || window.editRecordData) return;
+        if (opLookupMatchedRecord || _opSerialStageShown || _opFinalStageShown) return;
+
+        const fields = _readOpCandidateFields();
+        const serial = fields.op_serial_number.toUpperCase();
+        if (!serial || serial === _opSerialStageCheckedFor) return;
+        // Everything already filled: the final check covers it.
+        if (fields.serial_no && fields.page_no && fields.volume_no && fields.party_2_name) return;
+
+        _opSerialStageCheckedFor = serial;
+        try {
+            const params = new URLSearchParams({ op_serial_number: serial });
+            const resp = await fetch(`/api/instruments/op-candidates-check?${params.toString()}`, {
+                headers: { 'Accept': 'application/json' }
+            });
+            const payload = await resp.json();
+            if (!resp.ok || !payload?.success) return;
+
+            // A serial on record is not a match on its own (serials repeat);
+            // the final check confirms it once the other fields are in.
+            if (!payload.count && !_opSerialStageShown && !_opFinalStageShown) {
+                _opSerialStageShown = true;
+                await _showOpDoesNotExist();
+            }
+        } catch (err) {
+            console.warn('OP serial check failed:', err);
+        }
+    }
 
     function _buildOpCandidateKey(fields) {
         return [
@@ -8120,6 +8638,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
     async function checkForExistingOpByFields() {
         if (currentInstrumentType !== 'occupancy-permit') return;
+        // On Edit the matching OP is the record being edited.
+        if (duplicateCheckState.isUpdateMode || window.editRecordData) return;
         if (opLookupMatchedRecord) return;
         if (_opCandidateCheckInFlight) return;
 
@@ -8146,16 +8666,13 @@ document.addEventListener('DOMContentLoaded', function () {
 
             if (!payload.count || !Array.isArray(payload.candidates) || payload.candidates.length === 0) {
                 // No existing OP matches these 5 fields exactly — confirm to the
-                // user that a fresh OP will be created. One-shot per field combo
-                // (dismissal key suppresses re-prompts while still editing).
-                await Swal.fire({
-                    icon: 'info',
-                    title: 'OP Does Not Exist',
-                    html: `<p style="font-size:13px;color:#475569;">The system will create a <strong>new OP</strong> based on the details you provide when you submit.</p>`,
-                    confirmButtonText: 'OK',
-                    confirmButtonColor: '#2563eb',
-                });
+                // user that a fresh OP will be created, once (the last-entry
+                // card). Later edits re-check without showing it again.
                 _opCandidateDismissedKey = key;
+                if (!_opFinalStageShown) {
+                    _opFinalStageShown = true;
+                    await _showOpDoesNotExist();
+                }
                 return;
             }
 
@@ -8244,9 +8761,42 @@ document.addEventListener('DOMContentLoaded', function () {
         updatePropertyDescription();
     }
 
+
+    /**
+     * Edit mode: show the stored description and hold it until the officer
+     * changes a property field themselves. Programmatic changes (populateForm,
+     * the LGA fetch that lands afterwards) do not release it; a trusted input /
+     * change event or a Select2 pick does, and the description is then rebuilt.
+     */
+    function keepStoredPropertyDescription(stored) {
+        const descEl = document.getElementById('propertyDescription');
+        if (!descEl || stored == null || String(stored).trim() === '') return;
+        descEl.value = stored;
+        descEl.dataset.keepStored = '1';
+
+        if (propertyDescriptionReleaseBound) return;
+        propertyDescriptionReleaseBound = true;
+
+        const release = (target) => {
+            const el = document.getElementById('propertyDescription');
+            if (!el || el.dataset.keepStored !== '1') return;
+            if (!target || !PROPERTY_DESCRIPTION_FIELDS.includes(target.id)) return;
+            delete el.dataset.keepStored;
+            updatePropertyDescription();
+        };
+        ['input', 'change'].forEach(type => document.addEventListener(type, (e) => {
+            if (e.isTrusted) setTimeout(() => release(e.target), 0);
+        }, true));
+        if (window.jQuery) {
+            jQuery(document).on('select2:select select2:unselect', (e) => setTimeout(() => release(e.target), 0));
+        }
+    }
+
     function updatePropertyDescription() {
         // Skip auto-update while consent auto-fill is populating dropdowns
         if (window._suppressPropertyDescUpdate) return;
+        // Edit mode: the registered description stands until a field is changed.
+        if (document.getElementById('propertyDescription')?.dataset.keepStored === '1') return;
 
         const house = document.getElementById('house_no')?.value?.trim() || '';
         const plot = document.getElementById('plotNumber')?.value?.trim() || '';
@@ -8255,13 +8805,9 @@ document.addEventListener('DOMContentLoaded', function () {
         const state = document.getElementById('propertyState')?.value?.trim() || 'Kano';
         const streetName = getSelectOrManualValue('streetName', 'manual_street_name');
 
+        // The plot / house number has its own field and column, so it is not
+        // repeated in the description: street, district, LGA, state.
         const parts = [];
-        // If both house and plot exist, show only plot. Otherwise show whichever is present.
-        if (plot) {
-            parts.push(plot);
-        } else if (house) {
-            parts.push(`House No ${house}`);
-        }
         if (streetName && streetName !== 'Select Street Name') parts.push(streetName);
         if (district && district !== 'Select District') parts.push(district);
         if (lga && lga !== 'Select LGA') parts.push(lga);
@@ -8386,6 +8932,50 @@ document.addEventListener('DOMContentLoaded', function () {
             subType = instrumentName;
         }
 
+        // Edit updates the record in place: InstrumentCaptureService::update()
+        // never allocates registration particulars, so the confirmation says so
+        // and shows the ones the record keeps.
+        if (isInstrumentEditPage) {
+            const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            const kept = (document.getElementById('registration_number')?.value || '').toString().trim();
+            const result = await Swal.fire({
+                title: 'Confirm Update',
+                html: `
+                    <div class="text-left">
+                        <p class="text-gray-600 mb-4">You are about to update this <b>${esc(instrumentName)}</b>${subType && subType !== instrumentName ? ` &mdash; <span class="text-blue-600 font-bold">${esc(subType)}</span>` : ''}.</p>
+                        <div class="bg-blue-50/50 rounded-2xl border border-blue-100 p-4">
+                            <div class="flex items-center gap-3 mb-3">
+                                <div class="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center">
+                                    <i data-lucide="lock" class="h-5 w-5 text-blue-600"></i>
+                                </div>
+                                <div>
+                                    <p class="text-sm font-bold text-gray-800">Registration Particulars</p>
+                                    <p class="text-xs text-gray-500">${kept ? `Kept as <b>${esc(kept)}</b>` : 'Kept as recorded'}</p>
+                                </div>
+                            </div>
+                            <p class="text-[10px] text-emerald-600 font-medium bg-emerald-50/50 p-2 rounded-lg border border-emerald-100 flex items-center gap-2">
+                                <i data-lucide="info" class="h-3 w-3"></i> No new registration number is issued. Only the details you changed are saved.
+                            </p>
+                        </div>
+                    </div>
+                `,
+                showCancelButton: true,
+                confirmButtonText: 'Confirm & Update',
+                cancelButtonText: 'Review Form',
+                confirmButtonColor: '#2563eb',
+                cancelButtonColor: '#94a3b8',
+                customClass: {
+                    popup: 'rounded-2xl border-none shadow-2xl p-6',
+                    confirmButton: 'rounded-xl px-6 py-3 font-bold',
+                    cancelButton: 'rounded-xl px-6 py-3 font-bold'
+                },
+                didRender: () => {
+                    if (typeof lucide !== 'undefined') lucide.createIcons();
+                }
+            });
+            return result.isConfirmed;
+        }
+
         // A backfill takes a number this register skipped instead of the next one
         // in sequence, so the confirmation must say which number is being taken -
         // it is the one thing about this capture that cannot be undone by a later
@@ -8425,7 +9015,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 title: 'Confirm Registration',
                 html: `
                     <div class="text-left">
-                        <p class="text-gray-600 mb-4">You are about to register <b>${instrumentName}</b> ${subType !== instrumentName ? `â€” <span class="text-blue-600 font-bold">${subType}</span>` : ''}.</p>
+                        <p class="text-gray-600 mb-4">You are about to register <b>${instrumentName}</b> ${subType !== instrumentName ? `&mdash; <span class="text-blue-600 font-bold">${subType}</span>` : ''}.</p>
                         
                         <div class="bg-blue-50/50 rounded-2xl border border-blue-100 p-4 relative overflow-hidden">
                             <div class="absolute -right-4 -bottom-4 opacity-5">
@@ -8518,6 +9108,18 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         normalizeAssignmentGiftBookletCode();
+
+        // Edit updates this record and nothing else. The OP capture flows below
+        // (OSS, FEFR "Capture Existing OP", commissioned-file mode, a matched
+        // lookup) all write NEW rows, so none of them may run from Edit.
+        if (isInstrumentEditPage) {
+            window.ossOpContext = false;
+            window.ossOpSubmitLabel = '';
+            window.ffrExistingManualRegistration = false;
+            window.ffrDirectOpMode = false;
+            window.opCommissionedFileMode = false;
+            opLookupMatchedRecord = null;
+        }
 
         // Commissioned-file mode owns the submit outright: it writes the OP + ToT pair itself
         // rather than registering an instrument, so it must intercept ahead of every branch
@@ -9164,6 +9766,19 @@ document.addEventListener('DOMContentLoaded', function () {
                 return;
             }
 
+            if (data.success && isInstrumentEditPage) {
+                // An update registers nothing, so none of the new-registration
+                // panel below (RDS / CoR generation) applies. Back to the list.
+                await Swal.fire({
+                    icon: 'success',
+                    title: 'Instrument Updated',
+                    text: data.message || 'The instrument was updated. Its registration particulars are unchanged.',
+                    confirmButtonColor: '#2563eb'
+                });
+                window.location.href = getCaptureEndpoints().base;
+                return;
+            }
+
             if (data.success) {
                 // Store deed_registration_id for RDS/CoR actions
                 const deedRegId = data.deed_registration_id || null;
@@ -9213,17 +9828,17 @@ document.addEventListener('DOMContentLoaded', function () {
                                             <div class="bg-blue-500 text-white p-1 rounded-lg">
                                                 <i data-lucide="refresh-cw" class="h-3 w-3"></i>
                                             </div>
-                                            <span class="text-[10px] font-black text-blue-700 uppercase tracking-tight">System Records Synchronized</span>
+                                            <span class="text-[10px] font-black text-blue-700 uppercase tracking-tight">New Holder Recorded</span>
                                         </div>
 
-                                        ${data.sync_result && data.sync_result.synced ? `
+                                        ${data.sync_result && data.sync_result.recorded ? `
                                         <div class="mb-4 space-y-2">
                                             <div class="flex justify-between items-center bg-white/60 p-2 rounded-xl border border-blue-100/50 shadow-sm">
-                                                <span class="text-[7px] text-blue-400 font-black uppercase tracking-wider">Old File Name</span>
+                                                <span class="text-[7px] text-blue-400 font-black uppercase tracking-wider">File Title (unchanged)</span>
                                                 <span class="text-[9px] text-slate-500 font-bold truncate max-w-[150px] ml-2 text-right">${data.sync_result.old_name || 'N/A'}</span>
                                             </div>
                                             <div class="flex justify-between items-center bg-emerald-50/60 p-2 rounded-xl border border-emerald-200/50 shadow-sm">
-                                                <span class="text-[7px] text-emerald-600 font-black uppercase tracking-wider">New File Name</span>
+                                                <span class="text-[7px] text-emerald-600 font-black uppercase tracking-wider">New Holder</span>
                                                 <span class="text-[9px] text-emerald-900 font-black truncate max-w-[150px] ml-2 text-right">${data.sync_result.new_name || 'N/A'}</span>
                                             </div>
                                         </div>
@@ -9231,10 +9846,8 @@ document.addEventListener('DOMContentLoaded', function () {
                                     </div>
 
                                     <ul class="text-[9px] text-blue-600 space-y-1 font-bold pt-3 border-t border-blue-100/50 mt-auto">
-                                        <li>. File Indexing: Updated File Title</li>
-                                        <li>. Customer: Updated Customer Name</li>
-                                        <li>. Entity: Updated Entity Name</li>
-                                        <li>. FileNumber: Updated File Name</li>
+                                        <li>. File Title: kept as it is</li>
+                                        <li>. New holder saved in the title history</li>
                                     </ul>
                                 </div>
                                 ` : ''}
@@ -9325,6 +9938,10 @@ document.addEventListener('DOMContentLoaded', function () {
                             window.location.href = window.ossOpCaptureReturnUrl;
                             return;
                         }
+                        // Survey Record Plot Showing carries the captured OP into the showing (user, 2026-11-18).
+                        window.dispatchEvent(new CustomEvent('instrument-captured', {
+                            detail: { type: currentInstrumentType, opSerial: (elements.opSerialNumberInput?.value || '').trim(), data }
+                        }));
                     }
                 });
             } else {
@@ -9528,7 +10145,12 @@ document.addEventListener('DOMContentLoaded', function () {
             // Prevent continueWithFileCommissioningFromLookup from showing the
             // same dialog a second time (which made the user click Continue
             // twice before the commission modal opened).
-            skip_op_saved_dialog: true
+            skip_op_saved_dialog: true,
+            // A merger: every OP's holder and plot, for the commissioned file. Empty
+            // for a single OP. (The lists are cleared just below, so they travel
+            // on the record.)
+            merger_file_name: (window._mergerTransferGrantors || []).length > 1 ? mergedTransferFrom : '',
+            merger_plot_nos: (window._mergerPlotNos || []).length > 1 ? mergedPlotNo : ''
         };
 
         // Mark OP capture as submitted so close handler knows the transaction completed.
@@ -9543,6 +10165,50 @@ document.addEventListener('DOMContentLoaded', function () {
         // Open commission modal. After file generation, submitPendingExistingOpPra
         // updates this same prop_id with the commissioned file number.
         continueWithFileCommissioningFromLookup(newOpRecord);
+    }
+
+    // ── Merger: one file commissioned for several OPs ───────────────────────
+    // Every OP captured or picked during a merger adds its holder and plot here,
+    // so the commissioned file can carry all of them ("ADO UMAR and NAZIFI UMAR",
+    // "4256A and 4256B") instead of only the last OP's. Both capture paths feed it:
+    // a newly typed OP (submitPraRecord) and an existing OP picked from the lookup
+    // (continueWithFileCommissioningFromLookup).
+    function rememberMergerOp(name, plot) {
+        const norm = (s) => (s || '').toString().trim().toLowerCase().replace(/\s+/g, ' ');
+        name = (name || '').toString().trim();
+        plot = (plot || '').toString().trim();
+        window._mergerTransferGrantors = window._mergerTransferGrantors || [];
+        window._mergerPlotNos = window._mergerPlotNos || [];
+        if (name && !window._mergerTransferGrantors.some((n) => norm(n) === norm(name))) {
+            window._mergerTransferGrantors.push(name);
+        }
+        if (plot && !window._mergerPlotNos.some((p) => norm(p) === norm(plot))) {
+            window._mergerPlotNos.push(plot);
+        }
+    }
+
+    function formatMergerList(list) {
+        list = (list || []).filter((v) => (v || '').toString().trim() !== '');
+        if (list.length <= 1) return list[0] || '';
+        if (list.length === 2) return list[0] + ' and ' + list[1];
+        return list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1];
+    }
+
+    // Combined names/plots, or '' when the merger has collected only one of them.
+    function mergerSummary() {
+        const names = window._mergerTransferGrantors || [];
+        const plots = window._mergerPlotNos || [];
+        return {
+            names: names.length > 1 ? formatMergerList(names) : '',
+            plots: plots.length > 1 ? formatMergerList(plots) : '',
+        };
+    }
+
+    function resetMergerState() {
+        window._mergerGroupId = null;
+        window._isOngoingMerger = false;
+        window._mergerTransferGrantors = [];
+        window._mergerPlotNos = [];
     }
 
     function generateMergerUuid() {
@@ -9844,7 +10510,17 @@ document.addEventListener('DOMContentLoaded', function () {
 
             const createData = await createResp.json().catch(() => null);
             const createdPropId = (createData?.data?.prop_id || createData?.data?.propId || '').toString().trim();
-            const createdPraId = (createData?.data?.id || '').toString().trim();
+            // When the OP already exists in Deeds, the API links to it instead of
+            // creating a PRA row and answers with THAT row: source_table
+            // 'instrument_capture' / 'deed_registrations' and its id. That id is not a
+            // PRA id — sending it on as source_pra_id pointed commissioning at
+            // whatever unrelated PRA row shares the number (e.g. capture 34726 →
+            // pra 34726, a Deed of Assignment) and the OP check refused it. Only a
+            // real PRA id is used; the link to the OP still travels by prop_id.
+            const createdSourceTable = (createData?.data?.source_table || 'pra').toString().toLowerCase();
+            const createdPraId = createdSourceTable === 'pra'
+                ? (createData?.data?.id || '').toString().trim()
+                : '';
 
             const flattenErrors = (errorsObj) => {
                 if (!errorsObj || typeof errorsObj !== 'object') return '';
@@ -10147,6 +10823,8 @@ document.addEventListener('DOMContentLoaded', function () {
             land_use: getVal('land_use') || null,
             plot_no: getVal('plotNumber') || null,
             tp_no: getVal('tp_no') || null,
+            // Asks the PRA API to apply the OP TP No rule to this save (PraRecordController::opTpProblem).
+            check_op_tp: 1,
             lpkn_no: getVal('lpkn_no') || null,
             plot_size: getVal('plotSize') || getVal('size') || null,
             house_no: getVal('house_no') || null,
@@ -10199,6 +10877,12 @@ document.addEventListener('DOMContentLoaded', function () {
             const todayDate = new Date().toISOString().split('T')[0];
             if (!opTypeSelected) {
                 errors.push('Occupancy Permit Type is required (Resettlement or Direct Allocation).');
+            }
+            // TP No: required and well formed on every OP capture (user, 2026-11-05).
+            const tpProblem = isEditingWithLoadedTp() ? '' : tpNoProblem(getTpLookupValue());
+            if (tpProblem) {
+                errors.push(tpProblem);
+                showTpNote(tpProblem, 'error');
             }
             if (!isInstrumentCaptureCreatePage) {
                 if (!transactionDate) {

@@ -56,11 +56,11 @@
             <div class="flex items-center gap-2">
                 <span class="text-white font-bold text-sm uppercase tracking-widest">Quick Search</span>
                 <span class="{{ $dotClass }} text-sm">·</span>
-                <span class="text-white text-sm font-medium">File Location &amp; Status</span>
+                <span class="text-white text-sm font-medium">{{ !empty($qsMine) ? 'My File Searches' : 'File Location & Status' }}</span>
             </div>
             {{-- Hidden for now: Send File Search Request --}}
             <button type="button" class="js-fr-open ml-auto hidden items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-semibold text-white border border-white/30 transition-all"
-                title="Send a File Search Request to SCB Monitors">
+                title="Send a File Search Request to Registry Monitors">
                 <i data-lucide="send" class="h-3.5 w-3.5"></i>
                 Send File Search Request
             </button>
@@ -72,6 +72,9 @@
                 <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <h3 class="text-sm font-bold text-gray-800 flex items-center gap-2">
                         <i data-lucide="bar-chart-3" class="h-4 w-4 text-indigo-600"></i> File Search Report
+                        @if(!empty($qsMine))
+                            <span class="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">My searches only</span>
+                        @endif
                     </h3>
                     <div class="flex items-center gap-2 flex-wrap">
                         <div class="flex items-center gap-1.5 text-xs text-gray-500">
@@ -160,7 +163,7 @@
                         <span class="pointer-events-none absolute -right-3 -top-3 text-red-300"><i data-lucide="alert-triangle" class="h-16 w-16"></i></span>
                         <div class="relative flex items-start justify-between gap-2">
                             <div>
-                                <div class="text-[11px] font-semibold uppercase tracking-wide text-red-100">Total Missing</div>
+                                <div class="text-[11px] font-semibold uppercase tracking-wide text-red-100">Total Not With KLAES (NWK)</div>
                                 <div id="qs-rep-missing" class="mt-1 text-3xl font-extrabold leading-none text-white">—</div>
                             </div>
                             <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-red-700 text-white shadow-md shadow-red-900">
@@ -218,7 +221,7 @@
                     <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
                         <div class="px-6 py-4 border-b border-gray-100 flex items-center justify-between gap-3">
                             <h3 class="text-sm font-bold text-gray-800 flex items-center gap-2">
-                                <i data-lucide="message-square-reply" class="h-4 w-4 text-indigo-600"></i> SCB Feedback
+                                <i data-lucide="message-square-reply" class="h-4 w-4 text-indigo-600"></i> {{ !empty($qsMine) ? 'Search Feedback' : 'SCB Feedback' }}
                             </h3>
                             <button type="button" id="qs-tbl-refresh" class="text-xs font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1">
                                 <i data-lucide="refresh-cw" class="h-3.5 w-3.5"></i> Refresh
@@ -263,7 +266,7 @@
     <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.7.1/jspdf.plugin.autotable.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-    <script src="{{ asset('js/global-fileno-modal.js') }}"></script>
+    <script src="{{ asset('js/global-fileno-modal.js') }}?v={{ @filemtime(public_path('js/global-fileno-modal.js')) }}"></script>
     @include('components.global-fileno-modal')
     @include('create_file_tracker_page.partials.fr-modal')
     @php
@@ -295,13 +298,16 @@
         // Module context (?url=kangis|sltr|cadastral|st|…) scopes the report, SCB
         // Feedback queue and File Search History to that registry's files only.
         const URL_CTX     = @json(request('url'));
+        // Quick Search - User: the report, Search Feedback and File Search History ask for
+        // this user's own requests only (?mine=1).
+        const QS_MINE     = @json(!empty($qsMine));
         const CSRF        = "{{ csrf_token() }}";
         const IS_SUPER_ADMIN = @json(auth()->user()->isSuperAdmin());
-        // SCB Monitors receive File Search Requests — they don't raise them, so the
-        // "Send (Blind) Request to SCB Monitor" buttons are hidden for them. Everyone
+        // Registry Monitors receive File Search Requests — they don't raise them, so the
+        // "Send (Blind) Request to Registry Monitor" buttons are hidden for them. Everyone
         // else (incl. OFS ranked officers) sees them. OFS overrides the SCB hide —
         // an OFS user (even one who is also SCB) sees all.
-        const IS_SCB_MONITOR = @json(auth()->user()->isScbMonitor());
+        const IS_SCB_MONITOR = @json(auth()->user()->isFileSearchMonitor());
         const IS_OFS         = @json(auth()->user()->isOfs());
         // Show the "Send Request" buttons unless the user is an SCB-only monitor.
         const CAN_SEND_FR    = IS_OFS || !IS_SCB_MONITOR;
@@ -323,7 +329,7 @@
             ['IN_POOL_OFFICE', 'In Pool Office'],
             ['FILE_NOT_FOUND', 'File Not Found'],
             ['REFER_TO_ORIGINAL_REGISTRY', 'Refer to Original Registry'],
-            ['MISSING_FILE', 'Missing File'],
+            ['MISSING_FILE', 'Not With KLAES (NWK)'],
         ];
         const STATUS_META = {
             IN_TRANSIT:                 { label: 'In Transit',                 cls: 'bg-amber-100 text-amber-800 border-amber-300',  icon: 'truck' },
@@ -336,7 +342,7 @@
             PENDING_FILE:               { label: 'Pending (Not Indexed)',      cls: 'bg-gray-100 text-gray-800 border-gray-300',    icon: 'help-circle' },
             BLIND_REQUEST_SENT:         { label: 'Blind Request Sent',         cls: 'bg-indigo-100 text-indigo-800 border-indigo-300', icon: 'send' },
             FILE_NOT_FOUND:             { label: 'File Not Found',             cls: 'bg-red-100 text-red-800 border-red-300',       icon: 'alert-triangle' },
-            MISSING_FILE:               { label: 'Missing File',               cls: 'bg-red-100 text-red-800 border-red-300',       icon: 'alert-triangle' },
+            MISSING_FILE:               { label: 'Not With KLAES (NWK)',               cls: 'bg-red-100 text-red-800 border-red-300',       icon: 'alert-triangle' },
             REFER_TO_ORIGINAL_REGISTRY: { label: 'Refer to Original Registry', cls: 'bg-gray-100 text-gray-800 border-gray-300',    icon: 'corner-up-right' },
         };
 
@@ -405,8 +411,22 @@
         // label (see FileLocationResolver::actionMetaFor()) instead of re-deriving the
         // DCIV rule client-side.
         const isDcivFile = d => /DCIV Director/.test(d.next_action || '');
+        // Which monitor a request for this file reaches (server: d.search_desk): an
+        // archive-range file goes to the Archive Monitor, the rest to the Registry Monitor.
+        // Each has its own colour — Archive purple, SCB teal — as on the mobile app.
+        // KANGIS files (and land files kept in one) go to the KANGIS Registry Monitor (user, 2026-11-23), orange.
+        const frDesk = d => (d && (d.search_desk === 'ARCHIVE' || d.search_desk === 'KANGIS')) ? d.search_desk : 'SCB';
+        const monitorName = d => ({ ARCHIVE: 'Archive Monitor', KANGIS: 'KANGIS Registry Monitor' })[frDesk(d)] || 'Registry Monitor';
+        const FR_DESK_THEME = {
+            KANGIS:  { btn: 'background:linear-gradient(135deg,#ea580c,#c2410c);', box: 'background:#fff7ed;border-color:#fed7aa;', head: 'color:#c2410c;', text: 'color:#7c2d12;' },
+            ARCHIVE: { btn: 'background:linear-gradient(135deg,#9333ea,#7e22ce);', box: 'background:#faf5ff;border-color:#e9d5ff;', head: 'color:#7e22ce;', text: 'color:#581c87;' },
+            SCB:     { btn: 'background:linear-gradient(135deg,#0d9488,#0f766e);', box: 'background:#f0fdfa;border-color:#99f6e4;', head: 'color:#0f766e;', text: 'color:#134e4a;' },
+        };
+        const frDeskTheme = d => FR_DESK_THEME[frDesk(d)];
+        // The Next Action names a monitor (or the KANGIS / ST Registry wording, which still reaches one).
+        const isMonitorAction = d => !d.is_missing_file && /(Registry|SCB|Archive) Monitor|Send Request to (KANGIS|ST) Registry/.test(d.next_action || '');   // also "KANGIS Registry Monitor"
         // The front desk can override that routing with the checkbox on the result card
-        // and send a normal File Search Request to the SCB Monitor pool instead — e.g. the
+        // and send a normal File Search Request to the Registry Monitor pool instead — e.g. the
         // DCIV Director is away, or the investigation is closed but the flag has not been
         // cleared yet. The override lives on the result object so actionButtons() and the
         // requester form both read the same switch. Nothing is overridden server-side:
@@ -436,6 +456,122 @@
                 </div>` : (d.duplicate_flag.file_title ? `
                 <div class="mt-1 pl-6 text-xs text-gray-600">${esc(d.duplicate_flag.file_title)}</div>` : '')}
             </div>` : '';
+        // A land file kept inside a KANGIS file lives in the KANGIS Registry, not its
+        // original registry: show the KANGIS registry and — unless the land file is
+        // itself logged out — the KANGIS file's location and shelf. The original
+        // registry is kept on d.original_registry (Log File still opens the land
+        // file's own module). Runs once per result; display only, nothing is saved.
+        function applyKangisContainer(d) {
+            // The ST Registry wins over a KANGIS link (applyStRegistry runs first).
+            if (d._stApplied) return;
+            const ks = Array.isArray(d.kangis_files) ? d.kangis_files : [];
+            // A KANGIS file holding land files is worded the same way as a land file
+            // inside a KANGIS file. Its own location and shelf stay as they are.
+            if (!ks.length && !d._kangisApplied && Array.isArray(d.land_files) && d.land_files.length) {
+                const ownReg = /kangis/i.test(d.registry || '') ? d.registry : 'KANGIS Registry';
+                d._kangisApplied = true;
+                d.original_registry = d.registry;
+                d.registry = ownReg;
+                if (typeof d.next_action === 'string') {
+                    d.next_action = d.next_action.replace(/Original Registry/g, ownReg);
+                }
+                return;
+            }
+            if (!ks.length || d._kangisApplied) return;
+            d._kangisApplied = true;
+            const k = ks.find(x => x.is_in_transit) || ks[0];
+            const kReg = /kangis/i.test(k.registry || '') ? k.registry : 'KANGIS Registry';
+            d.original_registry = d.registry;
+            d.registry = kReg;
+            if (d.status !== 'IN_TRANSIT') {
+                if (k.current_location) d.current_location = k.current_location;
+                d.rack_shelf = k.rack_shelf || null;
+            }
+            if (typeof d.next_action === 'string') {
+                d.next_action = d.next_action.replace(/Original Registry/g, kReg);
+            }
+        }
+
+        // An ST file (primary or unit) lives in the ST Registry, and so does a land file
+        // that has an ST file (d.st_files): unless the file is logged out, the request
+        // is worded as going to the ST Registry, even when a KANGIS file is linked.
+        // A land file takes its ST file's location and shelf; its own registry is kept
+        // on d.original_registry (Log File still opens the land module). Display only.
+        function applyStRegistry(d) {
+            if (d._stApplied) return;
+            const isSt = /^ST[-\/ ]/i.test(String(d.file_number || '').trim());
+            const sts = Array.isArray(d.st_files) ? d.st_files : [];
+            if (!isSt && !sts.length) return;
+            d._stApplied = true;
+            // A logged-out land file keeps its own registry and holder.
+            if (!isSt && d.status === 'IN_TRANSIT') return;
+            // Where the request is re-directed (header badge, Registry (Origin), wording).
+            d.redirect_registry = 'ST Registry';
+            if (!isSt && /kangis/i.test(d.registry || '')) {
+                // A KANGIS file that is an ST land file stays in the KANGIS Registry with its
+                // own location and shelf; only the re-direct goes to the ST Registry.
+            } else if (!isSt) {
+                const s = sts.find(x => x.is_in_transit) || sts[0];
+                d.original_registry = d.registry;
+                d.registry = 'ST Registry';
+                d.current_location = s.is_in_transit ? 'ST Registry' : (s.current_location || 'ST Registry');
+                d.rack_shelf = s.rack_shelf || null;
+            } else if (!d.registry) {
+                d.registry = 'ST Registry';
+            }
+            if (d.status !== 'IN_TRANSIT' && typeof d.next_action === 'string') {
+                d.next_action = /^Send File Search Request to (Registry|SCB|Archive) Monitor$/.test(d.next_action)
+                    ? 'Send Request to ST Registry'
+                    : d.next_action.replace(/Original Registry/g, 'ST Registry');
+            }
+        }
+
+        // The in-transit KANGIS file a land file sits inside, when the request would
+        // otherwise go to the SCB / registry. Null when the land file is itself out
+        // (its own holder applies), and for the Director Land / DCIV / pick-a-record
+        // routes, which keep their own handling.
+        function kangisHolder(d) {
+            if (d._stApplied) return null;
+            if (!d.can_send_fr || d.status === 'IN_TRANSIT') return null;
+            if (directsToLand(d) || isDcivFile(d) || hasCandidates(d)) return null;
+            const ks = Array.isArray(d.kangis_files) ? d.kangis_files : [];
+            return ks.find(k => k.is_in_transit && (k.receiving_officer_name || k.current_location)) || null;
+        }
+
+        // Old file numbers on the result: rose for a true duplicate, amber for a previous
+        // number, as the listing's DUP / OLD badges. Three cases: the number searched
+        // answered with its current file, it is a record of its own that is also another
+        // file's old number (Open that file), or this file carries old numbers.
+        function oldFileHtml(d) {
+            const tone = dup => dup ? '#be123c' : '#b45309';
+            const box = (color, body) => `
+                <div class="mb-3 rounded-lg px-4 py-3" style="background:${color}14;border:1px solid ${color}55;">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <i data-lucide="copy" class="h-4 w-4 shrink-0" style="color:${color};"></i>
+                        ${body}
+                    </div>
+                </div>`;
+            const out = [];
+            const s = d.searched_old_number;
+
+            if (s) {
+                const color = tone(s.is_duplicate);
+                out.push(box(color, `<span class="text-sm" style="color:${color};"><b>${esc(s.file_number)}</b> is the ${esc(s.label)} of <b>${esc(d.file_number)}</b>. Showing the current file.</span>`));
+            }
+            (d.old_number_of || []).forEach(f => {
+                const color = tone(f.is_duplicate);
+                out.push(box(color, `
+                    <span class="text-sm" style="color:${color};">This is the ${esc(f.label)} of <b>${esc(f.file_number)}</b>${f.file_title ? ` (${esc(f.file_title)})` : ''}</span>
+                    <button type="button" data-open-file="${esc(f.file_number)}" class="ml-auto rounded-md px-2.5 py-1 text-xs font-semibold text-white" style="background:${color};">Open ${esc(f.file_number)}</button>`));
+            });
+            (d.old_file_numbers || []).filter(o => !s || o.file_number !== s.file_number).forEach(o => {
+                const color = tone(o.is_duplicate);
+                out.push(box(color, `<span class="text-sm" style="color:${color};">${esc(o.label)}: <b>${esc(o.file_number)}</b>${o.file_title ? ` (${esc(o.file_title)})` : ''}</span>`));
+            });
+
+            return out.join('');
+        }
+
         // The record the user picked, as {record_id, source}. Null until they choose.
         let selectedCandidate = null;
 
@@ -445,6 +581,8 @@
                 // When "Is Temporary File" is checked, restrict the MLS smart selector
                 // to temporary "(T)" file numbers only.
                 tempOnly: !!(tempChk && tempChk.checked),
+                // Old file numbers mostly have no record, so they are listed on request.
+                includeOldNumbers: true,
                 callback: function (data) {
                     let fileNumber = (data.fileNumber || '').toString().trim();
                     if (!fileNumber) return;
@@ -466,7 +604,7 @@
             const fno = encodeURIComponent(d.file_number);
             if (d.status === 'IN_TRANSIT' && d.file_tracker_id) {
                 // Re-direct the request straight to the office currently holding the file
-                // (its last receiving officer) instead of routing it to the SCB Monitor.
+                // (its last receiving officer) instead of routing it to the Registry Monitor.
                 const showRedirect = d.can_redirect && CAN_SEND_FR;
                 if (showRedirect) {
                     const office = d.receiving_officer_name || d.current_location || 'Current Office';
@@ -498,7 +636,7 @@
             // For In-Transit files the dedicated "Print Tracking Confirmation Slip" button
             // (above) already covers printing, so suppress the generic "Print Slip" button.
             if (d.slip_variant && d.status !== 'IN_TRANSIT') {
-                const labels = { tracking_sheet:'Print Tracking Sheet', missing:'Print Missing File Slip', refer_registry:'Print Refer-to-Original-Registry Slip', tracking_confirmation:'Print Slip' };
+                const labels = { tracking_sheet:'Print Tracking Sheet', missing:'Print NWK Slip', refer_registry:'Print Refer-to-Original-Registry Slip', tracking_confirmation:'Print Slip' };
                 out.push(`<a href="${SLIP_URL}?file_number=${fno}&variant=${d.slip_variant}" target="_blank"
                     class="inline-flex items-center gap-2 rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800">
                     <i data-lucide="printer" class="h-4 w-4"></i> ${labels[d.slip_variant] || 'Print Slip'}</a>`);
@@ -523,23 +661,31 @@
                     // visible, so toggling it costs no re-render (and no re-fetch of the
                     // digital library / movement timeline).
                     const ov = !!d.dciv_override;
-                    const scbLabel = d.is_blind ? 'Send Blind Request to SCB Monitor' : 'Send File Search Request to SCB Monitor';
+                    const scbLabel = d.is_blind ? `Send Blind Request to ${monitorName(d)}` : `Send File Search Request to ${monitorName(d)}`;
                     out.push(`<button type="button" data-redirect-dciv style="background: linear-gradient(to right, #0b3d2e, #065f46, #0b3d2e);${ov ? 'display:none;' : ''}" class="inline-flex items-center gap-2 rounded-lg hover:opacity-90 px-4 py-2 text-sm font-semibold text-white">
                         <i data-lucide="shield-alert" class="h-4 w-4"></i> Re-direct To DCIV Director</button>`);
-                    out.push(`<button type="button" data-fr ${ov ? '' : 'style="display:none;"'} class="inline-flex items-center gap-2 rounded-lg ${d.is_blind ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'} px-4 py-2 text-sm font-semibold text-white">
+                    out.push(`<button type="button" data-fr style="${frDeskTheme(d).btn}${ov ? '' : 'display:none;'}" class="inline-flex items-center gap-2 rounded-lg hover:opacity-90 px-4 py-2 text-sm font-semibold text-white">
                         <i data-lucide="send" class="h-4 w-4"></i> ${scbLabel}</button>`);
+                } else if (kangisHolder(d)) {
+                    // Land file inside a KANGIS file that is out: re-direct the request
+                    // to the officer holding the KANGIS file instead of the SCB.
+                    const kh = kangisHolder(d);
+                    out.push(`<button type="button" data-redirect-kangis
+                        class="inline-flex items-center gap-2 rounded-lg bg-orange-500 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-600">
+                        <i data-lucide="user-check" class="h-4 w-4"></i> Re-direct Request to ${esc(kh.receiving_officer_name || kh.current_location)}</button>`);
                 } else if (d.is_missing_file) {
                     // File exists in missing_files — SCB already searched and could not find it.
                     // Change button to "Send Blind Request to the Original Registry" instead of
                     // routing through SCB. The backend saves the request without notifying SCB.
-                    const label = d.is_blind ? 'Send Blind Request to the Original Registry' : 'Send File Search Request to the Original Registry';
+                    // A land file inside a KANGIS file names the KANGIS Registry instead.
+                    const regName = (d._kangisApplied || d._stApplied) ? (d.redirect_registry || d.registry) : 'the Original Registry';
+                    const label = d.is_blind ? `Send Blind Request to ${regName}` : `Send File Search Request to ${regName}`;
                     const frCls = d.is_blind ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700';
                     out.push(`<button type="button" data-fr data-missing-file="1" class="inline-flex items-center gap-2 rounded-lg ${frCls} px-4 py-2 text-sm font-semibold text-white">
                         <i data-lucide="send" class="h-4 w-4"></i> ${label}</button>`);
                 } else {
-                    const label = d.next_action || (d.is_blind ? 'Send Blind Request to SCB Monitor' : 'Send File Search Request to SCB Monitor');
-                    const frCls = d.is_blind ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700';
-                    out.push(`<button type="button" data-fr class="inline-flex items-center gap-2 rounded-lg ${frCls} px-4 py-2 text-sm font-semibold text-white">
+                    const label = d.next_action || (d.is_blind ? `Send Blind Request to ${monitorName(d)}` : `Send File Search Request to ${monitorName(d)}`);
+                    out.push(`<button type="button" data-fr style="${frDeskTheme(d).btn}" class="inline-flex items-center gap-2 rounded-lg hover:opacity-90 px-4 py-2 text-sm font-semibold text-white">
                         <i data-lucide="send" class="h-4 w-4"></i> ${label}</button>`);
                 }
             }
@@ -604,8 +750,9 @@
         function logFile(d) {
             const params = new URLSearchParams({ file_number: d.file_number || '' });
             if (d.file_title) params.set('file_title', d.file_title);
-            // Land the user on the page that matches the file's registry.
-            const mod = registryToModule(d.registry);
+            // Land the user on the page that matches the file's registry (a land file
+            // shown under the KANGIS Registry still logs on its own module).
+            const mod = registryToModule(d.original_registry !== undefined ? d.original_registry : d.registry);
             if (mod) params.set('url', mod);
             // Backfill ALL the requester/office details captured on the file request
             // into the Create File Tracker form. The details are carried on the FOUND
@@ -633,6 +780,16 @@
             // date is deliberately NOT carried from request time: the return clock starts
             // when the file is logged out.
             if (d.request_purpose_id) params.set('req_purpose_id', d.request_purpose_id);
+            // Block file: the files ticked on the block card (all of them by default).
+            const blockBoxes = Array.from(document.querySelectorAll('[data-qs-block] .qs-block-member'));
+            if (blockBoxes.length) {
+                const picked = blockBoxes.filter(b => b.checked).map(b => b.value).filter(Boolean);
+                if (!picked.length) {
+                    Swal.fire({ icon: 'warning', title: 'Select the block files', text: 'Tick at least one file in this block to log.' });
+                    return;
+                }
+                if (picked.length < blockBoxes.length) params.set('block_members', picked.join(','));
+            }
             window.location = '/create-file-tracker?' + params.toString();
         }
 
@@ -700,8 +857,12 @@
         // timeline" panel) — fetches the same /api/file-trackers/track/{file} data
         // and renders it with the desktop's Tailwind styling instead of mobile's
         // inline CSS-variable theme.
-        async function toggleMovementTimeline(fileNumber, detailsEl, originRegistry, rackShelf) {
-            const container = document.getElementById('qs-movement-timeline');
+        // Workflow Approvals section under the movement timeline — hidden for now.
+        const SHOW_WORKFLOW_APPROVALS = false;
+
+        // containerId: the related KANGIS file panels render their own timeline.
+        async function toggleMovementTimeline(fileNumber, detailsEl, originRegistry, rackShelf, containerId) {
+            const container = document.getElementById(containerId || 'qs-movement-timeline');
             if (!container || !detailsEl || !detailsEl.open) return;
             if (container.dataset.loaded === '1') return;
 
@@ -774,9 +935,9 @@
                             ${priorLogs.length ? `<div class="mb-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-[11px] text-gray-500">Tracking cycles for this file.</div>` : ''}
                             <div>
                                 ${homeRow()}
-                                ${movementLogs.length ? movementLogs.map(e => renderMovementRow(e, trackerMeta)).join('') : `<div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-xs text-gray-500">No physical movement entries found. Approval steps may still be present below.</div>`}
+                                ${movementLogs.length ? movementLogs.map(e => renderMovementRow(e, trackerMeta)).join('') : `<div class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-xs text-gray-500">No physical movement entries found.</div>`}
                             </div>
-                            ${approvalLogs.length ? `
+                            ${(SHOW_WORKFLOW_APPROVALS && approvalLogs.length) ? `
                             <div class="mt-4 mb-2 text-[10px] font-extrabold uppercase tracking-wider text-gray-500">Workflow Approvals</div>
                             <div class="space-y-2">${approvalLogs.map(e => renderApprovalRow(e)).join('')}</div>` : ''}`;
                         container.dataset.loaded = '1';
@@ -1013,12 +1174,37 @@
         }
 
         function render(d) {
-            const meta = STATUS_META[d.status] || { label:d.status, cls:'bg-gray-100 text-gray-800 border-gray-300', icon:'file' };
-            const showsRegistry = (d.status === 'REFER_TO_ORIGINAL_REGISTRY' && d.registry);
-            const metaLabel = showsRegistry ? d.registry : meta.label;
+            // Each result starts with its digital copies closed (see offerFsDigital).
+            qsDigitalRequested = false;
+            applyStRegistry(d);
+            applyKangisContainer(d);
+            // A KANGIS file, or a land file kept inside one, goes to the KANGIS Registry
+            // Monitor (user, 2026-11-23; server: search_desk 'KANGIS'). Before, it was only
+            // worded "Send Request to KANGIS Registry" and still reached the Registry Monitor.
+            if ((d.search_desk === 'KANGIS' || (Array.isArray(d.kangis_files) && d.kangis_files.length)
+                    || (Array.isArray(d.land_files) && d.land_files.length))
+                && /^Send File Search Request to (Registry|SCB|Archive|KANGIS Registry) Monitor$/.test(d.next_action)) {
+                d.next_action = 'Send Request to KANGIS Registry Monitor';
+            }
+            // The KANGIS file holding this land file is out with an officer: the
+            // request goes to that officer, not to the registry.
+            const kh = kangisHolder(d);
+            if (kh) {
+                d.next_action = `Re-direct Request to ${kh.receiving_officer_name || kh.current_location || 'the holder'} (holding KANGIS file ${kh.file_number})`;
+            }
+            // A land file whose KANGIS file is out is in transit with that KANGIS file.
+            const meta = (kh && STATUS_META.IN_TRANSIT)
+                || STATUS_META[d.status] || { label:d.status, cls:'bg-gray-100 text-gray-800 border-gray-300', icon:'file' };
+            // A file linked to a KANGIS file is kept in the KANGIS Registry, not the Archive
+            // (the "Registry" here is the one applyKangisContainer() set).
+            const showsRegistry = (!kh && d.registry
+                && (d.status === 'REFER_TO_ORIGINAL_REGISTRY' || (d.status === 'IN_ARCHIVE' && d._kangisApplied)
+                    || ((d.status === 'IN_ARCHIVE' || d.status === 'IN_POOL_OFFICE') && d._stApplied)));
+            const metaLabel = showsRegistry ? (d.redirect_registry || d.registry) : meta.label;
+            const metaIcon = showsRegistry ? STATUS_META.REFER_TO_ORIGINAL_REGISTRY.icon : meta.icon;
             // When the badge shows a registry name, colour it by registry
             // (KANGIS → orange, SLTR → lime, …) instead of the neutral status grey.
-            const metaCls = showsRegistry ? registryBadgeClass(d.registry) : meta.cls;
+            const metaCls = showsRegistry ? registryBadgeClass(d.redirect_registry || d.registry) : meta.cls;
             // SCB has confirmed the file is physically present (…_FOUND, but not …NOT_FOUND).
             const isFound = /_FOUND$/.test(d.status || '') && !/NOT_FOUND/.test(d.status || '');
             // SCB has reported the file as Not Found (Missing / Pending).
@@ -1139,6 +1325,92 @@
                     </details>`;
             })();
 
+            // KANGIS file(s) this land file is kept inside. Opening one loads its
+            // movement log (same /track endpoint), so a KANGIS file that is out shows
+            // who has it. It has its own panel, so it is not repeated as a related chip.
+            // Works both ways: a land file shows its KANGIS file, a KANGIS file its land file.
+            const linkedFiles = [
+                ...(Array.isArray(d.st_files) ? d.st_files : []).map(k => ({ ...k, _title: 'ST file', _box: 'border-indigo-200 bg-indigo-50', _head: 'text-indigo-700' })),
+                // The other way: an ST primary shows the land file it was made from.
+                ...(Array.isArray(d.st_land_files) ? d.st_land_files : []).map(k => ({ ...k, _title: 'Land file of this ST file', _box: 'border-blue-200 bg-blue-50', _head: 'text-blue-700' })),
+                ...(Array.isArray(d.kangis_files) ? d.kangis_files : []).map(k => ({ ...k, _title: 'KANGIS file', _box: 'border-orange-200 bg-orange-50', _head: 'text-orange-700' })),
+                ...(Array.isArray(d.land_files) ? d.land_files : []).map(k => ({ ...k, _title: 'Land file', _box: 'border-blue-200 bg-blue-50', _head: 'text-blue-700' })),
+            ];
+            const relatedChips = (Array.isArray(d.related_files) ? d.related_files : [])
+                .filter(f => !linkedFiles.some(k => String(k.file_number).toUpperCase() === String(f.file_number).toUpperCase()));
+            const kangisPanelHtml = linkedFiles.map((k, i) => {
+                // A land file listed under its KANGIS file is kept there, not in the Archive.
+                const km = (k._title === 'Land file' && k.status === 'IN_ARCHIVE')
+                    ? { label: 'KANGIS Registry', cls: registryBadgeClass('KANGIS Registry'), icon: STATUS_META.REFER_TO_ORIGINAL_REGISTRY.icon }
+                    : (k._title === 'ST file' && ['REFER_TO_ORIGINAL_REGISTRY', 'IN_ARCHIVE', 'IN_POOL_OFFICE'].includes(k.status))
+                    ? { label: 'ST Registry', cls: registryBadgeClass('ST Registry'), icon: STATUS_META.REFER_TO_ORIGINAL_REGISTRY.icon }
+                    : (STATUS_META[k.status] || { label: k.status, cls: 'bg-gray-100 text-gray-800 border-gray-300', icon: 'file' });
+                const where = k.is_in_transit
+                    ? `Out at <strong>${esc(k.current_location || '—')}</strong>${k.receiving_officer_name ? ` — ${esc(k.receiving_officer_name)}` : ''}`
+                    : `${esc(k.current_location || k.registry || '—')}${k.rack_shelf && !String(k.current_location || '').includes(k.rack_shelf) ? ` — Shelf/Rack ${esc(k.rack_shelf)}` : ''}`;
+                return `
+                    <details class="mb-3 rounded-lg border ${k._box}" data-kangis-timeline="${i}">
+                        <summary class="cursor-pointer select-none px-4 py-2.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="inline-flex items-center gap-1.5 text-xs font-bold ${k._head}"><i data-lucide="folder-tree" class="h-3.5 w-3.5"></i> ${k._title}</span>
+                                <span class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold ${km.cls}"><i data-lucide="${km.icon}" class="h-3 w-3"></i> ${esc(km.label)}</span>
+                            </div>
+                            <div class="mt-1 text-sm font-bold text-gray-900">${esc(k.file_number)}${k.file_title ? ` <span class="font-medium text-gray-600">— ${esc(k.file_title)}</span>` : ''}</div>
+                            <div class="mt-0.5 text-xs text-gray-600">${where}</div>
+                            <div class="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600"><i data-lucide="route" class="h-3 w-3"></i> Click to view its movement log</div>
+                        </summary>
+                        <div class="px-4 pb-3 pt-1"><div id="qs-kangis-timeline-${i}"></div></div>
+                    </details>`;
+            }).join('');
+
+            // Block-indexed file (Land Block / KANGIS Block): every file in the block, whichever
+            // one was searched (user, 2026-11-17). A KANGIS block's files are separate jackets,
+            // so each shows where it is now; a Land Block is one physical file.
+            const blockPanelHtml = (() => {
+                const g = d.block_group;
+                const files = (g && Array.isArray(g.files)) ? g.files : [];
+                if (!files.length) return '';
+                const isKangis = g.type === 'kangis';
+                const cell = v => (v === null || v === undefined || String(v).trim() === '') ? '<span class="text-gray-400">—</span>' : esc(v);
+                const whereCell = f => {
+                    if (f.is_self) return '<span class="font-semibold text-teal-700">This file (above)</span>';
+                    if (!f.status) return '<span class="text-gray-400">—</span>';
+                    const m = STATUS_META[f.status] || { label: f.status, cls: 'bg-gray-100 text-gray-800 border-gray-300', icon: 'file' };
+                    const where = f.is_in_transit
+                        ? `Out at ${esc(f.current_location || '—')}${f.receiving_officer_name ? ` — ${esc(f.receiving_officer_name)}` : ''}`
+                        : `${esc(f.current_location || f.registry || '—')}${f.rack_shelf && !String(f.current_location || '').includes(f.rack_shelf) ? ` — Shelf/Rack ${esc(f.rack_shelf)}` : ''}`;
+                    return `<span class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${m.cls}"><i data-lucide="${m.icon}" class="h-3 w-3"></i> ${esc(m.label)}</span><div class="mt-0.5 text-[11px] text-gray-600">${where}</div>`;
+                };
+                const rows = files.map((f, i) => `
+                    <tr class="${f.is_self ? 'bg-teal-50' : ''} border-t border-teal-100 align-top">
+                        <td class="px-2 py-1.5"><input type="checkbox" class="qs-block-member h-4 w-4 rounded border-gray-300 text-violet-600" value="${esc(f.key || '')}" checked aria-label="Track ${esc(f.file_number || '')} ${esc(f.holder || '')}"></td>
+                        <td class="px-2 py-1.5 text-gray-500">${i + 1}</td>
+                        <td class="px-2 py-1.5 font-semibold text-gray-900 whitespace-nowrap">${cell(f.file_number)}${isKangis && f.role ? `<div class="text-[10px] font-medium text-gray-500">${esc(f.role)}</div>` : ''}</td>
+                        <td class="px-2 py-1.5">${cell(f.holder)}</td>
+                        <td class="px-2 py-1.5 whitespace-nowrap">${cell(f.plot_number)}</td>
+                        <td class="px-2 py-1.5">${cell(f.district)}</td>
+                        <td class="px-2 py-1.5">${cell(f.lga)}</td>
+                        ${isKangis ? `<td class="px-2 py-1.5">${whereCell(f)}</td>` : ''}
+                    </tr>`).join('');
+                return `
+                    <div class="mb-3 rounded-lg border border-teal-200 bg-teal-50/40" data-qs-block>
+                        <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                            <span class="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800"><i data-lucide="layers" class="h-3.5 w-3.5"></i> Files in this Block (${files.length}) — ${esc(g.label)}${isKangis ? ` · Land file ${esc(g.land_file)}` : ''}${g.block_id ? ` · Block ID <span class="font-mono">${esc(g.block_id)}</span>` : ''}</span>
+                            <span class="text-[11px] text-teal-700">${isKangis ? 'Separate files — each shows where it is now' : 'One physical file holding these plots'}</span>
+                        </div>
+                        <div class="overflow-x-auto px-2 pb-2" data-column-picker="off">
+                            <table class="w-full text-xs" data-column-picker="off">
+                                <thead><tr class="text-left text-[10px] uppercase tracking-wide text-teal-700">
+                                    <th class="px-2 py-1"><input type="checkbox" id="qs-block-all" class="h-4 w-4 rounded border-gray-300 text-violet-600" checked aria-label="Select all files in this block"></th>
+                                    <th class="px-2 py-1">S/N</th><th class="px-2 py-1">File No.</th><th class="px-2 py-1">Holder</th><th class="px-2 py-1">Plot No.</th><th class="px-2 py-1">District</th><th class="px-2 py-1">LGA</th>${isKangis ? '<th class="px-2 py-1">Where it is now</th>' : ''}
+                                </tr></thead>
+                                <tbody>${rows}</tbody>
+                            </table>
+                        </div>
+                        <div class="px-4 pb-2 text-xs font-semibold text-violet-700"><span data-qs-block-count>${files.length}</span> of ${files.length} selected — the ticked files go to Log File</div>
+                    </div>`;
+            })();
+
             result.innerHTML = `
                 <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
                     <div class="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
@@ -1146,28 +1418,31 @@
                             ${filePassportThumb(d.passport_url, d.file_title, 'h-14 w-14')}
                             <div>
                             <div class="text-lg font-bold text-gray-900">${esc(d.file_number)}</div>
-                            ${Array.isArray(d.related_files) && d.related_files.length ? `
-                            <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                                <span class="font-semibold text-violet-700">Related file${d.related_files.length === 1 ? '' : 's'}:</span>
-                                ${d.related_files.map(f => `<span class="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-violet-800"><span class="font-semibold">${esc(f.file_number)}</span>${f.file_title ? `<span class="text-violet-700">— ${esc(f.file_title)}</span>` : ''}</span>`).join('')}
-                            </div>` : ''}
+                            ${/* The file's own title under its number, before any related file (user, 2026-11-11). */''}
                             <div class="text-sm text-gray-500">${esc(d.file_title || '—')}</div>
+                            ${(d.block_group && Array.isArray(d.block_group.files) && d.block_group.files.length) ? `<div class="mt-1"><span class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-white" style="background:#7c3aed;" title="Block-indexed file: see Files in this Block below"><i data-lucide="layers" class="h-3 w-3"></i> ${esc(d.block_group.label)} · ${d.block_group.files.length} file${d.block_group.files.length === 1 ? '' : 's'}</span></div>` : ''}
+                            ${relatedChips.length ? `
+                            <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                                <span class="font-semibold text-violet-700">Related file${relatedChips.length === 1 ? '' : 's'}:</span>
+                                ${relatedChips.map(f => `<span class="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-violet-800"><span class="font-semibold">${esc(f.file_number)}</span>${f.file_title ? `<span class="text-violet-700">— ${esc(f.file_title)}</span>` : ''}${f.sighting === 'not_in_file' ? `<span class="rounded-full bg-red-100 px-2 text-xs font-bold text-red-700" title="Physical File Not in the File: not kept with this file and not indexed">NPF</span>` : ''}${f.sighting === 'indexed' ? `<span class="rounded-full bg-blue-100 px-2 text-xs font-bold text-blue-700" title="Not kept with this file; indexed on its own (search it to see where it is)">Physical File Indexed</span>` : ''}</span>`).join('')}
+                            </div>` : ''}
                             </div>
                         </div>
                         <div class="flex flex-col items-end gap-1.5">
                         <span class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${metaCls}">
-                            <i data-lucide="${meta.icon}" class="h-3.5 w-3.5"></i> ${esc(metaLabel)}
+                            <i data-lucide="${metaIcon}" class="h-3.5 w-3.5"></i> ${esc(metaLabel)}
 </span>
                         ${requestTypeTagHtml(d.request_type)}
                         </div>
                     </div>
                     <div class="px-6 py-3">
+                        ${oldFileHtml(d)}
                         ${duplicateFlagHtml(d)}
                         ${(d.status === 'MISSING_FILE' && d.is_indexed) ? `
                         <div class="mb-3 rounded-lg bg-blue-50 border border-blue-200 px-4 py-3">
                             <div class="flex items-center gap-2">
                                 <i data-lucide="info" class="h-4 w-4 text-blue-600 shrink-0"></i>
-                                <span class="text-sm font-semibold text-blue-800">This file was indexed and returned to the Original Registry before archiving.</span>
+                                <span class="text-sm font-semibold text-blue-800">This file was indexed and returned to the ${(d._kangisApplied || d._stApplied) ? esc(d.registry) : 'Original Registry'} before archiving.</span>
                             </div>
                             ${(d.registry || d.rack_shelf) ? `
                             <div class="mt-1.5 pl-6 flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-blue-700">
@@ -1272,6 +1547,8 @@
                             </div>
                         </details>
                         ${movementDetailsHtml}
+                        ${blockPanelHtml}
+                        ${kangisPanelHtml}
                         ${row('Registry', d.registry)}
                         ${row('Shelf/Rack', d.rack_shelf || '—')}
                         ${(() => {
@@ -1279,6 +1556,12 @@
                             // their department — show the holding Department as the current
                             // location and label the holder explicitly. Other statuses keep
                             // the expected archive/pool location.
+                            if (kh) {
+                                // Held with its KANGIS file by that file's receiving officer.
+                                return personRow('Receiving Officer (holder)', kh.receiving_officer_name, null)
+                                     + row('Current Location', kh.current_location)
+                                     + row('Held inside', `KANGIS file ${kh.file_number}`);
+                            }
                             if (d.status === 'IN_TRANSIT') {
                                 let dept = (d.receiving_department || '').trim();
                                 if (dept && !/department$/i.test(dept)) dept = dept + ' Department';
@@ -1309,9 +1592,9 @@
                             </dl>` : ''}
                         </div>` : ''}
                         ${isNotFound ? (() => {
-                            // Missing → red, Pending → amber; mirror the SCB Feedback colour coding.
+                            // NWK (Not With KLAES) → red, Pending → amber; mirror the SCB Feedback colour coding.
                             const nft = d.fr_not_found && d.fr_not_found.not_found_type
-                                ? (String(d.fr_not_found.not_found_type).toUpperCase() === 'MISSING' ? 'Missing' : 'Pending') : '';
+                                ? (String(d.fr_not_found.not_found_type).toUpperCase() === 'MISSING' ? 'NWK' : 'Pending') : '';
                             const c = nft === 'Pending'
                                 ? { bg:'bg-amber-50', bd:'border-amber-200', ic:'text-amber-600', tx:'text-amber-800', body:'text-amber-900', lbl:'text-amber-700', icon:'hourglass' }
                                 : { bg:'bg-red-50',   bd:'border-red-200',   ic:'text-red-600',   tx:'text-red-800',   body:'text-red-900',   lbl:'text-red-700',   icon:'alert-triangle' };
@@ -1335,10 +1618,10 @@
                             </dl>` : ''}
                         </div>`;
                         })() : ''}
-                        <div class="mt-3 rounded-lg bg-indigo-50 border border-indigo-100 px-4 py-3">
-                            <div class="text-xs font-semibold text-indigo-700 uppercase tracking-wide">Next Action</div>
-                            <div data-next-action class="text-sm text-indigo-900 mt-0.5">${esc(hasCandidates(d)
-                                ? 'Select the exact file above. Indexed files go to the SCB Monitor; duplicate files go to Director Land.'
+                        <div class="mt-3 rounded-lg bg-indigo-50 border border-indigo-100 px-4 py-3" style="${isMonitorAction(d) ? frDeskTheme(d).box : ''}">
+                            <div class="text-xs font-semibold text-indigo-700 uppercase tracking-wide" style="${isMonitorAction(d) ? frDeskTheme(d).head : ''}">Next Action</div>
+                            <div data-next-action class="text-sm text-indigo-900 mt-0.5" style="${isMonitorAction(d) ? frDeskTheme(d).text : ''}">${esc(hasCandidates(d)
+                                ? `Select the exact file above. Indexed files go to the ${monitorName(d)}; duplicate files go to Director Land.`
                                 : d.next_action)}</div>
                         </div>
 
@@ -1359,7 +1642,7 @@
                             </div>
                         </details>
                     </div>
-                    ${(d.can_send_fr && CAN_SEND_FR && (!directsToLand(d) || hasIndexedCandidate(d))) ? `
+                    ${(!kh && d.can_send_fr && CAN_SEND_FR && (!directsToLand(d) || hasIndexedCandidate(d))) ? `
                     <div data-scb-request-form class="px-6 pt-4 border-t border-gray-100" style="${((directsToLand(d) && hasCandidates(d)) || isDciv(d)) ? 'display:none;' : ''}">
                         <div class="text-xs font-bold text-gray-700 uppercase tracking-wide mb-2">Requester</div>
                         <div class="mb-3">
@@ -1459,7 +1742,7 @@
                             <input type="checkbox" data-dciv-override ${d.dciv_override ? 'checked' : ''}
                                 class="mt-0.5 h-4 w-4 shrink-0 rounded border-amber-300 text-amber-600 focus:ring-amber-500">
                             <span class="text-xs text-amber-900"><span class="font-bold">Override DCIV routing</span> —
-                                send this to the SCB Monitor as a normal File Search Request instead of re-directing it to the DCIV Director.</span>
+                                send this to the Registry Monitor as a normal File Search Request instead of re-directing it to the DCIV Director.</span>
                         </label>
                     </div>` : ''}
                     <div class="px-6 py-4 flex flex-wrap gap-2">${actionButtons(d)}</div>
@@ -1469,12 +1752,23 @@
 
             // DCIV files get the cascade initialised too, even though their requester form
             // starts hidden — the override checkbox only un-hides it, it does not re-render.
-            if (d.can_send_fr && (!directsToLand(d) || hasIndexedCandidate(d))) initRequesterCascade(d);
+            if (!kh && d.can_send_fr && (!directsToLand(d) || hasIndexedCandidate(d))) initRequesterCascade(d);
+
+            result.querySelectorAll('[data-open-file]').forEach(b => b.addEventListener('click', () => {
+                input.value = b.dataset.openFile;
+                search();
+            }));
 
             const frBtn = result.querySelector('[data-fr]');
             if (frBtn) frBtn.addEventListener('click', () => sendFR(d, frBtn));
             const redirectBtn = result.querySelector('[data-redirect]');
             if (redirectBtn) redirectBtn.addEventListener('click', () => sendRedirect(d, redirectBtn));
+            const redirectKangisBtn = result.querySelector('[data-redirect-kangis]');
+            if (redirectKangisBtn && kh) redirectKangisBtn.addEventListener('click', () => sendRedirect(d, redirectKangisBtn, {
+                officer:  kh.receiving_officer_name || null,
+                location: kh.current_location || null,
+                remarks:  `Land file kept inside KANGIS file ${kh.file_number}, which is currently with this officer — re-directed to the holder of the KANGIS file.`,
+            }));
             const redirectLandBtn = result.querySelector('[data-redirect-land]');
             if (redirectLandBtn) redirectLandBtn.addEventListener('click', () => {
                 // An indexed physical record is routed through the normal SCB
@@ -1505,14 +1799,16 @@
                             // same action button into an SCB request.
                             const scbForm = result.querySelector('[data-scb-request-form]');
                             if (scbForm) scbForm.style.display = '';
-                            redirectLandBtn.className = 'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700';
-                            redirectLandBtn.innerHTML = '<i data-lucide="send" class="h-4 w-4"></i> Send File Search Request to SCB Monitor';
+                            redirectLandBtn.className = 'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white hover:opacity-90';
+                            redirectLandBtn.style.cssText = frDeskTheme(d).btn;
+                            redirectLandBtn.innerHTML = `<i data-lucide="send" class="h-4 w-4"></i> Send File Search Request to ${monitorName(d)}`;
                         } else {
                             // Duplicate file: hide the optional SCB form and keep
                             // the Director Land action.
                             const scbForm = result.querySelector('[data-scb-request-form]');
                             if (scbForm) scbForm.style.display = 'none';
                             redirectLandBtn.className = 'inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white bg-purple-600 hover:bg-purple-700';
+                            redirectLandBtn.style.cssText = '';
                             redirectLandBtn.innerHTML = '<i data-lucide="user-check" class="h-4 w-4"></i> Send Request to Director Land';
                         }
                         if (window.lucide) window.lucide.createIcons();
@@ -1532,7 +1828,7 @@
                 if (frBtn)            frBtn.style.display            = d.dciv_override ? '' : 'none';
                 const nextActionEl = result.querySelector('[data-next-action]');
                 if (nextActionEl) nextActionEl.textContent = d.dciv_override
-                    ? (d.is_blind ? 'Send Blind Request to SCB Monitor' : 'Send File Search Request to SCB Monitor')
+                    ? (d.is_blind ? `Send Blind Request to ${monitorName(d)}` : `Send File Search Request to ${monitorName(d)}`)
                     : d.next_action;
             });
             const logBtn = result.querySelector('[data-log]');
@@ -1541,11 +1837,14 @@
             if (saveBtn) saveBtn.addEventListener('click', () => updateStatus(d, result.querySelector('[data-us-status]').value, result.querySelector('[data-us-loc]').value, saveBtn));
             const movementDetails = result.querySelector('[data-movement-timeline]');
             if (movementDetails) movementDetails.addEventListener('toggle', () => toggleMovementTimeline(d.file_number, movementDetails, d.registry, d.rack_shelf));
+            result.querySelectorAll('[data-kangis-timeline]').forEach(el => {
+                const k = linkedFiles[Number(el.dataset.kangisTimeline)];
+                if (k) el.addEventListener('toggle', () => toggleMovementTimeline(k.file_number, el, k.registry || '', k.rack_shelf, `qs-kangis-timeline-${el.dataset.kangisTimeline}`));
+            });
             if (window.lucide) window.lucide.createIcons();
 
-            // Load the File Digital Library (same FileIndexing source as the DFR / mobile
-            // File Search preview) inline beneath the location details.
-            loadFsDigital(d.file_number);
+            // The digital copies open on request: nothing is fetched until the user asks.
+            offerFsDigital(d.file_number);
 
             // File already has an open request → surface the duplicate prompt immediately
             // (instead of waiting for the user to fill the form and click Send).
@@ -1560,6 +1859,23 @@
         function renderError(msg) {
             result.innerHTML = `<div class="rounded-xl border border-red-200 bg-red-50 px-6 py-4 text-sm text-red-700">${esc(msg)}</div>`;
             result.classList.remove('hidden');
+        }
+
+        // Block card checkboxes (user, 2026-11-18): tick the block's files to track; the
+        // ticked ones are carried to Log a File by logFile().
+        if (!window.__qsBlockWired) {
+            window.__qsBlockWired = true;
+            document.addEventListener('change', (e) => {
+                const card = e.target.closest && e.target.closest('[data-qs-block]');
+                if (!card) return;
+                const boxes = Array.from(card.querySelectorAll('.qs-block-member'));
+                if (e.target.id === 'qs-block-all') boxes.forEach(b => { b.checked = e.target.checked; });
+                const n = boxes.filter(b => b.checked).length;
+                const all = card.querySelector('#qs-block-all');
+                if (all) { all.checked = n === boxes.length; all.indeterminate = n > 0 && n < boxes.length; }
+                const c = card.querySelector('[data-qs-block-count]');
+                if (c) c.textContent = n;
+            });
         }
 
         async function search() {
@@ -1586,7 +1902,13 @@
                     body: JSON.stringify({ file_number: d.file_number, status, current_location: location }),
                 });
                 const json = await res.json();
-                if (json.success) { render(json.data); }
+                if (json.success) {
+                    render(json.data);
+                    // The status is also stamped on the file's latest request — refresh the logs.
+                    reloadPanels();
+                    const m = result.querySelector('[data-us-msg]');
+                    if (m && json.message) { m.className = 'text-xs text-emerald-700'; m.textContent = json.message; }
+                }
                 else if (msg) { msg.className = 'text-xs text-red-600'; msg.textContent = json.message || 'Could not update.'; saveBtn.disabled = false; saveBtn.innerHTML = '<i data-lucide="save" class="h-4 w-4"></i> Save Status'; if (window.lucide) window.lucide.createIcons(); }
             } catch (e) {
                 if (msg) { msg.className = 'text-xs text-red-600'; msg.textContent = 'Network error — please try again.'; }
@@ -1774,7 +2096,7 @@
                 const deptId = REQ_DEPT_NAME_TO_ID[dept];
                 const matches = REQ_OFFICERS.filter(o => deptId == null || String(o.department_id) === String(deptId));
                 officerSel.innerHTML = '<option value="">— Select Officer —</option>' +
-                    matches.map(o => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join('') +
+                    matches.map(o => `<option value="${esc(o.name)}" data-user-id="${esc(o.id)}">${esc(o.name)}</option>`).join('') +
                     `<option value="${OFFICER_ADD}" class="font-semibold">+ Add Receiving Officer…</option>`;
                 officerSel.disabled = false;
                 refreshOfficerSelect2();
@@ -1796,8 +2118,8 @@
                 }
             });
 
-            // Registry (Origin): reflect the selected registry's short code live and
-            // load the digital copy from that registry's folder (if one exists).
+            // Registry (Origin): reflect the selected registry's short code live. Its
+            // digital copy only loads once the user has asked for the digital copies.
             const registrySel     = result.querySelector('[data-fr-registry]');
             const registryCode    = result.querySelector('[data-fr-registry-code]');
             const registryPreview = result.querySelector('[data-fr-registry-preview]');
@@ -1805,7 +2127,7 @@
                 registrySel.addEventListener('change', () => {
                     const opt = registrySel.selectedOptions[0];
                     registryCode.textContent = (opt && opt.dataset.code) ? opt.dataset.code : '—';
-                    loadRegistryPreview(fileData.file_number, registrySel.value, registryPreview);
+                    if (qsDigitalRequested) loadRegistryPreview(fileData.file_number, registrySel.value, registryPreview);
                 });
 
                 // When opened from a specific registry module (?url=kangis|cadastral|…),
@@ -1835,7 +2157,7 @@
                 // prefer the registry resolved by the server (file_ranges / indexing),
                 // else detect it from the file number pattern. Stays user-changeable.
                 if (!registrySel.disabled && !registrySel.value) {
-                    const detected = findRegistryOption(registrySel, fileData.registry)
+                    const detected = findRegistryOption(registrySel, fileData.redirect_registry || fileData.registry)
                         || findRegistryOption(registrySel, detectRegistryName(fileData.file_number));
                     if (detected) {
                         registrySel.value = detected.value;
@@ -1877,6 +2199,8 @@
                         const name = (first + ' ' + last).trim();
                         const opt = document.createElement('option');
                         opt.value = name; opt.textContent = name;
+                        const newId = json.data?.id ?? json.id ?? json.officer?.id;
+                        if (newId) opt.dataset.userId = newId;
                         officerSel.insertBefore(opt, officerSel.querySelector(`option[value="${OFFICER_ADD}"]`));
                         officerSel.disabled = false;
                         refreshOfficerSelect2();
@@ -1906,7 +2230,7 @@
                         <div class="font-semibold">This file has already been requested.</div>
                         <div class="text-xs mt-0.5">Requested by <span class="font-semibold">${esc(ex.requester_name || '—')}</span>${ex.requester_office ? ' · ' + esc(ex.requester_office) : ''}${ex.requester_department ? ' (' + esc(ex.requester_department) + ')' : ''}
                             ${ex.request_no ? '· ' + esc(ex.request_no) : ''} · ${esc(ex.status || '')}${ex.requested_at ? ' · ' + esc(ex.requested_at) : ''}.
-                            It has already been sent to SCB. You can update the requester details on the existing request instead of sending a duplicate.</div>
+                            It has already been sent to ${({ARCHIVE: 'the Archive Monitor', KANGIS: 'the KANGIS Registry Monitor'})[ex.search_desk] || 'the Registry Monitor'}. You can update the requester details on the existing request instead of sending a duplicate.</div>
                     </div>
                 </div>
                 <div class="mt-3 flex items-center gap-2">
@@ -1918,7 +2242,7 @@
             // The file already has an open request — block a duplicate by disabling the
             // SCB button. Use "Update Requester Details" to amend the existing request, or
             // Cancel to re-enable the button.
-            frBtn.innerHTML = '<i data-lucide="send" class="h-4 w-4"></i> ' + esc(d.next_action || 'Send File Search Request to SCB Monitor');
+            frBtn.innerHTML = '<i data-lucide="send" class="h-4 w-4"></i> ' + esc(d.next_action || `Send File Search Request to ${monitorName(d)}`);
             const disableFr = () => { frBtn.disabled = true; frBtn.classList.add('opacity-50', 'cursor-not-allowed'); };
             const enableFr  = () => { frBtn.disabled = false; frBtn.classList.remove('opacity-50', 'cursor-not-allowed'); };
             disableFr();
@@ -2016,7 +2340,7 @@
                 const res = await fetch(FR_URL, {
                     method:'POST',
                     headers:{ 'Content-Type':'application/json', 'X-CSRF-TOKEN':CSRF, 'Accept':'application/json' },
-                    body: JSON.stringify({ file_number:d.file_number, file_title:d.file_title, current_location:d.current_location, resolved_status:d.status, receiving_officer: receivingOfficer, requester_department: requesterDept, requester_office: requesterOffice, requester_office_code: requesterOfficeCode, registry: registry || null, registry_code: registryCode || null, force: force ? 1 : 0, update_existing_id: updateId || null, request_purpose_id: requestPurposeId || null, request_purpose_other: requestPurposeOther || null, requester_director_id: directorIsOther ? null : directorId, requester_director_first_name: directorFirstName, requester_director_last_name: directorLastName }),
+                    body: JSON.stringify({ file_number:d.file_number, file_title:d.file_title, current_location:d.current_location, resolved_status:d.status, receiving_officer: receivingOfficer, receiving_officer_id: (receivingOfficer && officerSel?.selectedOptions[0]?.dataset.userId) || null, requester_department: requesterDept, requester_office: requesterOffice, requester_office_code: requesterOfficeCode, registry: registry || null, registry_code: registryCode || null, force: force ? 1 : 0, update_existing_id: updateId || null, request_purpose_id: requestPurposeId || null, request_purpose_other: requestPurposeOther || null, requester_director_id: directorIsOther ? null : directorId, requester_director_first_name: directorFirstName, requester_director_last_name: directorLastName }),
                 });
                 const json = await res.json();
                 if (json.success) {
@@ -2027,9 +2351,9 @@
                         <i data-lucide="check" class="h-4 w-4"></i> Requester details updated on ${reqNo}</span>`
                         : isMissing
                         ? `<span class="inline-flex items-center gap-2 rounded-lg bg-green-100 px-4 py-2 text-sm font-semibold text-green-800">
-                        <i data-lucide="check" class="h-4 w-4"></i> Request ${reqNo} saved — file is in the missing list. Refer to Original Registry.</span>`
+                        <i data-lucide="check" class="h-4 w-4"></i> Request ${reqNo} saved — file is on the Not With KLAES (NWK) list. Refer to ${(d._kangisApplied || d._stApplied) ? esc(d.redirect_registry || d.registry) : 'Original Registry'}.</span>`
                         : `<span class="inline-flex items-center gap-2 rounded-lg bg-green-100 px-4 py-2 text-sm font-semibold text-green-800">
-                        <i data-lucide="check" class="h-4 w-4"></i> File Request ${reqNo} sent to SCB Monitors</span>`;
+                        <i data-lucide="check" class="h-4 w-4"></i> File Request ${reqNo} sent to ${({ARCHIVE: 'the Archive Monitor', KANGIS: 'the KANGIS Registry Monitor'}[json.data?.search_desk] || 'Registry Monitors')}</span>`;
                     loadLog();
                 } else if (json.duplicate) {
                     showFrDuplicate(d, frBtn, json.existing || {});
@@ -2106,6 +2430,34 @@
         let qsViewFiles = [];
         let qsDigRotation = 0, qsPdfToken = 0;
         const qsIsImg = f => REG_IMG_EXT.includes((f.ext || '').toLowerCase());
+        // False until "View Digital Copies" is clicked on the current result.
+        let qsDigitalRequested = false;
+        let qsDigSource = { label: 'File Digital Library', folder: '', note: '' };
+
+        // Show the button only. Clicking it loads the selected registry's digital copy
+        // and the File Digital Library, which used to load with the result.
+        function offerFsDigital(fileNo) {
+            const box = document.getElementById('qs-fsDigital');
+            if (!box) return;
+            box.innerHTML = `<button type="button" data-dig-request class="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">
+                <i data-lucide="images" class="h-4 w-4"></i> View Digital Copies</button>`;
+            box.querySelector('[data-dig-request]').addEventListener('click', async () => {
+                qsDigitalRequested = true;
+                const sel     = result.querySelector('[data-fr-registry]');
+                const preview = result.querySelector('[data-fr-registry-preview]');
+                if (sel && preview && sel.value) loadRegistryPreview(fileNo, sel.value, preview);
+                await loadFsDigital(fileNo);
+                // With no registry preview on screen to say so, an empty library must not
+                // just make the button vanish.
+                const registryShown = sel && preview && sel.value && preview.offsetParent !== null;
+                if (box.isConnected && box.classList.contains('hidden') && !registryShown) {
+                    box.classList.remove('hidden');
+                    box.innerHTML = `<div class="flex items-center gap-2 rounded-lg bg-gray-50 border border-gray-200 px-3 py-2 text-[11px] text-gray-500"><i data-lucide="folder-x" class="h-3.5 w-3.5"></i> No digital copy found for this file.</div>`;
+                    if (window.lucide) window.lucide.createIcons();
+                }
+            });
+            if (window.lucide) window.lucide.createIcons();
+        }
 
         async function loadFsDigital(fileNo) {
             const box = document.getElementById('qs-fsDigital');
@@ -2116,14 +2468,20 @@
                 const res = await fetch(DIGITAL_FILES_URL, {
                     method: 'POST',
                     headers: { 'Content-Type':'application/json', 'X-CSRF-TOKEN':CSRF, 'Accept':'application/json' },
-                    body: JSON.stringify({ file_no: fileNo }),
+                    body: JSON.stringify({ file_no: fileNo, with_correspondence: 1 }),
                 });
                 const json = await res.json();
                 let files = (json && json.available && Array.isArray(json.files)) ? json.files : [];
                 if (files.length) files = await qsPruneMissing(files);
+                // A new search replaced the card while this loaded: don't show this
+                // file's pages on the next file's result.
+                if (!box.isConnected) return;
                 qsDigFiles = files;
+                // Where the pages came from: EDMS, or a scan folder found as the Indexed Files table finds it (2026-11-25).
+                qsDigSource = { label: (json && json.source) || 'File Digital Library', folder: (json && json.folder) || '', note: (json && json.note) || '' };
                 renderFsDigital();
             } catch (e) {
+                if (!box.isConnected) return;
                 qsDigFiles = [];
                 box.innerHTML = `<div class="flex items-center gap-2 rounded-lg bg-gray-50 border border-gray-200 px-3 py-2 text-[11px] text-gray-500"><i data-lucide="folder-x" class="h-3.5 w-3.5"></i> Could not load the digital file.</div>`;
                 if (window.lucide) window.lucide.createIcons();
@@ -2145,6 +2503,10 @@
             return files.filter((_, idx) => present[idx]);
         }
 
+        // A file's Correspondence File (Cadastral folders, same number) is kept apart from the Main File: two cards,
+        // each opening its own gallery, as View Scanned File on the Indexed Files table does (user, 2026-11-27).
+        // Inline colours: the Tailwind v2 CDN has no amber/emerald.
+        const QS_CORRESPONDENCE = 'Correspondence File';
         function renderFsDigital() {
             qsDigStripBuilt = false;
             const box = document.getElementById('qs-fsDigital');
@@ -2157,23 +2519,40 @@
                 return;
             }
             box.classList.remove('hidden');
-            const cover = qsDigFiles[0];
-            const n = qsDigFiles.length;
-            const coverInner = qsIsImg(cover)
-                ? `<img src="${esc(cover.url)}" alt="cover" loading="lazy" class="h-full w-full object-cover">`
-                : `<i data-lucide="file-text" class="h-7 w-7 text-gray-400"></i>`;
-            box.innerHTML = `
-                <button type="button" data-dig-open class="group w-full flex items-center gap-3 rounded-xl border border-indigo-100 bg-indigo-50/40 px-3 py-2.5 text-left hover:bg-indigo-50 transition">
-                    <span class="h-14 w-14 shrink-0 rounded-lg overflow-hidden border border-indigo-200 bg-white flex items-center justify-center">${coverInner}</span>
+            const mainFiles = qsDigFiles.filter(f => f.category !== QS_CORRESPONDENCE);
+            const corrFiles = qsDigFiles.filter(f => f.category === QS_CORRESPONDENCE);
+            const pagesLabel = n => `${n} page${n > 1 ? 's' : ''}`;
+            const card = (key, files, heading, title, detail, colour, tint) => {
+                const cover = files[0];
+                const coverInner = qsIsImg(cover)
+                    ? `<img src="${esc(cover.url)}" alt="cover" loading="lazy" class="h-full w-full object-cover">`
+                    : `<i data-lucide="file-text" class="h-7 w-7 text-gray-400"></i>`;
+                return `
+                <button type="button" data-dig-open="${key}" class="group w-full flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition hover:shadow-sm" style="border-color:${colour}33;border-left:4px solid ${colour};background:${tint};">
+                    <span class="h-14 w-14 shrink-0 rounded-lg overflow-hidden border border-gray-200 bg-white flex items-center justify-center">${coverInner}</span>
                     <span class="min-w-0 flex-1">
-                        <span class="flex items-center gap-1.5 text-[12px] font-bold text-indigo-700"><i data-lucide="images" class="h-3.5 w-3.5"></i> File Digital Library</span>
-                        <span class="block text-[11px] text-gray-500 mt-0.5">${n} page${n > 1 ? 's' : ''} in the digital library</span>
+                        <span class="block text-[10px] font-bold uppercase tracking-wider" style="color:${colour};">${esc(heading)}</span>
+                        <span class="flex items-center gap-1.5 text-[12px] font-bold text-gray-800"><i data-lucide="images" class="h-3.5 w-3.5"></i> ${esc(title)}</span>
+                        <span class="block text-[11px] text-gray-500 mt-0.5">${detail}</span>
                         <span class="block text-[11px] font-semibold text-indigo-600 mt-0.5"><i data-lucide="expand" class="inline h-3 w-3 mr-1 align-text-bottom"></i>Click to open gallery</span>
                     </span>
-                    <i data-lucide="chevron-right" class="h-4 w-4 text-indigo-400 group-hover:translate-x-0.5 transition"></i>
+                    <i data-lucide="chevron-right" class="h-4 w-4 text-gray-400 group-hover:translate-x-0.5 transition"></i>
                 </button>`;
-            const openBtn = box.querySelector('[data-dig-open]');
-            if (openBtn) openBtn.addEventListener('click', () => qsOpenDig(qsDigFiles, 0));
+            };
+            const parts = [];
+            if (mainFiles.length) {
+                const where = qsDigSource.label === 'File Digital Library' ? 'in the digital library' : (qsDigSource.folder ? 'in ' + esc(qsDigSource.folder) : 'scanned');
+                parts.push(card('main', mainFiles, 'Main File', qsDigSource.label, `${pagesLabel(mainFiles.length)} ${where}`, '#059669', '#ecfdf5'));
+            } else if (corrFiles.length) {
+                parts.push(`<div class="rounded-lg px-3 py-2 text-[11px]" style="background:#fffbeb;border:1px solid #fcd34d;color:#92400e;">No Main File scan was found for this number. Only the Correspondence File has been scanned.</div>`);
+            }
+            if (corrFiles.length) {
+                const folder = corrFiles[0].folder ? 'in ' + esc(corrFiles[0].folder) : 'scanned';
+                parts.push(card('corr', corrFiles, 'Correspondence File', QS_CORRESPONDENCE, `${pagesLabel(corrFiles.length)} ${folder} · kept apart from the Main File`, '#d97706', '#fffbeb'));
+            }
+            box.innerHTML = `<div class="space-y-2">${parts.join('')}</div>`;
+            box.querySelectorAll('[data-dig-open]').forEach(btn =>
+                btn.addEventListener('click', () => qsOpenDig(btn.dataset.digOpen === 'corr' ? corrFiles : mainFiles, 0)));
             if (window.lucide) window.lucide.createIcons();
         }
 
@@ -2373,11 +2752,15 @@
         });
 
         // Re-direct an in-transit file's request straight to the office currently holding
-        // it (its last receiving officer) instead of routing it to the SCB Monitor.
+        // it (its last receiving officer) instead of routing it to the Registry Monitor.
         // Mirrors the Digital File Request "Send Request to {office}" redirect.
         const REDIRECT_URL = "{{ route('digital-request.store') }}";
-        async function sendRedirect(d, btn) {
-            const office = d.receiving_officer_name || d.current_location || 'Current Office';
+        // `holder` ({officer, location, remarks}) overrides the file's own holder — used
+        // for a land file whose KANGIS file is out with another officer.
+        async function sendRedirect(d, btn, holder) {
+            const officer  = holder ? holder.officer  : (d.receiving_officer_name || null);
+            const location = holder ? holder.location : (d.current_location || null);
+            const office = officer || location || 'Current Office';
             btn.disabled = true;
             btn.innerHTML = '<i data-lucide="loader" class="h-4 w-4 animate-spin"></i> Sending…';
             if (window.lucide) window.lucide.createIcons();
@@ -2390,9 +2773,10 @@
                         file_title: d.file_title,
                         request_type: 'Physical',
                         is_redirected: true,
-                        receiving_officer: d.receiving_officer_name || null,
-                        current_file_location: d.current_location || null,
-                        current_file_holder: d.receiving_officer_name || null,
+                        receiving_officer: officer,
+                        current_file_location: location,
+                        current_file_holder: officer,
+                        remarks: holder ? (holder.remarks || null) : null,
                     }),
                 });
                 const json = await res.json();
@@ -2592,7 +2976,7 @@
                 ['BLIND',     'Blind/Open', counts.blind_open],
                 ['FOUND',     'Found',      counts.found],
                 ['NOT_FOUND', 'Not Found',  counts.not_found],
-                ['MISSING',   'Missing',    counts.missing],
+                ['MISSING',   'NWK',        counts.missing],
                 ['PENDING',   'Awaiting',   counts.pending],
                 // ['', 'FSR History', counts.all],  // hidden for now
             ];
@@ -2639,7 +3023,7 @@
                             <th class="px-3 py-2.5 whitespace-nowrap">Timeline</th>
                             <th class="px-3 py-2.5 whitespace-nowrap">Sent</th>
                             <th class="px-3 py-2.5 whitespace-nowrap">Responded</th>
-                            <th class="px-3 py-2.5 text-right">Action</th>
+                            ${QS_MINE ? '' : '<th class="px-3 py-2.5 text-right">Action</th>'}
                         </tr>
                     </thead>
                     <tbody>
@@ -2648,11 +3032,11 @@
                             // alongside the response, e.g. "Not Found (Pending)", and give each
                             // kind its own colour — Missing red, Pending amber.
                             const nft       = (r.not_found && r.not_found_type)
-                                ? (String(r.not_found_type).toUpperCase() === 'MISSING' ? 'Missing' : 'Pending') : '';
+                                ? (String(r.not_found_type).toUpperCase() === 'MISSING' ? 'NWK' : 'Pending') : '';
                             const respLabel = nft ? `${r.scb_response} (${nft})` : r.scb_response;
                             const isReadyIndexing = !!r.ready_indexing;
                             const badge  = isReadyIndexing ? 'bg-amber-100 text-amber-800'
-                                : nft === 'Missing' ? 'bg-red-100 text-red-800'
+                                : nft === 'NWK' ? 'bg-red-100 text-red-800'
                                 : nft === 'Pending' ? 'bg-amber-100 text-amber-800'
                                 : (LOG_BADGE[r.scb_response] || 'bg-gray-100 text-gray-700');
                             const icon   = isReadyIndexing
@@ -2723,9 +3107,9 @@
                                 <td class="px-3 py-3 whitespace-nowrap text-xs">
                                     ${dt ? `<div class="text-gray-700 font-medium">${esc(dt.d)}</div><div class="text-gray-400">${esc(dt.t)}</div>` : dash}
                                 </td>
-                                <td class="px-3 py-3 whitespace-nowrap">
+                                ${QS_MINE ? '' : `<td class="px-3 py-3 whitespace-nowrap">
                                     <div class="flex items-center justify-end gap-2">${action}${revertBtn}${delBtn}</div>
-                                </td>
+                                </td>`}
                             </tr>`;
                         }).join('')}
                     </tbody>
@@ -2810,7 +3194,11 @@
         async function loadScbFeedback() {
             tblBox.innerHTML = '<div class="px-4 py-8 text-center text-xs text-gray-400">Loading…</div>';
             try {
-                const fbUrl = FEEDBACK_URL + (URL_CTX ? ('?url=' + encodeURIComponent(URL_CTX)) : '');
+                const fbParams = new URLSearchParams();
+                if (URL_CTX) fbParams.set('url', URL_CTX);
+                if (QS_MINE) fbParams.set('mine', '1');
+                const fbQs  = fbParams.toString();
+                const fbUrl = FEEDBACK_URL + (fbQs ? ('?' + fbQs) : '');
                 const res  = await fetch(fbUrl, { headers: { 'Accept': 'application/json' } });
                 const json = await res.json();
                 scbRows = (json && json.data) || [];
@@ -2820,7 +3208,7 @@
                 scbPage = 1;
                 renderScb();
             } catch (e) {
-                tblBox.innerHTML = '<div class="px-4 py-8 text-center text-xs text-red-500">Could not load the SCB feedback.</div>';
+                tblBox.innerHTML = '<div class="px-4 py-8 text-center text-xs text-red-500">Could not load the ' + (QS_MINE ? 'search' : 'SCB') + ' feedback.</div>';
             }
         }
 
@@ -2834,6 +3222,7 @@
                 if (logTo)     params.set('to', logTo);
                 if (logQuery)  params.set('q', logQuery);
                 if (URL_CTX)   params.set('url', URL_CTX);
+                if (QS_MINE)   params.set('mine', '1');
                 const qs   = params.toString();
                 const url  = LOG_URL + (qs ? ('?' + qs) : '');
                 const res  = await fetch(url, { headers: { 'Accept': 'application/json' } });
@@ -2856,15 +3245,15 @@
             fbBox.innerHTML = `
                     <ul class="divide-y divide-gray-100">
                         ${rows.map(r => {
-                            // A blind / not-indexed file reported Not Found is surfaced as "Missing".
+                            // A blind / not-indexed file reported Not Found is surfaced as "NWK" (Not With KLAES).
                             const isMissing = r.not_found && r.is_blind;
                             // When the SCB picked a Not Found kind, spell it out, e.g. "Not Found (Pending)",
                             // and colour each kind distinctly — Missing red, Pending amber.
                             const nft = (r.not_found && r.not_found_type)
-                                ? (String(r.not_found_type).toUpperCase() === 'MISSING' ? 'Missing' : 'Pending') : '';
-                            const respLabel = nft ? `${r.scb_response} (${nft})` : (isMissing ? 'Missing' : r.scb_response);
+                                ? (String(r.not_found_type).toUpperCase() === 'MISSING' ? 'NWK' : 'Pending') : '';
+                            const respLabel = nft ? `${r.scb_response} (${nft})` : (isMissing ? 'NWK' : r.scb_response);
                             const badge = nft === 'Pending' ? 'bg-amber-100 text-amber-800'
-                                : (nft === 'Missing' || isMissing) ? 'bg-red-100 text-red-800'
+                                : (nft === 'NWK' || isMissing) ? 'bg-red-100 text-red-800'
                                 : (LOG_BADGE[r.scb_response] || 'bg-gray-100 text-gray-700');
                             const icon  = r.found ? 'check' : (r.not_found ? (nft === 'Pending' ? 'hourglass' : (isMissing ? 'help-circle' : 'x')) : 'clock');
                             const done  = r.front_desk_acted
@@ -2892,6 +3281,7 @@
                                         <i data-lucide="${r.is_dfr ? 'file-text' : (r.is_blind ? 'eye-off' : 'folder-search')}" class="h-2.5 w-2.5"></i> ${esc(r.request_type)}</span>
                                     ${done}
                                 </div>
+                                ${r.location_update ? `<div class="mt-2 inline-flex flex-wrap items-center gap-1 rounded-lg bg-indigo-50 border border-indigo-200 px-2 py-1 text-[11px] text-indigo-800"><i data-lucide="pencil" class="h-3 w-3"></i> <span class="font-semibold">File status updated:</span> <span class="font-bold">${esc(r.location_update.label)}</span>${r.location_update.at ? ` · ${esc(r.location_update.at)}` : ''}${r.location_update.by ? ` · by ${esc(r.location_update.by)}` : ''}</div>` : ''}
                             </li>`;
                         }).join('')}
                     </ul>`;
@@ -2927,7 +3317,7 @@
                     file_number:       r.file_number || '',
                     file_title:        r.file_title || '',
                     request_type:      r.request_type || '',
-                    scb_response:      isMissing ? 'Missing' : (r.scb_response || ''),
+                    scb_response:      isMissing ? 'NWK' : (r.scb_response || ''),
                     requested_by:      r.requested_by || '',
                     receiving_officer: r.receiving_officer || '',
                     current_location:  r.current_location || r.location_type || '',
@@ -2939,7 +3329,7 @@
 
         // Human label for the active filter, used in filenames + the PDF subtitle.
         function exportScopeLabel() {
-            const map = { FOUND:'Found', NOT_FOUND:'Not Found', MISSING:'Missing', BLIND:'Blind-Open', PENDING:'Awaiting' };
+            const map = { FOUND:'Found', NOT_FOUND:'Not Found', MISSING:'NWK', BLIND:'Blind-Open', PENDING:'Awaiting' };
             return map[logStatus] || 'All';
         }
         function exportRangeLabel() {

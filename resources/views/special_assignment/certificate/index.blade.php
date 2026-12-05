@@ -1,5 +1,5 @@
 @extends('layouts.app')
-@section('page-title'){{ $PageTitle ?? 'Special Assignment – Change of Purpose Sheet' }}@endsection
+@section('page-title'){{ $PageTitle ?? 'Special Assignment – Contravention Sheet' }}@endsection
 
 @section('content')
 <div class="flex-1 overflow-auto">
@@ -7,7 +7,7 @@
     <div class="p-6">
         <div class="flex items-center justify-between mb-6">
             <div>
-                <h1 class="text-2xl font-bold text-gray-800">Change of Purpose Sheet</h1>
+                <h1 class="text-2xl font-bold text-gray-800">Contravention Sheet</h1>
                 <p class="text-sm text-gray-500 mt-1">{{ $PageDescription ?? '' }}</p>
             </div>
             <button id="btn-issue-cert"
@@ -15,6 +15,9 @@
                 <i data-lucide="file-badge" class="h-4 w-4"></i> Issue Sheet
             </button>
         </div>
+
+        {{-- Where this page sits in the SPAS workflow. --}}
+        @include('special_assignment.partials.workflow', ['current' => ['certificate']])
 
         {{-- Stats --}}
         <div class="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-6">
@@ -38,14 +41,15 @@
 
         {{-- DataTable --}}
         <div class="bg-white rounded-xl border border-gray-200 overflow-hidden">
-            <div class="px-5 py-4 border-b border-gray-100"><h2 class="text-sm font-semibold text-gray-700">Change of Purpose Sheet Registry</h2></div>
+            <div class="px-5 py-4 border-b border-gray-100"><h2 class="text-sm font-semibold text-gray-700">Contravention Sheet Registry</h2></div>
             <div class="p-4">
-                <table id="certificate-table" class="w-full text-sm" style="width:100%">
+                @include('special_assignment.partials.table_case')
+                <table id="certificate-table" class="spas-table w-full text-sm" style="width:100%">
                     <thead>
                         <tr class="text-left text-xs text-gray-500 uppercase">
                             <th class="px-3 py-2">#</th>
                             <th class="px-3 py-2">Sheet No</th>
-                            <th class="px-3 py-2">File No</th>
+                            <th class="px-3 py-2">SPAS ID</th><th class="px-3 py-2">File No</th>
                             <th class="px-3 py-2">Holder Name</th>
                             <th class="px-3 py-2">From Use</th>
                             <th class="px-3 py-2">To Use</th>
@@ -61,18 +65,18 @@
     </div>
 </div>
 
-{{-- Issue Change of Purpose Sheet Modal --}}
+{{-- Issue Contravention Sheet Modal --}}
 <div id="modal-issue-cert" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/40">
     <div class="bg-white rounded-2xl shadow-xl w-full max-w-lg mx-4">
         <div class="flex items-center justify-between px-6 py-4 border-b border-gray-100">
-            <h3 class="text-base font-semibold text-gray-800">Issue Change of Purpose Sheet</h3>
+            <h3 class="text-base font-semibold text-gray-800">Issue Contravention Sheet</h3>
             <button class="modal-close text-gray-400 hover:text-gray-600"><i data-lucide="x" class="h-5 w-5"></i></button>
         </div>
         <form id="form-issue-cert" class="p-6 space-y-4">
             @csrf
             <div class="p-3 bg-amber-50 rounded-lg text-xs text-amber-700 border border-amber-200">
                 <i data-lucide="info" class="h-3.5 w-3.5 inline mr-1"></i>
-                A Change of Purpose Sheet can only be issued for applications with an approved Commissioner memo.
+                A Contravention Sheet can only be issued for applications with an approved Commissioner memo.
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div class="sm:col-span-2">
@@ -93,11 +97,13 @@
                                 data-owner="{{ $a->owner_name }}"
                                 data-land-use="{{ $a->land_use_type }}"
                                 data-existing-use="{{ $a->existing_use }}"
-                                data-approved="{{ $a->has_approved_memo ? '1' : '0' }}">
+                                data-approved="{{ $a->has_approved_memo ? '1' : '0' }}"
+                                data-new-file="{{ $a->new_file_number ?? '' }}">
                                 {{ $a->file_number }} – {{ $a->owner_name }}{{ $a->has_approved_memo ? '' : '  (no approved memo)' }}
                             </option>
                         @endforeach
                     </select>
+                <div id="cert-pipeline" class="hidden rounded-xl border border-gray-200 bg-gray-50/60 px-4 py-3" style="margin-top:10px"></div>
                     <p id="cert-app-warning" class="text-[11px] text-red-500 mt-1 hidden">
                         This file has no approved Commissioner memo, so a sheet cannot be issued for it yet.
                     </p>
@@ -113,7 +119,7 @@
                         class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-[rgb(186,191,12)] bg-white">
                         <option value="">Select new file number…</option>
                     </select>
-                    <p class="text-[11px] text-gray-400 mt-1">The file number assigned after the change of purpose.</p>
+                    <p id="cert-new-file-hint" class="text-[11px] text-gray-400 mt-1">The file number assigned after the change of purpose.</p>
                 </div>
                 {{-- The two land uses sit side by side: the change of purpose IS
                      the move from one to the other, so they read as a pair. --}}
@@ -168,6 +174,8 @@
     .dataTables_wrapper .dataTables_length select { border:1px solid #e5e7eb; border-radius:.5rem; padding:.25rem .5rem; }
 </style>
 
+<script src="{{ asset('js/spas-pipeline.js') }}?v={{ @filemtime(public_path('js/spas-pipeline.js')) }}"></script>
+<script>document.addEventListener('DOMContentLoaded', function () { window.SpasPipeline && SpasPipeline.watch('#cert-pipeline', '#cert-app-select', { current: 'certificate' }); });</script>
 <script>
 const CSRF      = '{{ csrf_token() }}';
 const STORE_CERT= '{{ route("special-assignment.certificate.issue") }}';
@@ -188,7 +196,7 @@ $(document).ready(function () {
         columns: [
             { data:'DT_RowIndex', orderable:false, searchable:false },
             { data:'cert_number' },
-            { data:'file_number' },
+            { data:'spa_id', render: d => `<span style="white-space:nowrap;font-weight:600">${d||'—'}</span>` }, { data:'file_number' },
             { data:'holder_name' },
             { data:'from_use' },
             { data:'to_use' },
@@ -230,10 +238,31 @@ $(document).ready(function () {
         document.getElementById('cert-app-warning')
             .classList.toggle('hidden', !this.value || opt.dataset.approved === '1');
 
+        // The record's own new file number (from its Change of Purpose or New
+        // Conversion) is taken by default and locked — not picked from the pool.
+        setNewFileFromRecord(opt.dataset.newFile || '');
+
         // Changing the application changes From Use, so a purpose picked
         // earlier may now clash with it.
         checkPurposeChanged();
     });
+
+    const newFileSel  = document.getElementById('cert-new-file');
+    const newFileHint = document.getElementById('cert-new-file-hint');
+    let lockedNewFile = '';
+    function setNewFileFromRecord(number) {
+        lockedNewFile = number;
+        if (number && ![...newFileSel.options].some((o) => o.value === number)) {
+            newFileSel.add(new Option(number, number), 1);
+        }
+        if (number) newFileSel.value = number;
+        newFileSel.classList.toggle('bg-gray-50', !!number);
+        newFileHint.textContent = number
+            ? 'Issued for this record (Change of Purpose / New Conversion) — taken by default.'
+            : 'The file number assigned after the change of purpose.';
+    }
+    // Locked: a pick from the pool cannot replace the record's own number.
+    newFileSel.addEventListener('change', () => { if (lockedNewFile) newFileSel.value = lockedNewFile; });
 
     // A change of purpose that does not change the purpose is not a change of
     // purpose. Flagged as soon as it is chosen rather than on submit, so the

@@ -38,6 +38,12 @@ Route::prefix('/mls-fileno')->middleware(['auth'])->group(function () {
         ->where('token', '[A-Za-z0-9_-]{8,64}')
         ->name('mls-fileno.commissioning-progress');
     Route::get('/preview-tracking-id', [MlsFileNoController::class, 'previewTrackingId'])->name('mls-fileno.preview-tracking-id');
+    // Extension dropdown: land files with an approved Plot Extension application (never KANGIS).
+    Route::get('/extension-land-files', [MlsFileNoController::class, 'extensionLandFiles'])->name('mls-fileno.extension-land-files');
+    // Subdivision dropdown (2026-12-02): mother files of approved Parcel Update Subdivisions with plots left.
+    Route::get('/subdivision-mother-files', [MlsFileNoController::class, 'subdivisionMotherFiles'])->name('mls-fileno.subdivision-mother-files');
+    // Separation dropdown (2026-12-02): files of approved Parcel Update Separations not yet commissioned.
+    Route::get('/separation-mother-files', [MlsFileNoController::class, 'separationMotherFiles'])->name('mls-fileno.separation-mother-files');
     // Serial initialization moved to System Admin → Configurable Entries →
     // Serial Initialization (ConfigurableEntriesController::initializeSerial).
     Route::post('/batch-records', [MlsFileNoController::class, 'getBatchRecords'])->name('mls-fileno.batch-records');
@@ -51,8 +57,19 @@ Route::prefix('/mls-fileno')->middleware(['auth'])->group(function () {
     Route::post('/commissioning-checklist', [\App\Http\Controllers\CommissioningChecklistController::class, 'check'])->name('mls-fileno.commissioning-checklist');
     // Action menu: put a commissioned file on Applications (No Change of Ownership).
     Route::post('/send-to-oss-applications', [\App\Http\Controllers\OssApplicationSendController::class, 'fromMlpp'])->name('mls-fileno.send-to-oss-applications');
+    // Action menu (Supper Admin): Move Commissioned File — physical duplicate to the next serial.
+    Route::get('/commissioned-file-move/preview', [\App\Http\Controllers\CommissionedFileMoveController::class, 'preview'])->name('mls-fileno.commissioned-file-move.preview');
+    Route::post('/commissioned-file-move', [\App\Http\Controllers\CommissionedFileMoveController::class, 'move'])->name('mls-fileno.commissioned-file-move');
 
     // These MUST be last because they use route parameters
+    // Draft mode for the Commission New File Number card (MLS FC), per officer.
+    // Declared before /{id} so "drafts" is not read as an id.
+    Route::get('/drafts', [\App\Http\Controllers\MlsCommissionDraftController::class, 'index'])->name('mls-fileno.drafts.index');
+    Route::post('/drafts', [\App\Http\Controllers\MlsCommissionDraftController::class, 'store'])->name('mls-fileno.drafts.store');
+    Route::get('/drafts/{draftKey}', [\App\Http\Controllers\MlsCommissionDraftController::class, 'show'])->where('draftKey', '[A-Za-z0-9-]{8,40}')->name('mls-fileno.drafts.show');
+    Route::delete('/drafts/{draftKey}', [\App\Http\Controllers\MlsCommissionDraftController::class, 'destroy'])->where('draftKey', '[A-Za-z0-9-]{8,40}')->name('mls-fileno.drafts.destroy');
+    Route::post('/drafts/{draftKey}/committed', [\App\Http\Controllers\MlsCommissionDraftController::class, 'committed'])->where('draftKey', '[A-Za-z0-9-]{8,40}')->name('mls-fileno.drafts.committed');
+
     Route::get('/{id}', [MlsFileNoController::class, 'show'])->name('mls-fileno.show');
     Route::put('/{id}', [MlsFileNoController::class, 'update'])->name('mls-fileno.update');
 });

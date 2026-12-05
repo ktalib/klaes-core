@@ -16,7 +16,8 @@
             ST_FILES: '/api/file-numbers/st',
             KANGIS_FILES: '/api/file-numbers/kangis',
             NEWKANGIS_FILES: '/api/file-numbers/newkangis',
-            LOOKUP: '/api/file-numbers/lookup'
+            LOOKUP: '/api/file-numbers/lookup',
+            CO_FILES: '/survey-module/compensation/co-files/options'
         }
     };
 
@@ -29,8 +30,12 @@
         initialTab: null,
         autoPopulateGenericFields: true,
         excludePrefixes: [],  // Array of uppercase file-number prefixes to hide (e.g. ['CON'])
+        includePrefixes: [],  // Array of uppercase file-number prefixes to allow, nothing else (e.g. ['CON-']); [] = no restriction
+        includePrefixMessage: null, // Override for the refusal text when a number outside includePrefixes is applied
         allowedTabs: null,    // Array of registry tab names to show (e.g. ['mls']); null = show all
         tempOnly: false,      // MLPP tab only: restrict the smart selector to temporary "(T)" file numbers
+        commissionedYear: null, // MLPP tab only: list only files commissioned in this year (mls_file_no.year)
+        includeOldNumbers: false, // MLPP tab only: also list old file numbers (Quick Search)
         blockedYears: null,   // Array of 4-digit years this caller refuses (e.g. [2026]); null/[] = accept any year
         blockedYearMessage: null, // Override for the refusal text; null = the generic wording below
         manualOnly: false         // true = hide Smart Selector and open every tab on Manual Entry
@@ -88,6 +93,28 @@
                 $('#mls-smart-selector').removeData('select2-initialized');
             }
             this._lastTempOnly = Boolean(this.config.tempOnly);
+
+            // Same for the commissioned-year scope: a list loaded for another caller
+            // must not leak in, and this one must not leak out.
+            const commissionedYear = this.config.commissionedYear || null;
+            if (commissionedYear !== (this._lastCommissionedYear || null)) {
+                this.cache.mlsFiles = [];
+                $('#mls-smart-selector').removeData('select2-initialized');
+            }
+            this._lastCommissionedYear = commissionedYear;
+
+            // Prefix scope (includePrefixes): when it differs from the previous open,
+            // drop the cached lists so a list loaded for another caller never leaks in.
+            const includeKey = this.includePrefixList().join(',');
+            if (includeKey !== (this._lastIncludeKey || '')) {
+                ['mls', 'kangis', 'newkangis'].forEach((tab) => {
+                    this.cache[tab + 'Files'] = [];
+                    $('#' + tab + '-smart-selector').removeData('select2-initialized');
+                });
+            }
+            this._lastIncludeKey = includeKey;
+
+            this.ensureCOTab();
 
             // Restrict which registry tabs are visible when the caller scopes the
             // selector by module/registry (e.g. Land module → MLS only). null/empty
@@ -181,6 +208,15 @@
             // Update current tab state
             this.config.currentTab = tabName;
 
+            const isSurveyTab = tabName === 'gkn' || tabName === 'co';
+            $('#survey-fileno-subtabs').toggleClass('hidden', !isSurveyTab);
+            $('.survey-fileno-subtab').each(function () {
+                const active = $(this).data('survey-tab') === tabName;
+                $(this).toggleClass('bg-orange-100 text-orange-800', active && tabName === 'gkn')
+                    .toggleClass('bg-rose-100 text-rose-800', active && tabName === 'co')
+                    .toggleClass('text-gray-600 hover:bg-rose-50', !active);
+            });
+
             // Update header and tab button styling based on theme
             this.updateHeader(tabName);
 
@@ -206,17 +242,30 @@
             try { console.log('[GlobalFileNoModal] switchTab complete', { tabName }); } catch (e) { }
         },
 
+        // Remove the legacy top-level CO button if a page was initialized by an older
+        // cached copy of this script. CO now lives under the Survey tab.
+        ensureCOTab: function () {
+            $('.fileno-tab-btn[data-tab="co"]').remove();
+        },
+
         // Show only the registry tabs allowed for the current context. Passing null
         // (or an empty list) reveals every tab — the default for callers that don't scope.
         applyAllowedTabs: function (allowed) {
             const $buttons = $('.fileno-tab-btn');
             if (!allowed || !allowed.length) {
                 $buttons.show();
+                $('.survey-fileno-subtab').show();
                 return;
             }
             $buttons.each(function () {
                 const tab = $(this).attr('data-tab');
-                $(this).toggle(allowed.indexOf(tab) !== -1);
+                const visible = tab === 'gkn'
+                    ? (allowed.indexOf('gkn') !== -1 || allowed.indexOf('co') !== -1)
+                    : allowed.indexOf(tab) !== -1;
+                $(this).toggle(visible);
+            });
+            $('.survey-fileno-subtab').each(function () {
+                $(this).toggle(allowed.indexOf($(this).data('survey-tab')) !== -1);
             });
         },
 
@@ -226,7 +275,7 @@
         // MLS_FILES, and the `system` value handed to callers stays 'MLS' because
         // consumers compare against it. Only the visible wording is mapped.
         tabLabel: function (tabName) {
-            const labels = { mls: 'MLPP' };
+            const labels = { mls: 'MLPP', gkn: 'Survey', co: 'CO' };
             const key = String(tabName || '').toLowerCase();
             return labels[key] || String(tabName || '').toUpperCase();
         },
@@ -277,7 +326,7 @@
                     color: 'text-teal-600'
                 },
                 'gkn': {
-                    title: 'GKN (Survey Registry) Selector',
+                    title: 'Survey File Number Selector',
                     icon: 'map-pinned',
                     gradient: 'from-orange-600 via-orange-700 to-red-800',
                     color: 'text-orange-600'
@@ -287,6 +336,12 @@
                     icon: 'layers',
                     gradient: 'from-violet-600 via-violet-700 to-purple-800',
                     color: 'text-violet-600'
+                },
+                'co': {
+                    title: 'CO (Compensation) File Selector',
+                    icon: 'folder-check',
+                    gradient: 'from-pink-600 via-rose-700 to-red-800',
+                    color: 'text-rose-600'
                 }
             };
 
@@ -314,7 +369,7 @@
             $('.fileno-tab-btn').each(function() {
                 const btnTab = $(this).data('tab');
                 const btnConfig = headerConfig[btnTab];
-                if (btnTab === tabName) {
+                if (btnTab === tabName || (btnTab === 'gkn' && tabName === 'co')) {
                     $(this).removeClass('text-gray-700').addClass(btnConfig.color + ' bg-white shadow-sm font-bold');
                 } else {
                     $(this).removeClass(btnConfig.color + ' bg-white shadow-sm font-bold').addClass('text-gray-700');
@@ -350,8 +405,24 @@
             return !scoped;
         },
 
+        // --- Prefix scope (config.includePrefixes) ----------------------------------
+        includePrefixList: function () {
+            return (Array.isArray(this.config.includePrefixes) ? this.config.includePrefixes : [])
+                .map(p => String(p || '').trim().toUpperCase())
+                .filter(p => p !== '');
+        },
+
+        // True when the number is allowed by the caller's prefix scope (or there is none).
+        matchesIncludePrefixes: function (fileNumber) {
+            const prefixes = this.includePrefixList();
+            if (!prefixes.length) return true;
+            const fn = String(fileNumber || '').trim().toUpperCase();
+            return prefixes.some(p => fn.startsWith(p));
+        },
+
         // Load data for specific tab
         loadTabData: function (tabName) {
+            if (tabName === 'co') { this.loadCOFiles(); return; } // Survey CO files: its own list, see loadCOFiles()
             if (['sltr', 'old_mls', 'sit', 'dciv', 'gkn'].includes(tabName)) return; // Only manual entry for these
             const loadingId = `${tabName}-loading`;
             const selector = $(`#${tabName}-smart-selector`);
@@ -384,7 +455,10 @@
                     exclude_matched: this.config.exclude_matched || '',
                     all_registries: (tabName === 'mls' && this.includeAllMlsRegistries()) ? 1 : 0,
                     // MLS temp-file toggle: restrict initial list to "(T)" files
-                    temp_only: (tabName === 'mls' && this.config.tempOnly) ? 1 : 0
+                    temp_only: (tabName === 'mls' && this.config.tempOnly) ? 1 : 0,
+                    commissioned_year: (tabName === 'mls' && this.config.commissionedYear) || '',
+                    // Prefix scope: let the server fill the first page with matching files
+                    only_prefixes: tabName === 'mls' ? this.includePrefixList().join(',') : ''
                 },
                 headers: {
                     'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content'),
@@ -419,12 +493,11 @@
 
             // Apply caller-requested prefix exclusions (e.g. hide CON-* in OSS FEFR context)
             const _excludePfx = (this.config.excludePrefixes || []).map(p => p.toUpperCase());
-            const filteredFiles = _excludePfx.length > 0
-                ? files.filter(file => {
-                    const fn = (this.extractFileNumber(file, tabName) || '').toUpperCase();
-                    return !_excludePfx.some(prefix => fn.startsWith(prefix));
-                })
-                : files;
+            const filteredFiles = files.filter(file => {
+                const fn = (this.extractFileNumber(file, tabName) || '').toUpperCase();
+                return !_excludePfx.some(prefix => fn.startsWith(prefix))
+                    && this.matchesIncludePrefixes(fn);
+            });
 
             // Add initial batch of files (at least 10)
             const initialFiles = filteredFiles.slice(0, Math.max(10, filteredFiles.length));
@@ -487,7 +560,10 @@
                                     exclude_matched: GlobalFileNoModal.config.exclude_matched || '',
                                     all_registries: (tabName === 'mls' && GlobalFileNoModal.includeAllMlsRegistries()) ? 1 : 0,
                                     // MLS temp-file toggle: restrict search results to "(T)" files
-                                    temp_only: (tabName === 'mls' && GlobalFileNoModal.config.tempOnly) ? 1 : 0
+                                    temp_only: (tabName === 'mls' && GlobalFileNoModal.config.tempOnly) ? 1 : 0,
+                                    commissioned_year: (tabName === 'mls' && GlobalFileNoModal.config.commissionedYear) || '',
+                                    with_old_numbers: (tabName === 'mls' && GlobalFileNoModal.config.includeOldNumbers) ? 1 : 0,
+                                    only_prefixes: tabName === 'mls' ? GlobalFileNoModal.includePrefixList().join(',') : ''
                                 },
                                 headers: {
                                     'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content'),
@@ -502,7 +578,9 @@
                                                 id: JSON.stringify(file),
                                                 text: fileNumber,
                                                 fileNumber: fileNumber,
-                                                tempFileNo: file.temp_file_no || file.temp_fileno || ''
+                                                tempFileNo: file.temp_file_no || file.temp_fileno || '',
+                                                oldOf: file.old_of || '',
+                                                oldLabel: file.old_label || ''
                                             };
                                         });
                                         // Apply prefix exclusions for contexts like OSS FEFR
@@ -510,6 +588,7 @@
                                         if (_excludePfxSearch.length > 0) {
                                             results = results.filter(r => !_excludePfxSearch.some(p => (r.text || '').toUpperCase().startsWith(p)));
                                         }
+                                        results = results.filter(r => GlobalFileNoModal.matchesIncludePrefixes(r.text));
                                         success({ results: results });
                                     } else {
                                         failure();
@@ -574,6 +653,11 @@
             const fileNo = data.fileNumber || data.text || '';
             const $result = $('<div class="select2-file-result"><div class="file-number"></div></div>');
             $result.find('.file-number').text(fileNo);
+            if (data.oldOf) {
+                $('<div style="font-size:11px;color:#be123c;"></div>')
+                    .text(`${data.oldLabel || 'Old FileNo'} of ${data.oldOf}`)
+                    .appendTo($result);
+            }
             return $result;
         },
 
@@ -617,6 +701,9 @@
                         break;
                     case 'st':
                         preview = this.generateSTPreview();
+                        break;
+                    case 'co':
+                        preview = this.generateCOPreview();
                         break;
                 }
 
@@ -903,13 +990,71 @@
                         } else {
                             fileNo = `${prefix}-${serial}`;
                         }
-                        return isTemp ? `${fileNo} (T)` : fileNo;
+                        return isTemp ? `${fileNo}(T)` : fileNo;   // no space: MISC KN 317(T), as File Indexing holds it (user, 2026-11-24)
                     }
                     break;
                 }
             }
 
             return '';
+        },
+
+        // Generate CO (Survey compensation) preview: the CO file picked in the dropdown, or
+        // CO-<serial>-<year> typed in Manual Entry, serial without leading zeros (CO-9-2018),
+        // the format SurveyCoFile::normaliseNumber() stores. The CO tab's method radios are
+        // named co-pick-method (not *-input-method), so apply() reads this preview for both.
+        generateCOPreview: function () {
+            // Temporary (T) (user, 2026-11-02): CO-33-2025(T). A file already listed with (T) keeps it once.
+            const temp = $('#co-temporary').is(':checked');
+            const withT = function (no) { return no && temp && !/\(T\)$/i.test(no) ? `${no}(T)` : no; };
+            if (($('input[name="co-pick-method"]:checked').val() || 'list') === 'list') {
+                return withT(String($('#co-file-list').val() || ''));
+            }
+            const serial = String($('#co-serial').val() || '').replace(/^0+/, '');
+            const year = String($('#co-year').val() || '');
+            return withT(serial && /^\d{4}$/.test(year) ? `CO-${serial}-${year}` : '');
+        },
+
+        // The CO dropdown: every CO file in the Survey module, loaded once per page.
+        loadCOFiles: function (force) {
+            const $sel = $('#co-file-list');
+            if (!$sel.length || (this._coLoaded && !force)) return;
+            this._coLoaded = true;
+            const self = this;
+            $('#co-file-list-status').text('Loading CO files…');
+            $.ajax({ url: CONFIG.API_ENDPOINTS.CO_FILES, method: 'GET', dataType: 'json' })
+                .done(function (rows) {
+                    const keep = $sel.val();
+                    $sel.empty().append(new Option('', ''));
+                    (rows || []).forEach(function (r) {
+                        const o = new Option(r.number + ' · ' + (r.title || '') + (r.status ? ' (' + r.status + ')' : ''), r.number);
+                        $(o).attr('data-info', (r.projects || 0) + ' project' + (r.projects === 1 ? '' : 's') + (r.tp ? ' · ' + r.tp : ''));
+                        $sel.append(o);
+                    });
+                    if (keep) $sel.val(keep);
+                    if ($.fn.select2) {
+                        if ($sel.data('select2')) $sel.select2('destroy');
+                        $sel.select2({
+                            width: '100%',
+                            placeholder: 'Search CO number, title or TP No.…',
+                            allowClear: true,
+                            dropdownParent: $('#global-fileno-modal'),
+                            // Match the TP numbers (kept in data-info) as well as the visible text.
+                            matcher: function (params, data) {
+                                const term = String(params.term || '').trim().toLowerCase();
+                                if (!term || !data.id) return data;
+                                const hay = (data.text + ' ' + ($(data.element).attr('data-info') || '')).toLowerCase();
+                                return hay.indexOf(term) !== -1 ? data : null;
+                            }
+                        });
+                    }
+                    $('#co-file-list-status').text((rows || []).length + ' CO files. Not listed? Use Manual Entry.');
+                    self.updatePreview();
+                })
+                .fail(function () {
+                    self._coLoaded = false;
+                    $('#co-file-list-status').text('The CO file list could not be loaded; use Manual Entry.');
+                });
         },
 
         // Generate SLTR preview
@@ -955,7 +1100,7 @@
             if (serial) {
                 const isTemp = $('#mls-gkn-temporary').is(':checked');
                 let fileNo = prefix === 'MISC' ? `MISC KN ${serial}` : `${prefix}-${serial}`;
-                return isTemp ? `${fileNo} (T)` : fileNo;
+                return isTemp ? `${fileNo}(T)` : fileNo;   // no space: MISC KN 317(T), as File Indexing holds it (user, 2026-11-24)
             }
             return '';
         },
@@ -1155,6 +1300,8 @@
             // Determine input method for this tab
             const inputMethod = $(`input[name="${tabName}-input-method"]:checked`).val() || 'manual';
             
+            let isOldNumberPick = false;
+
             if (!fileNumber && inputMethod === 'smart') {
                 // For smart selectors, get the actual selected file data
                 const selector = $(`#${tabName}-smart-selector`);
@@ -1164,6 +1311,7 @@
                     try {
                         const fileData = JSON.parse(selected);
                         fileNumber = this.extractFileNumber(fileData, tabName);
+                        isOldNumberPick = !!fileData.old_of;
                         console.log('[GlobalFileNoModal] Smart selector extracted file number:', fileNumber, 'from data:', fileData);
                     } catch (e) {
                         console.error('Error parsing selected file data:', e);
@@ -1172,7 +1320,9 @@
                 }
             } else if (!fileNumber && inputMethod === 'manual') {
                 // For manual entry, get the preview (which is already the file number)
-                const previewElement = $(`#${tabName}-preview span`).length ? $(`#${tabName}-preview span`) : $(`#${tabName}-preview`);
+                // .first(): a page that includes the picker twice has two previews, and
+                // .text() over both glued the empty one's "-" onto the number.
+                const previewElement = $(`#${tabName}-preview span`).length ? $(`#${tabName}-preview span`).first() : $(`#${tabName}-preview`).first();
                 fileNumber = (previewElement.text() || '').trim();
             }
             
@@ -1186,6 +1336,31 @@
             // Years the caller refuses (the indexing form passes 2026). Checked before
             // anything is recorded, so a refused number never reaches recent selections,
             // the target fields or the caller's callback.
+            // Prefix scope: manual entry and recent selections can build any number, so
+            // the caller's includePrefixes are enforced here as well as in the lists.
+            if (!this.matchesIncludePrefixes(fileNumber)) {
+                const allowed = this.includePrefixList().join(', ');
+                const message = this.config.includePrefixMessage
+                    || `${fileNumber} cannot be used here. Only ${allowed} file numbers are allowed.`;
+                console.warn('[GlobalFileNoModal] Outside prefix scope, aborting apply', { fileNumber, allowed });
+                this.showError(message);
+                if (typeof Swal !== 'undefined' && typeof Swal.fire === 'function') {
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'File number not allowed',
+                        text: message,
+                        customClass: { container: 'fileno-selector-alert' },
+                        willOpen: (el) => {
+                            const container = el.closest('.swal2-container') || el.parentElement;
+                            if (container) container.style.zIndex = '2000001';
+                        },
+                    });
+                } else {
+                    window.alert(message);
+                }
+                return;
+            }
+
             const blockedYear = this.blockedYearFor(fileNumber);
             if (blockedYear !== null) {
                 console.warn('[GlobalFileNoModal] Blocked year, aborting apply', { fileNumber, blockedYear });
@@ -1202,7 +1377,9 @@
 
             try {
                 try {
-                    record = await this.fetchFileDetails(fileNumber, tabName);
+                    // CO files are Survey records, not in the file-number lookup; the page that
+                    // asked for one checks it itself (Survey CO picker).
+                    record = tabName === 'co' ? null : await this.fetchFileDetails(fileNumber, tabName);
                 } catch (error) {
                     fetchFailed = true;
                     console.error('Failed to fetch file number details', error);
@@ -1210,8 +1387,9 @@
 
                 // Smart selector should only apply records that are still resolvable from source APIs.
                 // This blocks stale local "recent selections" that no longer exist in backing tables.
-                // Exception: TEMP file numbers (no-official-file toggle) are not in the API by design.
-                if (!isTempMode && inputMethod === 'smart' && !record) {
+                // Exception: TEMP file numbers (no-official-file toggle) are not in the API by design,
+                // and neither is an old file number, which usually has no record of its own.
+                if (!isTempMode && !isOldNumberPick && inputMethod === 'smart' && !record) {
                     this.showError('Selected file number could not be resolved. Please choose a valid file from the search results.');
                     return;
                 }
@@ -1632,6 +1810,12 @@
                             if (tabName === 'mls' && modal.config.tempOnly) {
                                 data.temp_only = 1;
                             }
+                            if (tabName === 'mls' && modal.config.commissionedYear) {
+                                data.commissioned_year = modal.config.commissionedYear;
+                            }
+                            if (tabName === 'mls' && modal.config.includeOldNumbers) {
+                                data.with_old_numbers = 1;
+                            }
                             return data;
                         },
                         processResults: function (data) {
@@ -1648,7 +1832,9 @@
                                     id: JSON.stringify(file),
                                     text: fileNumber,
                                     fileNumber: fileNumber,
-                                    tempFileNo: file.temp_file_no || file.temp_fileno || ''
+                                    tempFileNo: file.temp_file_no || file.temp_fileno || '',
+                                    oldOf: file.old_of || '',
+                                    oldLabel: file.old_label || ''
                                 };
                             }).filter(Boolean);
 
@@ -1802,6 +1988,18 @@
             // Input changes for preview updates
             $(document).on('input change', '#global-fileno-modal input, #global-fileno-modal select', function () {
                 self.updatePreview();
+            });
+
+            // CO tab: Dropdown / Manual Entry, and the picked file's details under the list.
+            $(document).on('change', 'input[name="co-pick-method"]', function () {
+                const method = $('input[name="co-pick-method"]:checked').val();
+                $('.co-pick-section').addClass('hidden');
+                $('.co-pick-section[data-method="' + method + '"]').removeClass('hidden');
+                self.updatePreview();
+            });
+            $(document).on('change', '#co-file-list', function () {
+                const info = $(this).find('option:selected').attr('data-info') || '';
+                $('#co-file-list-info').text(info);
             });
 
             // Copy buttons

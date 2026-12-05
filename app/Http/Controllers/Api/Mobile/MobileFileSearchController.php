@@ -12,7 +12,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
- * SCB Monitor (mobile-only file searcher) endpoints for the Quick Search &
+ * Registry Monitor (mobile-only file searcher) endpoints for the Quick Search &
  * File Location module. Reuses the shared FileLocationResolver so the mobile
  * search returns the exact same five-outcome payload as the web.
  */
@@ -27,6 +27,28 @@ class MobileFileSearchController extends Controller
      * GET /api/mobile/files/search?q=RES-1985-1
      * Quick search — same engine as web, minimal fields for mobile.
      */
+    /**
+     * GET /api/mobile/files/resolve-qr?q=
+     * Quick Search "Scan QR": any KLAES QR → its file number(s), through the
+     * File Movement (Department) resolver. Read-only; the app then runs the
+     * normal search on the number.
+     */
+    public function resolveQr(Request $request, \App\Services\FileTracking\FileQrResolver $qr): JsonResponse
+    {
+        $request->validate(['q' => 'required|string|max:4000']);
+
+        $result = $qr->resolve($request->input('q'));
+
+        return response()->json([
+            'success' => $result['resolved'],
+            'message' => $result['message'],
+            'matches' => array_values(array_map(fn ($m) => [
+                'file_number' => $m['file_number'],
+                'file_title'  => $m['file_title'],
+            ], array_filter($result['matches'], fn ($m) => $m['file_number']))),
+        ]);
+    }
+
     public function search(Request $request, FileLocationResolver $resolver): JsonResponse
     {
         $q = trim((string) $request->get('q', $request->get('query', '')));
@@ -34,7 +56,7 @@ class MobileFileSearchController extends Controller
             return response()->json(['success' => false, 'message' => 'Provide a file number.'], 422);
         }
 
-        $result = $resolver->resolve($q);
+        $result = $resolver->resolveForSearch($q);
         $resolver->persist($result);
 
         $dcivInfo = $resolver->dcivInfoFor($result['file_number'], $result['indexing'] ?? null, $result['registry'] ?? null);
@@ -80,8 +102,11 @@ class MobileFileSearchController extends Controller
         // (authoritative) over the free-text column, which sometimes holds an office
         // label rather than a person's name.
         $tracker      = $result['tracker'] ?? null;
-        $officerName  = $tracker->receiving_officer_name ?? null;
-        $officerId    = $tracker->receiving_officer_id ?? null;
+        // A closed tracker (logged back in / cancelled): its receiving officer no
+        // longer holds the file, so no officer is shown.
+        $holderClosed = $tracker && $resolver->isTerminalTrackerStatus($tracker->status);
+        $officerName  = $holderClosed ? null : ($tracker->receiving_officer_name ?? null);
+        $officerId    = $holderClosed ? null : ($tracker->receiving_officer_id ?? null);
         // Picture of whoever is physically holding the file, shown beside their name.
         $officerPhoto = null;
         if ($officerId) {
@@ -169,17 +194,54 @@ class MobileFileSearchController extends Controller
             $workflowHolders['lines'] = $holderLines;
         }
 
+        // A File Search Request still live for this file (open, or answered by the SCB
+        // but not yet acted on by the Front Desk) — the same rule the send step uses to
+        // refuse a duplicate, so the card can say so before the user tries again.
+        $existingFr = FileSearchRequest::activeForFile($result['file_number'])
+            ->with('requester:id,first_name,last_name')
+            ->orderByDesc('id')
+            ->first();
+        $existingRequest = null;
+        if ($existingFr) {
+            $createdBy = $existingFr->requester
+                ? trim($existingFr->requester->first_name . ' ' . $existingFr->requester->last_name)
+                : '';
+            $existingRequest = [
+                'request_no'     => $existingFr->request_no,
+                // "Requested by" is the Requester Officer, as on the web duplicate prompt.
+                'requester_name' => $existingFr->receiving_officer
+                    ?: ($existingFr->requester_office ?: ($existingFr->requester_department ?: ($createdBy ?: null))),
+                'status'         => $existingFr->status,
+                'requested_at'   => optional($existingFr->created_at)->format('Y-m-d g:i A'),
+            ];
+        }
+
         return response()->json([
             'success' => true,
             'data' => [
                 'file_number'      => $result['file_number'],
+                'existing_request' => $existingRequest,
                 // Related counterpart file number (KANGIS ↔ Land). When a KANGIS
                 // file is searched and it carries a related land file — or vice
                 // versa — the UI renders "KANGIS FileNo (Land FileNo)".
                 'linked_file_number' => $resolver->linkedFileNumber($result['file_number'], $result['indexing'] ?? null),
                 // Keep the mobile File History in step with desktop Quick Search.
                 'related_files'      => $resolver->relatedFilesWithTitles($result['indexing'] ?? null, $result['file_number']),
+                // KANGIS file(s) this land file is kept inside, with where each is now.
+                // The Send-to-SCB form then targets the KANGIS Registry.
+                'kangis_files'       => $resolver->kangisContainersFor($result['file_number'], $result['indexing'] ?? null),
+                // The reverse: land file(s) kept inside this KANGIS file.
+                'land_files'         => $resolver->landFilesFor($result['file_number'], $result['indexing'] ?? null),
+                // ST file(s) made from this land file (the request then goes to the ST
+                // Registry), and the reverse: the land file of an ST primary. As on web.
+                'st_files'           => $resolver->stFilesFor($result['file_number']),
+                'st_land_files'      => $resolver->stLandFilesFor($result['file_number']),
+                'block_group'        => $resolver->blockFilesFor($result['file_number']),
                 'file_title'       => $fileTitle,
+                // Old file numbers, as on web Quick Search.
+                'searched_old_number' => $result['searched_old_number'] ?? null,
+                'old_number_of'       => $result['old_number_of'] ?? [],
+                'old_file_numbers'    => $result['old_file_numbers'] ?? [],
                 'status'           => $result['status'],
                 // In-Transit / Requested / DIIT for the open movement cycle (null when none).
                 'request_type'     => $resolver->requestTypeFor($tracker),
@@ -195,8 +257,10 @@ class MobileFileSearchController extends Controller
                 'can_send_fr'      => (bool) ($result['can_send_fr'] ?? false),
                 'can_log'          => (bool) ($result['can_log'] ?? false),
                 'is_blind'         => (bool) ($result['is_blind'] ?? false),
+                // Which monitor a request for this file goes to: 'ARCHIVE' | 'SCB'.
+                'search_desk'      => $result['search_desk'] ?? 'SCB',
                 // Flag set when this file number exists in the missing_files table.
-                // When true, the "Send Blind Request to SCB Monitor" button changes to
+                // When true, the "Send Blind Request to Registry Monitor" button changes to
                 // "Send Blind Request to the Original Registry" and saves without SCB.
                 'is_missing_file'  => (bool) ($result['is_missing_file'] ?? false),
                 // True when a FileIndexing row exists for this file number. Combined
@@ -329,19 +393,20 @@ class MobileFileSearchController extends Controller
 
     /**
      * GET /api/mobile/file-requests
-     * Open File Requests for the authenticated SCB Monitor (assigned to them
+     * Open File Requests for the authenticated Registry Monitor (assigned to them
      * or unassigned/broadcast).
      */
     public function index(Request $request): JsonResponse
     {
         if (!$this->isScbMonitor($request)) {
-            return response()->json(['success' => false, 'message' => 'Not authorized — SCB Monitors only.'], 403);
+            return response()->json(['success' => false, 'message' => 'Not authorized — File Request monitors only.'], 403);
         }
 
         $userId  = $request->user()->id;
         $isAdmin = $this->isAdmin($request);
 
         $base = FileSearchRequest::open()
+            ->where(fn ($q) => $this->deskScope($q, $request))
             ->when(! $isAdmin, function ($q) use ($userId) {
                 $q->where(function ($q2) use ($userId) {
                     $q2->whereNull('assigned_monitor_id')
@@ -361,14 +426,20 @@ class MobileFileSearchController extends Controller
             ->orderByDesc('priority')
             ->orderByDesc('id')
             ->limit(100)
-            ->get(['id', 'request_no', 'file_number', 'file_title', 'current_location', 'status', 'resolved_status', 'source', 'requester_user_id', 'receiving_officer', 'requester_office', 'requester_department', 'is_ofs', 'ofs_rank', 'priority', 'created_at', 'request_purpose_name', 'expected_return_date']);
+            ->get(['id', 'request_no', 'file_number', 'file_title', 'current_location', 'status', 'resolved_status', 'source', 'requester_user_id', 'receiving_officer', 'requester_office', 'requester_department', 'is_ofs', 'ofs_rank', 'priority', 'created_at', 'request_purpose_name', 'expected_return_date', 'search_desk']);
 
-        $data = $requests->map(function (FileSearchRequest $fr) {
+        // KANGIS file each land file is kept inside, so the monitor searches the
+        // right folder. One batch lookup for the whole inbox.
+        $kangis = app(FileLocationResolver::class)->kangisContainerNumbers($requests->pluck('file_number')->all());
+
+        $data = $requests->map(function (FileSearchRequest $fr) use ($kangis) {
             $req = $fr->requester;
             return array_merge([
                 'id'                  => $fr->id,
                 'request_no'          => $fr->request_no,
+                'location_update'   => $fr->locationUpdatePayload(),
                 'file_number'         => $fr->file_number,
+                'kangis_file_numbers' => $kangis[strtoupper(trim((string) $fr->file_number))] ?? [],
                 'file_title'          => $fr->file_title,
                 'requester'           => $req ? trim($req->first_name . ' ' . $req->last_name) : '—',
                 'receiving_officer'   => $fr->receiving_officer,
@@ -391,23 +462,24 @@ class MobileFileSearchController extends Controller
             'success' => true,
             'data'    => $data,
             'total'   => $total,
-            'today'   => $this->todaySummary($userId, $isAdmin),
+            'today'   => $this->todaySummary($userId, $isAdmin, $request),
         ]);
     }
 
     /**
-     * "Requests Today" summary for the SCB Monitor's File Search card — mirrors the
+     * "Requests Today" summary for the Registry Monitor's File Search card — mirrors the
      * web Quick Search tile. Found / Not Found are what this monitor *resolved
      * today* (by responded_at), so a request raised earlier but answered this
      * morning counts; Awaiting is what was *raised today* with no response yet.
      * The three always sum to the header total.
      */
-    private function todaySummary(int $userId, bool $isAdmin): array
+    private function todaySummary(int $userId, bool $isAdmin, Request $request): array
     {
         $today = now()->toDateString();
 
-        // Same visibility rule as the inbox: assigned to this monitor or broadcast.
-        $scope = function ($q) use ($userId, $isAdmin) {
+        // Same visibility rule as the inbox: this monitor's desk, assigned to them or broadcast.
+        $scope = function ($q) use ($userId, $isAdmin, $request) {
+            $this->deskScope($q, $request);
             if ($isAdmin) return;
             $q->where(function ($q2) use ($userId) {
                 $q2->whereNull('assigned_monitor_id')
@@ -438,7 +510,7 @@ class MobileFileSearchController extends Controller
 
     /**
      * GET /api/mobile/file-requests/log
-     * FSR History for the authenticated SCB Monitor — every File Search Request
+     * FSR History for the authenticated Registry Monitor — every File Search Request
      * routed to them (assigned or broadcast) that has been handled (FOUND/
      * NOT_FOUND/CLOSED), with the requester, file location, status and outcome.
      * Still-open requests (PENDING/SEARCHING) live in the Open inbox, not here.
@@ -447,7 +519,7 @@ class MobileFileSearchController extends Controller
     public function log(Request $request): JsonResponse
     {
         if (!$this->isScbMonitor($request)) {
-            return response()->json(['success' => false, 'message' => 'Not authorized — SCB Monitors only.'], 403);
+            return response()->json(['success' => false, 'message' => 'Not authorized — File Request monitors only.'], 403);
         }
 
         $userId  = $request->user()->id;
@@ -457,6 +529,7 @@ class MobileFileSearchController extends Controller
                 'requester:id,first_name,last_name',
                 'responder:id,first_name,last_name',
             ])
+            ->where(fn ($q) => $this->deskScope($q, $request))
             ->when(! $isAdmin, function ($q) use ($userId) {
                 $q->where(function ($q2) use ($userId) {
                     $q2->whereNull('assigned_monitor_id')
@@ -518,6 +591,7 @@ class MobileFileSearchController extends Controller
             return array_merge($this->requestTypeMeta($fr), [
                 'id'               => $fr->id,
                 'request_no'       => $fr->request_no,
+                'location_update'   => $fr->locationUpdatePayload(),
                 'file_number'      => $fr->file_number,
                 'file_title'       => $fr->file_title,
                 'requester'        => $requester,
@@ -557,7 +631,7 @@ class MobileFileSearchController extends Controller
         $requests = FileSearchRequest::where('requester_user_id', $userId)
             ->orderByDesc('id')
             ->limit(100)
-            ->get(['id', 'request_no', 'file_number', 'file_title', 'current_location', 'status', 'resolved_status', 'source', 'is_ofs', 'ofs_rank', 'feedback_note', 'responded_at', 'created_at']);
+            ->get(['id', 'request_no', 'file_number', 'file_title', 'current_location', 'status', 'resolved_status', 'source', 'is_ofs', 'ofs_rank', 'feedback_note', 'responded_at', 'created_at', 'search_desk']);
 
         // Latest file_tracker per requested file, to surface a logged-out outcome.
         $fileNumbers = $requests->pluck('file_number')->filter()->unique()->values();
@@ -582,6 +656,7 @@ class MobileFileSearchController extends Controller
             return array_merge($this->requestTypeMeta($fr), [
                 'id'                => $fr->id,
                 'request_no'        => $fr->request_no,
+                'location_update'   => $fr->locationUpdatePayload(),
                 'file_number'       => $fr->file_number,
                 'file_title'        => $fr->file_title,
                 'current_location'  => $fr->current_location,
@@ -630,8 +705,12 @@ class MobileFileSearchController extends Controller
      */
     protected function requestTypeMeta(FileSearchRequest $fr): array
     {
+        // Which monitor it went to — Archive or Registry (SCB) — coloured on the cards.
+        $desk = $fr->deskOrDefault();
+        $deskMeta = ['search_desk' => $desk, 'desk_label' => FileSearchRequest::deskLabel($desk)];
+
         if ($fr->source === FileSearchRequest::SOURCE_DFR) {
-            return ['request_type' => 'DFR', 'is_blind' => false, 'is_dfr' => true];
+            return ['request_type' => 'DFR', 'is_blind' => false, 'is_dfr' => true] + $deskMeta;
         }
 
         $isBlind = in_array($fr->resolved_status, [
@@ -645,13 +724,29 @@ class MobileFileSearchController extends Controller
             'request_type' => $isBlind ? 'Blind Request' : 'Open Request',
             'is_blind'     => $isBlind,
             'is_dfr'       => false,
-        ];
+        ] + $deskMeta;
     }
 
-    /** A user is an SCB Monitor when users.fr_permissions = 'SCB' (Super Admins included). */
+    /**
+     * A File Request monitor: users.fr_permissions = 'SCB' or 'ARCHIVE' (Super Admins
+     * included). The name is kept from when SCB was the only desk.
+     */
     protected function isScbMonitor(Request $request): bool
     {
-        return $this->isAdmin($request) || ($request->user()->fr_permissions ?? '') === 'SCB';
+        return $this->isAdmin($request) || (bool) $request->user()->isFileSearchMonitor();
+    }
+
+    /**
+     * Limit a request query to the user's own desk: the Registry Monitor never sees Archive
+     * requests and the Archive Monitor never sees SCB ones. Super Admins see both.
+     */
+    protected function deskScope($query, Request $request)
+    {
+        if ($this->isAdmin($request)) {
+            return $query;
+        }
+
+        return $query->forDesk($request->user()->fileSearchDesk() ?? FileSearchRequest::DESK_SCB);
     }
 
     /** Super Admins see every File Search Request, not just those assigned/broadcast to them. */
@@ -668,7 +763,7 @@ class MobileFileSearchController extends Controller
     public function respond(Request $request, int $id, FileLocationResolver $resolver): JsonResponse
     {
         if (!$this->isScbMonitor($request)) {
-            return response()->json(['success' => false, 'message' => 'Not authorized — SCB Monitors only.'], 403);
+            return response()->json(['success' => false, 'message' => 'Not authorized — File Request monitors only.'], 403);
         }
 
         $validated = $request->validate([
@@ -677,11 +772,11 @@ class MobileFileSearchController extends Controller
             // Blind requests split FOUND into two outcomes:
             // indexed (can log) vs for indexing (wait for indexing).
             'found_type'     => 'nullable|in:indexed,indexing',
-            // When marking Not Found, the SCB Monitor must say which kind it is.
+            // When marking Not Found, the Registry Monitor must say which kind it is.
             'not_found_type' => 'required_if:result,not_found|nullable|in:missing,pending',
         ]);
 
-        $fr = FileSearchRequest::find($id);
+        $fr = $this->deskScope(FileSearchRequest::query(), $request)->find($id);
         if (!$fr) {
             return response()->json(['success' => false, 'message' => 'File Request not found.'], 404);
         }
@@ -773,7 +868,7 @@ class MobileFileSearchController extends Controller
                     'property_location' => $indexing->property_description ?? null,
                     'reported_by'      => $monitor->id ?? null,
                     'reported_by_name' => $monitor ? trim(($monitor->first_name ?? '') . ' ' . ($monitor->last_name ?? '')) : null,
-                    'remarks'          => trim('Reported Not Found (Missing) by the SCB Monitor on ' . $fr->request_no . '.'
+                    'remarks'          => trim('Reported Not Found (Missing) by the Registry Monitor on ' . $fr->request_no . '.'
                         . (!empty($validated['note']) ? ' Note: ' . $validated['note'] : '')),
                     'status'           => MissingFile::STATUS_MISSING,
                     'source'           => $fr->source ?: FileSearchRequest::SOURCE_QUICK_SEARCH,
@@ -791,7 +886,8 @@ class MobileFileSearchController extends Controller
                 $fr->requester_user_id,
                 'file_search_request',
                 "File Request {$fr->request_no}: " . ($found ? 'Found' : 'Not Found' . ($notFoundType ? " ({$notFoundType})" : '')),
-                "File {$fr->file_number} was marked " . ($found ? 'FOUND' : 'NOT FOUND' . ($notFoundType ? " — {$notFoundType}" : '')) . ' by the SCB Monitor.'
+                "File {$fr->file_number} was marked " . ($found ? 'FOUND' : 'NOT FOUND' . ($notFoundType ? " — {$notFoundType}" : '')) . ' by the '
+                    . FileSearchRequest::monitorName($fr->deskOrDefault()) . '.'
                     . (!empty($validated['note']) ? " Note: {$validated['note']}" : ''),
                 ['request_id' => $fr->id, 'request_no' => $fr->request_no, 'file_number' => $fr->file_number],
                 ['module' => 'file_search_request']
@@ -870,7 +966,7 @@ class MobileFileSearchController extends Controller
                 $fr->requester_user_id,
                 'file_search_request',
                 "File Request {$fr->request_no}: response reverted",
-                "The SCB Monitor reverted the earlier response for file {$fr->file_number}. It is awaiting a fresh physical check.",
+                "The Registry Monitor reverted the earlier response for file {$fr->file_number}. It is awaiting a fresh physical check.",
                 ['request_id' => $fr->id, 'request_no' => $fr->request_no, 'file_number' => $fr->file_number],
                 ['module' => 'file_search_request']
             );

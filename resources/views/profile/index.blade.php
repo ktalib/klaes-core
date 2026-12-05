@@ -64,7 +64,7 @@
                     <h2 class="text-xl font-bold text-gray-800">{{ auth()->user()->name }}</h2>
                     @if($signatureUrl)
                         <div class="mt-4 text-center">
-                            <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Lands 12 Signature</p>
+                            <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Digital Signature</p>
                             <img src="{{ $signatureUrl }}" alt="Signature"
                                 class="h-12 object-contain mx-auto border border-gray-200 rounded-md bg-white px-2 py-1">
                         </div>
@@ -155,6 +155,7 @@
                 </div>
             </div>
         </div>
+        @include('indexing_pay.partials.profile_section')
     </div>
       @include('admin.footer')
   </div>
@@ -212,7 +213,7 @@
                             </span>
                             <input type="file" name="signature_file" id="signature_file" class="hidden" accept="image/png,image/jpeg" onchange="previewSignature(this)">
                         </label>
-                        <p class="text-[11px] text-gray-500 mt-2">Used for Lands 12 after successful verification.</p>
+                        <p class="text-[11px] text-gray-500 mt-2">Used as your digital signature after successful verification.</p>
 
                         <div id="signaturePreviewWrap" class="mt-3 {{ $signatureUrl ? '' : 'hidden' }}">
                             <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">Signature Preview</p>

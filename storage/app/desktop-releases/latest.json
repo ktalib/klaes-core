@@ -1,0 +1,11 @@
+{
+  "version": "0.4.22",
+  "released": "2026-12-05",
+  "minimum_version": "",
+  "notes": "\u2022 Maps: SLTR, ST, KANGIS and GIS Interface now chart into their own e-Charting layer (SLTR_Geometry, Unit_Geometry, Geometry, e-Charting_Legacy) with Sheet Directory, as on the web; Plot into lists that layer first, then the department's own layers (ST: Scheme_Geometry, Section_Geometry, SCA_Geometry).\n\u2022 New Special Assignment map: the Kano GIS plots coloured by land use.\n\u2022 JSI PP map: Plot into finds the Site Plan_Sketch layer again (dataset JSI_PP_KAMMA). Its form has drop-downs for File No., LGA, Map Sheet, Layout / TP No., Land Use and Purpose; Purpose follows Land Use, and the File No. fills the file's details from KLAES.\n\u2022 Final e-Charting also shows Preliminary e-Charting (it still charts into Final only). The Kano GIS Plots are off Cadastral and GIS Interface only.\n\u2022 Create Feature offers each map's own layer types; the Physical Planning layer is called Site Plan (Sketch) layer.\n\u2022 Labels hidden beyond 1:2,500 and corner points beyond 1:5,000 unless you set a range. The KLAES geodatabase shows as KLAESGISDB.",
+  "installer": {
+    "url": "https://app.klaes.ng/downloads/desktop/KLAES-CORE-Survey-Desktop-Setup-0.4.22.exe",
+    "sha256": "23a571ad19ff1a01ce3f10ab7a2dac1a67394a7747f0df8a32f8b00a095e5fd0",
+    "size": 212966324
+  }
+}

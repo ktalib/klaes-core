@@ -68,6 +68,18 @@
                         class="form-select text-xs py-1" data-model="typeValue">
                         <option value="">Select type</option>
                     </select>
+                    {{-- Occupancy Permit only: Type "Other" reveals this required box
+                         (applySourceOtherRules() in public/js/pra/form-controller.js);
+                         saved in pra.op_type_other. --}}
+                    <input id="op_type_other" name="op_type_other" type="text" maxlength="100"
+                        class="form-input text-xs py-1 mt-1 hidden" placeholder="Specify OP type *"
+                        aria-label="Specify OP type" data-model="opTypeOther" autocomplete="off" disabled>
+                    {{-- Change of Ownership only (2026-10-23): Type "Other" reveals this required
+                         box (applySourceOtherRules()); saved in instrument_subtype_other. Type
+                         LGA needs no box: Party 1 becomes the Local Government picker. --}}
+                    <input id="instrument_subtype_other" name="instrument_subtype_other" type="text" maxlength="100"
+                        class="form-input text-xs py-1 mt-1 hidden" placeholder="Specify type *"
+                        aria-label="Specify type" data-model="subtypeOther" autocomplete="off" disabled>
                 </div>
                 <div class="hidden" data-role="instrument-category-group">
                     <label for="instrument_category" class="text-xs">Category</label>
@@ -83,11 +95,38 @@
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3 hidden" data-role="op-fields-wrapper">
                 <div>
+                    {{-- Who issued the permit (user, 2026-10-15), saved in pra.op_source. LGA
+                         used to be an OP Type and now lives here only: it turns the Grantor
+                         field into a 44-LGA picker and fixes the registration particulars at
+                         0/0/0 with no date or time — see applyLgaOpTypeRules() in
+                         public/js/pra/form-controller.js. --}}
+                    <label for="op_source" class="text-xs">Source <span class="text-red-500">*</span></label>
+                    <select id="op_source" name="op_source" class="form-select text-xs py-1" data-model="opSource">
+                        <option value="">Select source</option>
+                        <option value="Ministry">Ministry</option>
+                        <option value="KANGIS">KANGIS</option>
+                        <option value="LGA">LGA</option>
+                        <option value="Kano MDAs">Kano MDAs</option>
+                        <option value="Other">Other</option>
+                    </select>
+                    {{-- Shown, enabled and required only while Source is Kano MDAs (kano_mdas, the
+                         list File Movement uses); the MDA is saved in pra.op_source_other. --}}
+                    <select id="op_source_mda" name="op_source_mda" class="form-select text-xs py-1 mt-1 hidden"
+                        data-model="opSourceMda" aria-label="Kano MDA" disabled>
+                        <option value="">Select MDA</option>
+                        @foreach(\App\Support\OpSource::mdas() as $mdaName)
+                            <option value="{{ $mdaName }}">{{ $mdaName }}</option>
+                        @endforeach
+                        <option value="Other">Other</option>
+                    </select>
+                    {{-- Shown, enabled and required only while Source is Other, or MDA is Other
+                         (applySourceOtherRules() in public/js/pra/form-controller.js); saved in
+                         pra.op_source_other. --}}
+                    <input id="op_source_other" name="op_source_other" type="text" maxlength="100"
+                        class="form-input text-xs py-1 mt-1 hidden" placeholder="Specify source *"
+                        aria-label="Specify source" data-model="opSourceOther" autocomplete="off" disabled>
                     {{-- The permit's Type is the shared Type field above; this hidden input is
-                         what actually posts op_type, kept in step by the controller. Picking
-                         LGA there turns the Grantor field into a 44-LGA picker and fixes the
-                         registration particulars at 0/0/0 with no date or time — see
-                         applyLgaOpTypeRules() in public/js/pra/form-controller.js. --}}
+                         what actually posts op_type, kept in step by the controller. --}}
                     <input type="hidden" id="op_type" name="op_type" data-model="opType" value="">
                     <p class="mt-1 text-[11px] text-amber-700 hidden" data-role="op-lga-note">
                         Issued by a Local Government: registration number is fixed at 0/0/0 and the
@@ -100,6 +139,13 @@
                         placeholder="Enter OP serial number" data-model="opSerialNumber"
                         oninput="this.value = this.value.replace(/[^0-9]/g, '').replace(/^0+/, '')"
                         value="{{ old('op_serial_number') }}" type="text" autocomplete="off">
+                    {{-- No serial on the paper: the system generates one on save (000001, ...),
+                         shown greyed out -- applyOpSerialNoneRule() in public/js/pra/form-controller.js. --}}
+                    <label class="mt-1 inline-flex items-center gap-1.5 text-[11px] text-gray-600">
+                        <input type="checkbox" id="op_serial_none" name="op_serial_none" value="1" class="h-3.5 w-3.5 rounded border-gray-300">
+                        This OP has no serial number (the system will generate one)
+                    </label>
+                    <script src="{{ asset('js/op-serial-none.js') }}?v={{ @filemtime(public_path('js/op-serial-none.js')) }}"></script>
                 </div>
             </div>
 
@@ -306,14 +352,21 @@
                 ? instrumentCatalog.find(function (e) { return needle.indexOf(e.key) !== -1; })
                 : null;
 
+            const isOp = needle.indexOf('occupancy permit') !== -1
+                || needle.indexOf('occupation permit') !== -1
+                || needle === 'op';
+
             return {
-                types: (entry && entry.types) || [],
+                // LGA is a Source on a permit, not a Type (2026-10-15); the row inherits
+                // the primary row's Source.
+                // An OP's Type also offers "Other", which asks for a "specify" box.
+                types: ((entry && entry.types) || []).filter(function (o) {
+                    return !(isOp && String(o.label).trim().toUpperCase() === 'LGA');
+                }).concat(isOp ? [{ value: 'Other', label: 'Other' }] : []),
                 categories: (entry && entry.categories) || [],
                 // Matched the way updateTransactionContext() matches, so the OP Serial
                 // Number appears on an extra row exactly when it appears on the primary.
-                isOp: needle.indexOf('occupancy permit') !== -1
-                    || needle.indexOf('occupation permit') !== -1
-                    || needle === 'op',
+                isOp: isOp,
             };
         }
 
@@ -356,6 +409,9 @@
             const prevType = previous('type_value');
             const prevCategory = previous('instrument_category');
             const prevSerial = previous('op_serial_number');
+            const prevTypeOther = previous('type_other');
+            const prevSerialNoneEl = holder.querySelector('[data-field="op_serial_none"]');
+            const prevSerialNone = !!(prevSerialNoneEl && prevSerialNoneEl.checked);
 
             let html = '';
 
@@ -368,6 +424,13 @@
                             'class="form-select text-xs py-1">' +
                             catalogOptionsHtml(ctx.types, 'Select type', prevType) +
                         '</select>' +
+                        (ctx.isOp
+                            ? '<input data-field="type_other" name="extra_regs[' + idx + '][type_other]" type="text" maxlength="100" ' +
+                                'class="form-input text-xs py-1 mt-1' + (prevType === 'Other' ? '' : ' hidden') + '" ' +
+                                'placeholder="Specify OP type *" aria-label="Specify OP type" autocomplete="off" ' +
+                                (prevType === 'Other' ? 'required ' : 'disabled ') +
+                                'value="' + escapeHtml(prevType === 'Other' ? prevTypeOther : '') + '">'
+                            : '') +
                     '</div>';
                 }
                 if (ctx.categories.length) {
@@ -390,18 +453,86 @@
                     '<div>' +
                         '<label class="text-xs text-gray-600">OP Serial Number <span class="text-red-500">*</span></label>' +
                         '<input data-field="op_serial_number" name="extra_regs[' + idx + '][op_serial_number]" ' +
-                            'class="form-input text-xs py-1" required pattern="[1-9][0-9]*" maxlength="100" placeholder="Enter OP serial number" type="text" ' +
-                            'autocomplete="off" value="' + escapeHtml(prevSerial) + '" ' +
+                            'class="form-input text-xs py-1' + (prevSerialNone ? ' bg-gray-100 cursor-not-allowed' : '') + '" ' +
+                            (prevSerialNone ? 'readonly ' : 'required ') + 'pattern="[1-9][0-9]*" maxlength="100" ' +
+                            'placeholder="' + (prevSerialNone ? 'Generated by the system on save' : 'Enter OP serial number') + '" type="text" ' +
+                            'autocomplete="off" value="' + escapeHtml(prevSerialNone ? '' : prevSerial) + '" ' +
                             'oninput="this.value = this.value.replace(/[^0-9]/g, &quot;&quot;).replace(/^0+/, &quot;&quot;)">' +
+                        // Its own "no serial" box: this row's OP gets its own system serial.
+                        '<label class="mt-1 inline-flex items-center gap-1.5 text-[11px] text-gray-600">' +
+                            '<input type="checkbox" data-field="op_serial_none" name="extra_regs[' + idx + '][op_serial_none]" value="1" ' +
+                                'class="h-3.5 w-3.5 rounded border-gray-300"' + (prevSerialNone ? ' checked' : '') + '>' +
+                            ' This OP has no serial number (the system will generate one)' +
+                        '</label>' +
                     '</div>' +
                 '</div>';
             }
 
             holder.innerHTML = html;
+
+            // "No serial" on this row: grey the box out, the system generates on save.
+            const rowSerial = holder.querySelector('[data-field="op_serial_number"]');
+            const rowSerialNone = holder.querySelector('[data-field="op_serial_none"]');
+            if (rowSerial && rowSerialNone) {
+                rowSerialNone.addEventListener('change', async function () {
+                    if (rowSerialNone.checked && window.KlaesOpSerialNone && !(await window.KlaesOpSerialNone.confirm())) {
+                        rowSerialNone.checked = false;
+                        rowSerial.focus();
+                        return;
+                    }
+                    const none = rowSerialNone.checked;
+                    rowSerial.readOnly = none;
+                    rowSerial.required = !none;
+                    rowSerial.classList.toggle('bg-gray-100', none);
+                    rowSerial.classList.toggle('cursor-not-allowed', none);
+                    rowSerial.placeholder = none ? 'Generated by the system on save' : 'Enter OP serial number';
+                    if (none) rowSerial.value = '';
+                    if (typeof window.praRefreshOpSerialPreviews === 'function') window.praRefreshOpSerialPreviews();
+                });
+            }
+
+            // Type "Other" on this row reveals its own required "specify" box.
+            const rowType = holder.querySelector('[data-field="type_value"]');
+            const rowTypeOther = holder.querySelector('[data-field="type_other"]');
+            if (rowType && rowTypeOther) {
+                rowType.addEventListener('change', function () {
+                    const isOther = rowType.value === 'Other';
+                    rowTypeOther.classList.toggle('hidden', !isOther);
+                    rowTypeOther.disabled = !isOther;
+                    rowTypeOther.required = isOther;
+                    if (!isOther) rowTypeOther.value = '';
+                });
+            }
             // An empty holder is still a child of a space-y-3 row, so it would leave a
             // phantom gap for an instrument that asks none of these three questions.
             holder.classList.toggle('hidden', html === '');
+            if (typeof window.praRefreshOpSerialPreviews === 'function') window.praRefreshOpSerialPreviews();
         }
+
+        // Preview of the system serials for every ticked "no serial" box on this form, in
+        // the order the save will number them: the main OP first, then each extra row.
+        // Read-only (KlaesOpSerialNone.next() takes nothing); the real numbers are set on save.
+        window.praRefreshOpSerialPreviews = function () {
+            const boxes = [];
+            const mainBox = document.getElementById('op_serial_none');
+            if (mainBox) boxes.push({ box: mainBox, input: document.getElementById('op_serial_number') });
+            if (extraRegContainer) {
+                extraRegContainer.querySelectorAll('[data-extra-reg-idx]').forEach(function (row) {
+                    const box = row.querySelector('[data-field="op_serial_none"]');
+                    if (box) boxes.push({ box: box, input: row.querySelector('[data-field="op_serial_number"]') });
+                });
+            }
+            const isSystem = (v) => /^(?!0{6})0[0-9]{5}$/.test(String(v || '').trim());
+            // The number shows inside each greyed box (placeholder, never posted).
+            const waiting = boxes.filter(function (b) { return b.box.checked && b.input && !isSystem(b.input.value); });
+            if (!waiting.length || !window.KlaesOpSerialNone) return;
+            window.KlaesOpSerialNone.next().then(function (serial) {
+                waiting.forEach(function (b, i) {
+                    const preview = window.KlaesOpSerialNone.offset(serial, i);
+                    if (preview && b.box.checked && !isSystem(b.input.value)) b.input.placeholder = preview;
+                });
+            });
+        };
 
         function refreshExtraRegInstrumentFields() {
             if (!extraRegContainer) return;

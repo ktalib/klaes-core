@@ -5,6 +5,9 @@
 @endsection
 
 @section('content')
+    @php
+        $fsReadOnly = in_array(request('url'), ['cadastral', 'survey'], true);
+    @endphp
     <div class="flex-1 overflow-auto bg-slate-50 text-slate-900">
         @include('admin.header')
 
@@ -19,6 +22,7 @@
                             <h1 class="text-4xl lg:text-5xl font-semibold text-emerald-900 leading-tight">Problem Files Search Database</h1>
                             <p class="text-base text-emerald-900/70">Audit historical registry ledgers, surface conflicting allocations and triage duplicate records without touching production tables.</p>
                         </div>
+                        @if (! in_array(request('url'), ['cadastral', 'survey'], true)) {{-- no dashboard cards from the Cadastral sidebar (user, 2026-10-18) --}}
                         <div class="grid grid-cols-2 gap-4 text-center sm:text-left">
                             <div class="bg-white/80 border border-emerald-100 rounded-2xl px-4 py-3">
                                 <p class="text-[0.65rem] uppercase tracking-widest text-emerald-500">Modules linked</p>
@@ -33,6 +37,7 @@
                                 <p class="text-sm">SN · Registry · File Number · Title · Plot · Location · Comment</p>
                             </div>
                         </div>
+                        @endif
                     </div>
                 </div>
 
@@ -96,11 +101,13 @@
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 12v9m0-9l3 3m-3-3l-3 3M12 5l3 3m-3-3L9 8m3-3V3"/></svg>
                                 Export Results
                             </button>
-                            <button id="file-search-import" type="button" class="inline-flex items-center gap-2 rounded-2xl bg-amber-500 px-5 py-2 text-white font-semibold hover:bg-amber-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-amber-500">
+                            {{-- Opened from the Cadastral sidebar (?url=cadastral) the page is view only:
+                                 Import and Add are hidden (kept for the script) and rows have no actions. --}}
+                            <button id="file-search-import" type="button" @if($fsReadOnly) style="display:none" @endif class="inline-flex items-center gap-2 rounded-2xl bg-amber-500 px-5 py-2 text-white font-semibold hover:bg-amber-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-amber-500">
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M12 12v9m0-9l3 3m-3-3l-3 3M12 5l3 3m-3-3L9 8m3-3V3"></path></svg>
                                 Import CSV
                             </button>
-                            <button id="file-search-add" type="button" class="inline-flex items-center gap-2 rounded-2xl bg-blue-600 px-5 py-2 text-white font-semibold hover:bg-blue-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-blue-500">
+                            <button id="file-search-add" type="button" @if($fsReadOnly) style="display:none" @endif class="inline-flex items-center gap-2 rounded-2xl bg-blue-600 px-5 py-2 text-white font-semibold hover:bg-blue-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-blue-500">
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
                                 Add Record
                             </button>
@@ -136,12 +143,15 @@
                                                 <th class="px-4 py-3 text-left">Location</th>
                                                 <th class="px-4 py-3 text-left">Comment</th>
                                                 <th class="px-4 py-3 text-left">Created</th>
+                                                <th class="px-4 py-3 text-left">Created By</th>
+                                                @unless($fsReadOnly)
                                                 <th class="px-4 py-3 text-center">Actions</th>
+                                                @endunless
                                             </tr>
                                         </thead>
                                         <tbody id="{{ $sectionId }}-tbody" class="divide-y divide-slate-100 text-slate-700">
                                             <tr>
-                                                <td colspan="9" class="px-4 py-10 text-center text-slate-500" id="{{ $sectionId }}-empty">
+                                                <td colspan="10" class="px-4 py-10 text-center text-slate-500" id="{{ $sectionId }}-empty">
                                                     <div class="inline-flex items-center gap-3 text-base">
                                                         <svg class="h-5 w-5 animate-spin text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56" /></svg>
                                                         Loading {{ strtolower($typeLabel) }}...
@@ -395,6 +405,7 @@
     <script>
         window.fileSearchConfig = {
             listUrl: @json(route('file-search-db.records')),
+            mainFileUrl: @json(route('file-search-db.main-file')),
             importUrl: @json(route('file-search-db.import')),
             templateUrl: @json(route('file-search-db.import-template')),
             exportUrl: @json(route('file-search-db.export')),
@@ -407,7 +418,8 @@
             typeLabels: @json($recordTypeLabels ?? []),
             typeOrder: @json(array_keys($recordTypeLabels ?? [])),
             defaultType: @json($defaultRecordType ?? 'duplicate'),
+            readOnly: @json($fsReadOnly),
         };
     </script>
-    <script type="module" src="{{ asset('js/file_search_db.js') }}"></script>
+    <script type="module" src="{{ asset('js/file_search_db.js') }}?v={{ filemtime(public_path('js/file_search_db.js')) }}"></script>
 @endsection

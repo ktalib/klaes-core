@@ -34,7 +34,7 @@ class RequesterDirectorService
     public function departmentNames(): Collection
     {
         $fromOffices = DB::connection('sqlsrv')
-            ->table('offices')
+            ->table('offices')->where('is_external', 0)
             ->where('is_active', 1)
             ->whereNotNull('department')
             ->distinct()

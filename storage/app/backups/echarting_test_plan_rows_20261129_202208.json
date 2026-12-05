@@ -1,0 +1,25 @@
+[
+    {
+        "id": "1034497",
+        "survey_feature_layer_id": "990096",
+        "geometry": "{\"type\":\"GeometryCollection\",\"geometries\":[]}",
+        "attribute_values": "{\"Name\":\"Plantest 11\\\/29\\\/2026 17:31:25\",\"Description\":null,\"SheetID\":1,\"Surveyor\":null,\"Company\":null,\"SurveyDate\":null,\"LegalDate\":null,\"AngleUnits\":\"Degrees Minutes Seconds\",\"AreaUnits\":\"Square Meters\",\"DistanceUnits\":\"Meters\",\"DirectionFormat\":\"North Azimuth\",\"LineParameters\":\"Radius and Chord Length, Chord\",\"DistanceAtGround\":true,\"CombinedGridFactor\":1,\"TrueMidBrg\":false,\"Accuracy\":null}",
+        "survey_plan_upload_id": null,
+        "created_by": null,
+        "created_by_name": "Klaes Admin",
+        "updated_by": null,
+        "created_at": "2026-11-29 17:34:52.137",
+        "updated_at": "2026-11-29 17:34:52.137",
+        "deleted_at": null,
+        "portal_account_id": null,
+        "rel_plot_id": null,
+        "rel_from_point_id": null,
+        "rel_to_point_id": null,
+        "rel_sheet_id": "1",
+        "bbox_w": null,
+        "bbox_s": null,
+        "bbox_e": null,
+        "bbox_n": null,
+        "rel_plan_id": null
+    }
+]

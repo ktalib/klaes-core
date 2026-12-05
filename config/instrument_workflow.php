@@ -128,7 +128,9 @@ return [
         // Recorded from Physical Planning → PP Director → Instrument Registration Approval;
         // passing it generates the LIC. The Town Planning role name is kept so
         // existing assignments keep working.
-        'check.planning' => ['Instrument Workflow - Physical Planning', 'Instrument Workflow - Town Planning', 'PP Director'],
+        // PP Director was split into four modules (2026-11-17); any of them still passes.
+        'check.planning' => ['Instrument Workflow - Physical Planning', 'Instrument Workflow - Town Planning',
+            'PP Director - Master JSI Approval', 'PP Director - Conversion', 'PP Director - Sectional Titling', 'PP Director - SLTR'],
         // The TIN lookup (ALAES also verifies an ABSSIN here; Kano has none).
         'codes.verify' => ['Instrument Workflow - Lands', 'Instrument Workflow - Cashier'],
         // The registration fee bill, raised after the checks pass.
@@ -212,6 +214,13 @@ return [
     |                this port. Turn it on deliberately, never as a side effect.
     | default_page_limit  The roll used for a vault whose row carries no
     |                page_limit. 300 is the historic Deeds rule.
+    | clash_guard    Vaults that refuse to issue a number already held by a
+    |                registration of that vault. Deed of Assignment: four deeds
+    |                were registered and printed as 1/1/76-4/4/76 (2 Feb 2026)
+    |                from a wrong volume given by staff, so the register must stop
+    |                when it reaches volume 76 for the Registry to decide.
+    |                warn_within = numbers left in the volume at which the screen
+    |                starts warning that the next volume is already occupied.
     */
     'registration' => [
         'unified_vault' => [
@@ -221,6 +230,10 @@ return [
             'separate_vaults' => [],
         ],
         'default_page_limit' => 300,
+        'clash_guard' => [
+            'vaults' => ['Deed of Assignment'],
+            'warn_within' => 20,
+        ],
     ],
 
     /* Bumped when identity handling changes and a fresh TIN lookup should be forced. */

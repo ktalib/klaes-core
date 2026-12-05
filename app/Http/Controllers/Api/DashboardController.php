@@ -242,16 +242,25 @@ class DashboardController extends Controller
 
                 // 5. ST Files
 
+                // Only ST files commissioned in KLAES (user, 2026-11-14): 15 ST files indexed without an
+                // st_file_numbers row (ST-MIXED-2025-1-046..054, ST-RES-2026-3-005/006, 4 ST-COM) are hidden
+                // until investigated. A commission's own ST number: np_fileno on PRIMARY, fileno on units.
                 $stIndexed      = $db->table('file_indexings')
                     ->where('registry', 'like', 'st%')
                     ->where(function ($q) { $q->where('is_deleted', 0)->orWhereNull('is_deleted'); })
+                    ->whereIn('file_number', function ($q) {
+                        $q->from('st_file_numbers')
+                          ->selectRaw("CASE WHEN file_no_type = 'PRIMARY' THEN np_fileno ELSE fileno END");
+                    })
                     ->count();
                 $stCommissioned = $db->table('st_file_numbers')->count();
 
                 // 6. DCIV Files
                 $dcivIndexed      = (clone $fiBase('DCIV'))->count();
+                // Manual-serial captures and File Indexing mirrors are not commissions.
                 $dcivCommissioned = $db->table('dciv_file_no')
                     ->where('year', '2026')
+                    ->where(function ($q) { $q->whereNull('origin')->orWhereNotIn('origin', ['manual', 'indexing']); })
                     ->count();
 
                 // 7. SLTR Files
@@ -264,6 +273,39 @@ class DashboardController extends Controller
                     ->where(function ($q) { $q->where('is_deleted', 0)->orWhereNull('is_deleted'); })
                     ->count();
                 $gknCommissioned = 0;
+
+                // 8a. Survey card (user, 2026-11-02): GKN, LPKN, LPPL, Misc KN, RDKN and CO. The KN types
+                //     are file_indexings rows by number prefix, split the way Survey > GKN > Applications
+                //     splits them (GknApplicationController::TYPES): commissioned = written by GKN FileNo
+                //     Commissioning, indexed = every other row. CO files are Survey's own register.
+                $surveyStats = [];
+                $kn = \App\Http\Controllers\Survey\GknApplicationController::TYPES;
+                $case = '';
+                $any = [];
+                $bind = [];
+                foreach ($kn as $key => $t) {
+                    $case .= ' WHEN ' . implode(' OR ', array_fill(0, count($t['like']), 'file_number LIKE ?')) . " THEN '{$key}'";
+                    array_push($bind, ...$t['like']);
+                    foreach ($t['like'] as $like) $any[] = $like;
+                }
+                $rows = $db->select(
+                    "SELECT t, COUNT(*) AS n, SUM(CASE WHEN source = ? THEN 1 ELSE 0 END) AS comm
+                       FROM (SELECT source, CASE{$case} END AS t FROM file_indexings
+                              WHERE ISNULL(is_deleted, 0) = 0 AND (" . implode(' OR ', array_fill(0, count($any), 'file_number LIKE ?')) . ")) x
+                      GROUP BY t",
+                    array_merge([\App\Http\Controllers\Survey\GknApplicationController::COMMISSIONED_SOURCE], $bind, $any)
+                );
+                $byType = collect($rows)->keyBy('t');
+                foreach (array_keys($kn) as $key) {
+                    $n = (int) ($byType[$key]->n ?? 0);
+                    $c = (int) ($byType[$key]->comm ?? 0);
+                    $surveyStats[$key] = ['label' => $kn[$key]['label'], 'indexed' => number_format($n - $c), 'commissioned' => number_format($c)];
+                }
+                $co = $db->table('survey_co_files')->whereNull('deleted_at')
+                    ->selectRaw("SUM(CASE WHEN source = ? THEN 1 ELSE 0 END) AS comm, SUM(CASE WHEN source = ? THEN 0 ELSE 1 END) AS other",
+                        [\App\Models\Survey\SurveyCoFile::SOURCE_COMMISSIONED, \App\Models\Survey\SurveyCoFile::SOURCE_COMMISSIONED])
+                    ->first();
+                $surveyStats['co'] = ['label' => 'CO', 'indexed' => number_format((int) ($co->other ?? 0)), 'commissioned' => number_format((int) ($co->comm ?? 0))];
 
                 // 8b. Physical Planning matched files (Shadow File Commissioning).
                 //     Matched = indexed files matched (file_indexings.pp_lands_matching = 1)
@@ -313,7 +355,11 @@ class DashboardController extends Controller
                       AND LTRIM(RTRIM(ISNULL(fi.file_number, ''))) <> ''
                 ")->c;
 
-                $headlineFileNumberTotal = $fileNumberCount + $orphanIndexed;
+                // A Cadastral file matched to a land file is a second physical
+                // file (Lands + Cadastral), so the Matched count is added on top.
+                // It cannot double-count: none of the matched rows is an orphan
+                // (every one shares its file number with a fileNumber row).
+                $headlineFileNumberTotal = $fileNumberCount + $orphanIndexed + $cadastralIndexed;
 
                 $fileStats = [
                     'total_file_numbers'   => ['count' => number_format($headlineFileNumberTotal),  'raw' => $headlineFileNumberTotal],
@@ -330,6 +376,7 @@ class DashboardController extends Controller
                     'phy_planning' => ['indexed' => number_format($phyMatched), 'commissioned' => number_format($phyCommissioned)],
                     'sltr'=> ['indexed' => number_format($sltrIndexed), 'commissioned' => number_format($sltrCommissioned)],
                     'gkn' => ['indexed' => number_format($gknIndexed),  'commissioned' => number_format($gknCommissioned)],
+                    'survey' => $surveyStats,
                 ];
 
                 // Keep $fileRegistry as alias for backward compat with old JS references

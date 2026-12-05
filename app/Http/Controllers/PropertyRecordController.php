@@ -38,6 +38,17 @@ class PropertyRecordController extends Controller
     public const OCCUPANCY_PERMIT_MARKER = 'Occupancy Permit (OP)';
     private const PRA_TABLE = 'pra';
     private const DEED_TABLE = 'deed_registrations';
+
+    /**
+     * Each `_source` the card can send, with its table and the columns that hold the file
+     * number -- the same columns checkExistingRecords() matches a file's rows on.
+     */
+    private const SOURCE_TABLES = [
+        'fh' => [self::PROPERTY_TABLE, ['mlsFNo', 'kangisFileNo', 'NewKANGISFileno', 'fileno']],
+        'cofo' => [self::COFO_TABLE, ['mlsFNo', 'fileno', 'kangisFileNo', 'NewKANGISFileno']],
+        'pra' => [self::PRA_TABLE, ['mlsFNo', 'fileno']],
+        'deeds' => [self::DEED_TABLE, ['fileno', 'parent_fileno']],
+    ];
     private PropertyIdAllocationService $propertyIdAllocationService;
     private TimelineWeightingService $timelineService;
     private \App\Services\FileSnapshotService $fileSnapshotService;
@@ -50,6 +61,140 @@ class PropertyRecordController extends Controller
     public static function isOccupancyPermit(string $transactionType): bool
     {
         return stripos($transactionType, self::OCCUPANCY_PERMIT_MARKER) !== false;
+    }
+
+    /** The row `$recordId` in `$source`'s table, only when it is on this file and not deleted. */
+    private function findRowOnFile(string $source, $recordId, array $variants): ?object
+    {
+        if (!isset(self::SOURCE_TABLES[$source])) {
+            return null;
+        }
+        [$table, $columns] = self::SOURCE_TABLES[$source];
+
+        return DB::connection('sqlsrv')->table($table)
+            ->where('id', $recordId)
+            ->where(function ($query) use ($columns, $variants) {
+                foreach ($columns as $column) {
+                    $query->orWhereIn($column, $variants);
+                }
+            })
+            ->where(function ($query) {
+                $query->whereNull('is_deleted')->orWhere('is_deleted', 0);
+            })
+            ->first();
+    }
+
+    /**
+     * Existing rows whose type the officer changed to Occupancy Permit (OP).
+     *
+     * The card can send an existing row without its `_source`; the id was then read against
+     * pra and hit an unrelated row, which failed the OP ownership guard. The table is first
+     * recovered from the id AND this file's number.
+     *
+     * A row already stored as an OP is an ordinary edit and is left alone. Any other row
+     * needs the officer's answer in `op_retype`:
+     *   'convert' -- the row becomes the OP. A pra row is updated in place; any other row's
+     *                table cannot hold an OP (no op_serial_number), so the OP is created in pra
+     *                and the old row is flagged is_deleted in the same DB transaction.
+     *   'new'     -- the old row is kept untouched and the OP is saved as a new record.
+     * Rows still unanswered come back in the second element for the card to ask about.
+     */
+    private function resolveOpRetypes(string $fileNumber, array $transactions): array
+    {
+        $variants = $this->buildFileNumberVariants($fileNumber);
+        $unanswered = [];
+
+        foreach ($transactions as $index => $transaction) {
+            $recordId = $transaction['record_id'] ?? null;
+            if ($recordId === null || $recordId === '') {
+                continue;
+            }
+
+            $source = $transaction['_source'] ?? null;
+            if (!$source) {
+                foreach (array_keys(self::SOURCE_TABLES) as $candidate) {
+                    if ($this->findRowOnFile($candidate, $recordId, $variants)) {
+                        $source = $candidate;
+                        $transactions[$index]['_source'] = $source;
+                        break;
+                    }
+                }
+            }
+
+            if (!$source || !self::isOccupancyPermit((string) ($transaction['transaction_type'] ?? ''))) {
+                continue;
+            }
+
+            // Not on this file: left for the OP ownership guard to refuse, as before.
+            $row = $this->findRowOnFile($source, $recordId, $variants);
+            if (!$row) {
+                continue;
+            }
+
+            $stored = (array) $row;
+            $storedType = trim((string) (($stored['transaction_type'] ?? '') ?: ($stored['instrument_type'] ?? '')));
+            if (self::isOccupancyPermit($storedType) || self::isOccupancyPermit((string) ($stored['instrument_type'] ?? ''))) {
+                continue;
+            }
+
+            $choice = $transaction['op_retype'] ?? null;
+            if ($choice === 'convert' && $source === 'pra') {
+                $transactions[$index]['_op_retype_convert'] = true;
+            } elseif ($choice === 'convert') {
+                $transactions[$index]['record_id'] = null;
+                $transactions[$index]['_source'] = null;
+                // The only match would be the row this OP replaces.
+                $transactions[$index]['force_save'] = 1;
+                $transactions[$index]['_op_retype_retire'] = [$source, (int) $recordId];
+            } elseif ($choice === 'new') {
+                $transactions[$index]['record_id'] = null;
+                $transactions[$index]['_source'] = null;
+            } else {
+                $unanswered[] = [
+                    'index' => $index,
+                    'record_id' => (int) $recordId,
+                    'source' => $source,
+                    'from_type' => $storedType,
+                    'to_type' => (string) ($transaction['transaction_type'] ?? ''),
+                    'first_party' => (string) ($transaction['first_party'] ?? ''),
+                    'second_party' => (string) ($transaction['second_party'] ?? ''),
+                ];
+            }
+        }
+
+        return [$transactions, $unanswered];
+    }
+
+    /** Flags (never deletes) the row an OP conversion replaced, logging it in full first. */
+    private function retireRetypedRow(string $source, int $recordId): void
+    {
+        [$table] = self::SOURCE_TABLES[$source];
+        $db = DB::connection('sqlsrv');
+        $old = $db->table($table)->where('id', $recordId)->lockForUpdate()->first();
+        if (!$old) {
+            return;
+        }
+
+        \Log::warning('Row converted to Occupancy Permit (OP) - original flagged is_deleted', [
+            'table' => $table,
+            'id' => $recordId,
+            'user_id' => Auth::id(),
+            'original' => (array) $old,
+        ]);
+
+        $columns = Schema::connection('sqlsrv')->getColumnListing($table);
+        $update = ['is_deleted' => 1];
+        if (in_array('deleted_at', $columns, true)) {
+            $update['deleted_at'] = now();
+        }
+        if (in_array('updated_at', $columns, true)) {
+            $update['updated_at'] = now();
+        }
+        if (in_array('updated_by', $columns, true)) {
+            $update['updated_by'] = Auth::id();
+        }
+
+        $db->table($table)->where('id', $recordId)->update($update);
     }
 
     /**
@@ -595,12 +740,15 @@ class PropertyRecordController extends Controller
 
         // File number filter: must have at least one non-null/non-empty file number
         // Expanded to include legacy (fileno) and temporary (temp_fileno) numbers
+        // A Master-Deleted file's transaction stays listed, crossed out (user, 2026-11-15): its
+        // numbers moved into deleted_numbers, so it is let in on that instead.
         $query->where(function ($q) {
             $q->whereRaw("(mlsFNo IS NOT NULL AND mlsFNo != '') 
                           OR (kangisFileNo IS NOT NULL AND kangisFileNo != '') 
                           OR (NewKANGISFileno IS NOT NULL AND NewKANGISFileno != '')
                           OR (fileno IS NOT NULL AND fileno != '')
-                          OR (temp_fileno IS NOT NULL AND temp_fileno != '')");
+                          OR (temp_fileno IS NOT NULL AND temp_fileno != '')
+                          OR (is_deleted = 1 AND deleted_numbers IS NOT NULL)");
         });
 
         // Exclusion filters
@@ -649,7 +797,8 @@ class PropertyRecordController extends Controller
                     ->orWhere('Mortgagor', 'LIKE', "%{$search}%")
                     ->orWhere('Mortgagee', 'LIKE', "%{$search}%")
                     ->orWhere('Grantor', 'LIKE', "%{$search}%")
-                    ->orWhere('Grantee', 'LIKE', "%{$search}%");
+                    ->orWhere('Grantee', 'LIKE', "%{$search}%")
+                    ->orWhere('deleted_numbers', 'LIKE', "%{$search}%");
             });
         }
 
@@ -700,6 +849,11 @@ class PropertyRecordController extends Controller
 
         $timelineCounts = $this->resolveTimelineCountsForRecords($data);
         $data = $data->map(function ($row) use ($timelineCounts) {
+            // Crossed out: the numbers back on the row for display only, read-only on the list.
+            $row->is_crossed_out = !empty($row->is_deleted) && \App\Services\FileNumber\CrossedOutFiles::isCrossedOut($row);
+            if ($row->is_crossed_out) {
+                \App\Services\FileNumber\CrossedOutFiles::restoreNumbers($row);
+            }
             $propIdKey = trim((string) ($row->prop_id ?? ''));
             $fallbackKey = '__id_' . (string) ($row->id ?? '0');
             $resolvedCount = (int) ($timelineCounts[$propIdKey !== '' ? $propIdKey : $fallbackKey] ?? 1);
@@ -919,12 +1073,18 @@ class PropertyRecordController extends Controller
             'related_fileno' => 'nullable|string|max:255',
             'is_mapped' => 'nullable|boolean',
             'temp_fileno' => 'nullable|string|max:255',
+            'op_source' => 'nullable|in:Ministry,KANGIS,LGA,Kano MDAs,Other',
+            'op_source_other' => 'nullable|string|max:100',
+            'op_source_mda' => 'nullable|string|max:255',
+            'op_type_other' => 'nullable|string|max:100',
+            'extra_regs.*.type_other' => 'nullable|string|max:100',
             'op_type' => 'nullable|string|max:255',
             // Old OP / New OP. Asked only for Resettlement and Direct Allocation; blank
             // means the question was never put and the row keeps the New OP rules.
             // The one Type answer for an instrument with no column of its own, and the
             // one Category answer for every instrument. See App\Services\InstrumentTypeCatalog.
             'instrument_subtype' => 'nullable|string|max:100',
+            'instrument_subtype_other' => 'nullable|string|max:100',
             'instrument_category' => 'nullable|string|max:100',
             'op_serial_number' => \App\Support\OpSerial::rules('nullable'),
             'consideration_amount' => 'nullable|string|max:100',
@@ -962,17 +1122,52 @@ class PropertyRecordController extends Controller
             'fourthParty' => 'nullable|string|max:500',
         ]);
 
+        // TP No on an Occupancy Permit (OP): required and in the right shape (user, 2026-11-05). See TpNumberKey::problem().
+        $validator->after(function ($validator) use ($request) {
+            $type = $request->input('transactionType') ?: $request->input('transaction_type');
+            if (\App\Support\OpSerial::isMother(['transaction_type' => (string) $type])
+                && ($problem = \App\Support\TpNumberKey::problem((string) $request->input('tp_no')))) {
+                $validator->errors()->add('tp_no', $problem);
+            }
+        });
+
         // Add conditional validation for parties based on transaction type
         $validator->after(function ($validator) use ($request) {
             if (\App\Support\OpSerial::isOp(['transaction_type' => $request->transactionType])) {
-                if (!\App\Support\OpSerial::valid($request->input('op_serial_number'))) {
-                    $validator->errors()->add('op_serial_number', 'A valid OP Serial Number is required.');
+                if (!$request->boolean('op_serial_none') && !\App\Support\OpSerial::valid($request->input('op_serial_number'))) {
+                    $validator->errors()->add('op_serial_number', 'A valid OP Serial Number is required, or tick "This OP has no serial number".');
+                }
+                // Source is required on every permit: Other needs its "specify" text, and
+                // an LGA one must name one of the 44 Local Governments as grantor.
+                foreach (\App\Support\OpSource::errors(
+                    $request->input('op_source'),
+                    $request->input('op_source_other'),
+                    $request->input('firstParty') ?: $request->input('Grantor') ?: $request->input('party_1'),
+                    'op_source', 'op_source_other', 'firstParty',
+                    $request->input('op_source_mda'), 'op_source_mda'
+                ) + \App\Support\OpType::errors(
+                    $request->input('op_type'), $request->input('op_type_other'), 'op_type_other'
+                ) as $field => $message) {
+                    $validator->errors()->add($field, $message);
                 }
                 foreach ((array) $request->input('extra_regs', []) as $index => $reg) {
-                    if (!\App\Support\OpSerial::valid($reg['op_serial_number'] ?? null)) {
+                    foreach (\App\Support\OpType::errors(
+                        $reg['type_value'] ?? null, $reg['type_other'] ?? null, "extra_regs.{$index}.type_other"
+                    ) as $field => $message) {
+                        $validator->errors()->add($field, $message);
+                    }
+                }
+                foreach ((array) $request->input('extra_regs', []) as $index => $reg) {
+                    if (empty($reg['op_serial_none']) && !\App\Support\OpSerial::valid($reg['op_serial_number'] ?? null)) {
                         $validator->errors()->add("extra_regs.{$index}.op_serial_number", 'A valid OP Serial Number is required for each OP registration.');
                     }
                 }
+            }
+            // Change of Ownership Type "Other" needs its specify text (2026-10-23).
+            foreach (\App\Support\InstrumentSubtypeOther::errors(
+                $request->transactionType, $request->instrument_subtype, $request->input('instrument_subtype_other'), 'instrument_subtype_other'
+            ) as $field => $message) {
+                $validator->errors()->add($field, $message);
             }
             $tx = strtolower((string) $request->transactionType);
             if (!$tx)
@@ -1450,7 +1645,13 @@ class PropertyRecordController extends Controller
                 'metric_sheet' => $request->metric_sheet,
                 'temp_fileno' => $tempFileno,
                 'op_type' => $request->op_type,
+                'op_source' => $this->normalizeValue($request->input('op_source')),
+                'op_source_other' => \App\Support\OpSource::otherFor($request->input('op_source'), $request->input('op_source_other'), $request->input('op_source_mda')),
+                'op_type_other' => \App\Support\OpType::otherFor($request->op_type, $request->input('op_type_other')),
                 'instrument_subtype' => $request->instrument_subtype,
+                'instrument_subtype_other' => \App\Support\InstrumentSubtypeOther::otherFor(
+                    $request->transactionType, $request->instrument_subtype, $request->input('instrument_subtype_other')
+                ),
                 'instrument_category' => $request->instrument_category,
                 'op_serial_number' => $request->op_serial_number,
                 'consideration_amount' => $request->consideration_amount,
@@ -1488,6 +1689,16 @@ class PropertyRecordController extends Controller
             \Log::info('Final data for insertion:', $primaryRecordData);
 
             // Insert primary record into database
+            // OP serial: typed (no leading zero), or system-generated when "This OP has no
+            // serial number" is ticked (App\Services\OpSerialGenerator). Inside the open
+            // transaction, so a failed save hands its number back.
+            if (\App\Support\OpSerial::isMother($primaryRecordData)) {
+                $serialFields = app(\App\Services\OpSerialGenerator::class)
+                    ->resolve($request->boolean('op_serial_none'), $request->input('op_serial_number'), null, 'op_serial_number');
+                foreach ($serialFields as $column => $value) {
+                    if ($column === 'op_serial_number' || in_array($column, $columns, true)) $primaryRecordData[$column] = $value;
+                }
+            }
             $primaryRecordData = \App\Support\OpSerial::guard($primaryRecordData);
             $id = DB::connection('sqlsrv')->table($targetTable)->insertGetId($primaryRecordData);
             if ($targetTable === 'pra') app(\App\Services\OpSerialSynchronizer::class)->sync('pra', $id);
@@ -1544,6 +1755,10 @@ class PropertyRecordController extends Controller
                         $rowTypeColumn = InstrumentTypeCatalog::typeColumnFor($request->transactionType);
                         if (array_key_exists($rowTypeColumn, $extraData)) {
                             $extraData[$rowTypeColumn] = $rowTypeValue;
+                            // The row's own "specify" text, not the primary row's.
+                            if ($rowTypeColumn === 'op_type' && array_key_exists('op_type_other', $extraData)) {
+                                $extraData['op_type_other'] = \App\Support\OpType::otherFor($rowTypeValue, $reg['type_other'] ?? null);
+                            }
                         }
                     }
                     $rowCategory = isset($reg['instrument_category']) ? trim((string) $reg['instrument_category']) : '';
@@ -1551,7 +1766,14 @@ class PropertyRecordController extends Controller
                         $extraData['instrument_category'] = $rowCategory;
                     }
                     $rowOpSerial = isset($reg['op_serial_number']) ? trim((string) $reg['op_serial_number']) : '';
-                    if ($rowOpSerial !== '' && array_key_exists('op_serial_number', $extraData)) {
+                    if (\App\Support\OpSerial::isMother($extraData)) {
+                        // Its own serial, never the primary row's: typed, or generated for this row.
+                        $rowSerialFields = app(\App\Services\OpSerialGenerator::class)
+                            ->resolve(!empty($reg['op_serial_none']), $rowOpSerial, null, 'extra_regs.op_serial_number');
+                        foreach ($rowSerialFields as $column => $value) {
+                            if ($column === 'op_serial_number' || in_array($column, $columns, true)) $extraData[$column] = $value;
+                        }
+                    } elseif ($rowOpSerial !== '' && array_key_exists('op_serial_number', $extraData)) {
                         $extraData['op_serial_number'] = $rowOpSerial;
                     }
                     $extraData = \App\Support\OpSerial::guard($extraData);
@@ -1743,8 +1965,14 @@ class PropertyRecordController extends Controller
             'related_fileno' => 'nullable|string|max:255',
             'Surrenderor_2' => 'nullable|string|max:255',
             'temp_fileno' => 'nullable|string|max:255',
+            'op_source' => 'nullable|in:Ministry,KANGIS,LGA,Kano MDAs,Other',
+            'op_source_other' => 'nullable|string|max:100',
+            'op_source_mda' => 'nullable|string|max:255',
+            'op_type_other' => 'nullable|string|max:100',
+            'extra_regs.*.type_other' => 'nullable|string|max:100',
             'op_type' => 'nullable|string|max:255',
             'instrument_subtype' => 'nullable|string|max:100',
+            'instrument_subtype_other' => 'nullable|string|max:100',
             'instrument_category' => 'nullable|string|max:100',
             'op_serial_number' => \App\Support\OpSerial::rules('nullable'),
             'consideration_amount' => 'nullable|string|max:100',
@@ -1755,17 +1983,59 @@ class PropertyRecordController extends Controller
             'secondParty' => 'nullable|string|max:500',
         ]);
 
+        // TP No on an Occupancy Permit (OP), checked when it is changed (user, 2026-11-05), so an older OP
+        // with a blank or misspelt one can still be edited for something else.
+        $validator->after(function ($validator) use ($request, $targetTable, $id) {
+            $type = $request->input('transactionType') ?: $request->input('transaction_type');
+            if (! $request->has('tp_no') || ! \App\Support\OpSerial::isMother(['transaction_type' => (string) $type])) return;
+            try {
+                $stored = (string) DB::connection('sqlsrv')->table($targetTable)->where('id', $id)->value('tp_no');
+            } catch (\Throwable $e) {
+                $stored = '';
+            }
+            if (strcasecmp(trim((string) $request->input('tp_no')), trim($stored)) === 0) return;
+            if ($problem = \App\Support\TpNumberKey::problem((string) $request->input('tp_no'))) {
+                $validator->errors()->add('tp_no', $problem);
+            }
+        });
+
         // Add conditional validation for parties based on transaction type
         $validator->after(function ($validator) use ($request) {
             if (\App\Support\OpSerial::isOp(['transaction_type' => $request->transactionType])) {
-                if (!\App\Support\OpSerial::valid($request->input('op_serial_number'))) {
-                    $validator->errors()->add('op_serial_number', 'A valid OP Serial Number is required.');
+                if (!$request->boolean('op_serial_none') && !\App\Support\OpSerial::valid($request->input('op_serial_number'))) {
+                    $validator->errors()->add('op_serial_number', 'A valid OP Serial Number is required, or tick "This OP has no serial number".');
+                }
+                // Source is required on every permit: Other needs its "specify" text, and
+                // an LGA one must name one of the 44 Local Governments as grantor.
+                foreach (\App\Support\OpSource::errors(
+                    $request->input('op_source'),
+                    $request->input('op_source_other'),
+                    $request->input('firstParty') ?: $request->input('Grantor') ?: $request->input('party_1'),
+                    'op_source', 'op_source_other', 'firstParty',
+                    $request->input('op_source_mda'), 'op_source_mda'
+                ) + \App\Support\OpType::errors(
+                    $request->input('op_type'), $request->input('op_type_other'), 'op_type_other'
+                ) as $field => $message) {
+                    $validator->errors()->add($field, $message);
                 }
                 foreach ((array) $request->input('extra_regs', []) as $index => $reg) {
-                    if (!\App\Support\OpSerial::valid($reg['op_serial_number'] ?? null)) {
+                    foreach (\App\Support\OpType::errors(
+                        $reg['type_value'] ?? null, $reg['type_other'] ?? null, "extra_regs.{$index}.type_other"
+                    ) as $field => $message) {
+                        $validator->errors()->add($field, $message);
+                    }
+                }
+                foreach ((array) $request->input('extra_regs', []) as $index => $reg) {
+                    if (empty($reg['op_serial_none']) && !\App\Support\OpSerial::valid($reg['op_serial_number'] ?? null)) {
                         $validator->errors()->add("extra_regs.{$index}.op_serial_number", 'A valid OP Serial Number is required for each OP registration.');
                     }
                 }
+            }
+            // Change of Ownership Type "Other" needs its specify text (2026-10-23).
+            foreach (\App\Support\InstrumentSubtypeOther::errors(
+                $request->transactionType, $request->instrument_subtype, $request->input('instrument_subtype_other'), 'instrument_subtype_other'
+            ) as $field => $message) {
+                $validator->errors()->add($field, $message);
             }
             $tx = strtolower((string) $request->transactionType);
             if (!$tx)
@@ -1999,9 +2269,23 @@ class PropertyRecordController extends Controller
             }
             if (Schema::connection('sqlsrv')->hasColumn($targetTable, 'op_type')) {
                 $data['op_type'] = $request->input('op_type');
+                if (Schema::connection('sqlsrv')->hasColumn($targetTable, 'op_type_other')) {
+                    $data['op_type_other'] = \App\Support\OpType::otherFor($request->input('op_type'), $request->input('op_type_other'));
+                }
+            }
+            if ($request->exists('op_source') && Schema::connection('sqlsrv')->hasColumn($targetTable, 'op_source')) {
+                $data['op_source'] = $this->normalizeValue($request->input('op_source'));
+                if (Schema::connection('sqlsrv')->hasColumn($targetTable, 'op_source_other')) {
+                    $data['op_source_other'] = \App\Support\OpSource::otherFor($request->input('op_source'), $request->input('op_source_other'), $request->input('op_source_mda'));
+                }
             }
             if (Schema::connection('sqlsrv')->hasColumn($targetTable, 'instrument_subtype')) {
                 $data['instrument_subtype'] = $request->input('instrument_subtype');
+            }
+            if (Schema::connection('sqlsrv')->hasColumn($targetTable, 'instrument_subtype_other')) {
+                $data['instrument_subtype_other'] = \App\Support\InstrumentSubtypeOther::otherFor(
+                    $request->input('transactionType'), $request->input('instrument_subtype'), $request->input('instrument_subtype_other')
+                );
             }
             if (Schema::connection('sqlsrv')->hasColumn($targetTable, 'instrument_category')) {
                 $data['instrument_category'] = $request->input('instrument_category');
@@ -2075,8 +2359,16 @@ class PropertyRecordController extends Controller
             \Log::info('Data to be sent to database: ', $data);
 
             // Update the database record in the correct table
-            $data = app(\App\Services\OpSerialSourceResolver::class)->guard($data, (array) $existingProperty);
-            $affectedRows = DB::connection('sqlsrv')->transaction(function () use ($targetTable, $id, $data, $existingProperty) {
+            $affectedRows = DB::connection('sqlsrv')->transaction(function () use ($targetTable, $id, $data, $existingProperty, $request) {
+                // OP serial: typed, or kept / generated when "This OP has no serial number"
+                // is ticked. Settled against the locked row so a re-save never burns a number.
+                if ($targetTable === 'pra' && \App\Support\OpSerial::isMother(array_replace((array) $existingProperty, $data))
+                    && ($request->boolean('op_serial_none') || $request->exists('op_serial_number'))) {
+                    $locked = DB::connection('sqlsrv')->table('pra')->where('id', $id)->lockForUpdate()->first();
+                    $data = array_merge($data, app(\App\Services\OpSerialGenerator::class)
+                        ->resolve($request->boolean('op_serial_none'), $request->input('op_serial_number'), $locked, 'op_serial_number'));
+                }
+                $data = app(\App\Services\OpSerialSourceResolver::class)->guard($data, (array) $existingProperty);
                 $affected = DB::connection('sqlsrv')->table($targetTable)->where('id', $id)->update($data);
                 if ($targetTable === 'pra') app(\App\Services\OpSerialSynchronizer::class)->sync('pra', $id, $existingProperty->op_serial_number ?? null);
                 return $affected;
@@ -3066,6 +3358,9 @@ class PropertyRecordController extends Controller
                         ->orWhereIn('NewKANGISFileno', $variants)
                         ->orWhereIn('fileno', $variants);
                 })
+                ->where(function ($query) {
+                    $query->whereNull('is_deleted')->orWhere('is_deleted', 0);
+                })
                 ->orderByRaw("COALESCE(TRY_CONVERT(DATETIME, NULLIF(transaction_date, '')), TRY_CONVERT(DATETIME, NULLIF(reg_date, '')), created_at) ASC")
                 ->orderBy('id')
                 ->get()
@@ -3097,6 +3392,9 @@ class PropertyRecordController extends Controller
                         ->orWhereIn('kangisFileNo', $variants)
                         ->orWhereIn('NewKANGISFileno', $variants);
                 })
+                ->where(function ($query) {
+                    $query->whereNull('is_deleted')->orWhere('is_deleted', 0);
+                })
                 ->orderByRaw("COALESCE(TRY_CONVERT(DATETIME, NULLIF(transaction_date, '')), created_at) ASC")
                 ->orderBy('id')
                 ->get()
@@ -3122,6 +3420,9 @@ class PropertyRecordController extends Controller
                 ->where(function ($query) use ($variants) {
                     $query->whereIn('mlsFNo', $variants)
                         ->orWhereIn('fileno', $variants);
+                })
+                ->where(function ($query) {
+                    $query->whereNull('is_deleted')->orWhere('is_deleted', 0);
                 })
                 ->orderByRaw("COALESCE(TRY_CONVERT(DATETIME, NULLIF(transaction_date, '')), created_at) ASC")
                 ->orderBy('id')
@@ -3252,8 +3553,13 @@ class PropertyRecordController extends Controller
                 'transactions.*.consideration_amount' => 'nullable|string|max:100',
                 'transactions.*.receipt_no' => 'nullable|string|max:100',
                 'transactions.*.op_type' => 'nullable|string|max:255',
+                'transactions.*.op_source' => 'nullable|in:Ministry,KANGIS,LGA,Kano MDAs,Other',
+                'transactions.*.op_source_other' => 'nullable|string|max:100',
+                'transactions.*.op_source_mda' => 'nullable|string|max:255',
+                'transactions.*.op_type_other' => 'nullable|string|max:100',
                 'transactions.*.cofo_type' => 'nullable|string|max:255',
                 'transactions.*.instrument_subtype' => 'nullable|string|max:100',
+                'transactions.*.instrument_subtype_other' => 'nullable|string|max:100',
                 'transactions.*.instrument_category' => 'nullable|string|max:100',
                 'transactions.*.record_id' => 'nullable|integer',
             ]);
@@ -3266,11 +3572,42 @@ class PropertyRecordController extends Controller
                     $opSerialNumber = trim((string) ($transaction['op_serial_number'] ?? ''));
 
                     // Only the OP itself must carry a serial; a Transfer of Title (OP) need not.
-                    if (\App\Support\OpSerial::isMother(['transaction_type' => $transactionType]) && !\App\Support\OpSerial::valid($opSerialNumber)) {
+                    if (\App\Support\OpSerial::isMother(['transaction_type' => $transactionType])
+                        && empty($transaction['op_serial_none'])   // "no serial": the system generates it
+                        && !\App\Support\OpSerial::valid($opSerialNumber)) {
                         $validator->errors()->add(
                             "transactions.{$index}.op_serial_number",
                             'OP serial number is required for Occupancy Permit (OP) transactions.'
                         );
+                    }
+
+                    // Source (Ministry / KANGIS / LGA / Other + specify) and OP Type "Other",
+                    // the same rules as the indexing OP section and the PRA card.
+                    if (\App\Support\OpSerial::isMother(['transaction_type' => $transactionType])) {
+                        $opErrors = \App\Support\OpSource::errors(
+                            $transaction['op_source'] ?? null,
+                            $transaction['op_source_other'] ?? null,
+                            $transaction['first_party'] ?? null,
+                            "transactions.{$index}.op_source", "transactions.{$index}.op_source_other", "transactions.{$index}.first_party",
+                            $transaction['op_source_mda'] ?? null, "transactions.{$index}.op_source_mda"
+                        ) + \App\Support\OpType::errors(
+                            $transaction['op_type'] ?? null,
+                            $transaction['op_type_other'] ?? null,
+                            "transactions.{$index}.op_type_other"
+                        );
+                        foreach ($opErrors as $field => $message) {
+                            $validator->errors()->add($field, $message);
+                        }
+                    }
+
+                    // Change of Ownership Type "Other" needs its specify text (2026-10-23).
+                    foreach (\App\Support\InstrumentSubtypeOther::errors(
+                        $transactionType,
+                        $transaction['instrument_subtype'] ?? null,
+                        $transaction['instrument_subtype_other'] ?? null,
+                        "transactions.{$index}.instrument_subtype_other"
+                    ) as $field => $message) {
+                        $validator->errors()->add($field, $message);
                     }
                 }
             });
@@ -3345,6 +3682,18 @@ class PropertyRecordController extends Controller
             }
 
             $tempFileno = trim((string) ($request->input('temp_fileno') ?? '')) ?: null;
+
+            // An existing row changed to OP is converted or kept only on the officer's say-so.
+            // Asked before anything is written; the card re-submits with the answers.
+            [$transactions, $unansweredRetypes] = $this->resolveOpRetypes($fileNumber, $transactions);
+            if (!empty($unansweredRetypes)) {
+                return response()->json([
+                    'success' => false,
+                    'needs_op_retype_confirmation' => true,
+                    'retypes' => $unansweredRetypes,
+                    'message' => 'A row already on this file was changed to Occupancy Permit (OP). Choose whether to convert it, or keep it and add the OP as a new record.',
+                ], 409);
+            }
 
             // Hold back — rather than block — transactions that look like duplicates.
             // Everything else is saved in this request; the held-back rows come back to
@@ -3487,6 +3836,9 @@ class PropertyRecordController extends Controller
                     'pra_created' => [],
                     'pra_updated' => [],
                 ];
+                // file_history_staging ids this request inserted (not duplicate hits); the
+                // duplicate-submission guard below must not match them.
+                $insertedThisRequest = [];
 
                 // Pre-fetch CofO table columns once (used only if needed)
                 $cofoTableColumns = null;
@@ -3509,6 +3861,11 @@ class PropertyRecordController extends Controller
                         ? (int) $transaction['record_id']
                         : null;
 
+                    // Converted to an OP from another table: the OP is created in pra below.
+                    if (!empty($transaction['_op_retype_retire'])) {
+                        $this->retireRetypedRow(...$transaction['_op_retype_retire']);
+                    }
+
                     $propertyData = [
                         'prop_id' => $propId,
                         'mlsFNo' => $mlsFNo ?: $fileNumber,
@@ -3528,6 +3885,13 @@ class PropertyRecordController extends Controller
                         // cofo_type do NOT — they exist only on pra and CofO_staging — which is
                         // why those two are restored inside their own branches further down.
                         'instrument_subtype' => $transaction['instrument_subtype'] ?? null,
+                        // Change of Ownership Type "Other": the specified text. On pra, pic
+                        // and file_history_staging; the column filter drops it elsewhere.
+                        'instrument_subtype_other' => \App\Support\InstrumentSubtypeOther::otherFor(
+                            $transaction['transaction_type'] ?? null,
+                            $transaction['instrument_subtype'] ?? null,
+                            $transaction['instrument_subtype_other'] ?? null
+                        ),
                         'instrument_category' => $transaction['instrument_category'] ?? null,
                         'op_serial_number' => $transaction['op_serial_number'] ?? null,
                         // Deed of Purchase. Only pra carries these two columns, so
@@ -3557,6 +3921,20 @@ class PropertyRecordController extends Controller
                         'updated_by' => Auth::id(),
                         'updated_at' => now(),
                     ];
+
+                    // An existing row saved with a blank Reg Date / Time keeps what it holds
+                    // (reg_date, and on pra deeds_date / on CofO transaction_time, which the
+                    // remaps below fill from these). Writing the transaction date there invented
+                    // registration dates (user, 2026-11-23). An LGA-issued OP is dateless on
+                    // purpose, so for it a blank still clears.
+                    if ($recordId && strtoupper(trim((string) ($transaction['op_source'] ?? ''))) !== 'LGA') {
+                        if (trim((string) ($transaction['reg_date'] ?? '')) === '') {
+                            unset($propertyData['reg_date']);
+                        }
+                        if (trim((string) ($transaction['reg_time'] ?? '')) === '') {
+                            unset($propertyData['reg_time']);
+                        }
+                    }
 
                     $partyFields = $this->getPartyFieldsFromTransaction($transaction);
                     $propertyData = array_merge($propertyData, $partyFields);
@@ -3772,6 +4150,10 @@ class PropertyRecordController extends Controller
                         if (empty($praData['op_type'])) {
                             $praData['op_type'] = $transaction['op_type'] ?? null;
                         }
+                        // Source and the two "specify" boxes live only on pra too.
+                        $praData['op_source'] = trim((string) ($transaction['op_source'] ?? '')) ?: null;
+                        $praData['op_source_other'] = \App\Support\OpSource::otherFor($transaction['op_source'] ?? null, $transaction['op_source_other'] ?? null, $transaction['op_source_mda'] ?? null);
+                        $praData['op_type_other'] = \App\Support\OpType::otherFor($transaction['op_type'] ?? null, $transaction['op_type_other'] ?? null);
 
                         $praData['created_by'] = Auth::id();
                         $praData['created_at'] = now();
@@ -3790,9 +4172,13 @@ class PropertyRecordController extends Controller
                             return in_array($key, $praTableColumns, true);
                         }, ARRAY_FILTER_USE_KEY);
 
-                        // Duplicate check
+                        // Duplicate check. OPs inserted earlier in THIS request are other lines of
+                        // the same form, never a resubmit (see the file-history guard below).
                         $opDuplicateCheck = DB::connection('sqlsrv')->table(self::PRA_TABLE)
                             ->where('created_at', '>=', now()->subMinutes(2))
+                            ->when(!empty($persistedRecords['pra_created']), function ($q) use ($persistedRecords) {
+                                return $q->whereNotIn('id', $persistedRecords['pra_created']);
+                            })
                             ->where(function ($q) {
                                 $q->where('transaction_type', 'like', '%Occupancy Permit%')
                                     ->orWhere('instrument_type', 'like', '%Occupancy Permit%');
@@ -3815,8 +4201,23 @@ class PropertyRecordController extends Controller
                                 'existing_id' => $opDuplicateCheck->id,
                                 'fileno' => $fileNumber,
                             ]);
-                            $persistedRecords['created'][] = $opDuplicateCheck->id;
+                            // pra_created, not created: purgePraIndexingRecords() deletes every
+                            // indexing PRA row of this type it is not told to keep, so a resubmit
+                            // used to delete the OP the first submit had just saved.
+                            $persistedRecords['pra_created'][] = $opDuplicateCheck->id;
                             continue;
+                        }
+
+                        // OP serial: typed, or system-generated when "This OP has no serial
+                        // number" is ticked. Settled after the duplicate check, so a skipped
+                        // duplicate never takes a number; inside the save transaction.
+                        if (\App\Support\OpSerial::isMother(['transaction_type' => $transactionType])) {
+                            $praData = array_merge($praData, app(\App\Services\OpSerialGenerator::class)->resolve(
+                                !empty($transaction['op_serial_none']),
+                                $transaction['op_serial_number'] ?? null,
+                                null,
+                                'transactions.op_serial_number'
+                            ));
                         }
 
                         $newPraId = DB::connection('sqlsrv')->table(self::PRA_TABLE)
@@ -3863,6 +4264,10 @@ class PropertyRecordController extends Controller
                         if (empty($praData['op_type'])) {
                             $praData['op_type'] = $transaction['op_type'] ?? null;
                         }
+                        // Source and the two "specify" boxes live only on pra too.
+                        $praData['op_source'] = trim((string) ($transaction['op_source'] ?? '')) ?: null;
+                        $praData['op_source_other'] = \App\Support\OpSource::otherFor($transaction['op_source'] ?? null, $transaction['op_source_other'] ?? null, $transaction['op_source_mda'] ?? null);
+                        $praData['op_type_other'] = \App\Support\OpType::otherFor($transaction['op_type'] ?? null, $transaction['op_type_other'] ?? null);
 
                         $praData['updated_by'] = Auth::id();
                         $praData['updated_at'] = now();
@@ -3882,10 +4287,23 @@ class PropertyRecordController extends Controller
                         }, ARRAY_FILTER_USE_KEY);
 
                         $opBefore = DB::connection('sqlsrv')->table(self::PRA_TABLE)->where('id', $recordId)->lockForUpdate()->first();
-                        if (!$opBefore || !\App\Support\OpSerial::isMother((array) $opBefore)
+                        // A row the officer confirmed converting to an OP is not one yet;
+                        // it must still be on this file.
+                        $convertingToOp = !empty($transaction['_op_retype_convert']);
+                        if (!$opBefore || (!$convertingToOp && !\App\Support\OpSerial::isMother((array) $opBefore))
                             || (!in_array(strtoupper(trim((string) $fileNumber)), \App\Services\OpSerialRepairPlanner::files((array) $opBefore), true)
                                 && !DB::connection('sqlsrv')->table('mls_file_no')->where('full_file_number', $fileNumber)->where('source_pra_id', $recordId)->exists())) {
                             throw ValidationException::withMessages(['transactions' => 'The selected OP does not belong to this file.']);
+                        }
+                        // OP serial against the locked row: kept / generated when "no serial"
+                        // is ticked, a real one moving a system one to op_serial_generated_replaced.
+                        if (\App\Support\OpSerial::isMother(array_replace((array) $opBefore, $praData))) {
+                            $praData = array_merge($praData, app(\App\Services\OpSerialGenerator::class)->resolve(
+                                !empty($transaction['op_serial_none']),
+                                $transaction['op_serial_number'] ?? ($opBefore->op_serial_number ?? null),
+                                $opBefore,
+                                'transactions.op_serial_number'
+                            ));
                         }
                         $praData = app(\App\Services\OpSerialSourceResolver::class)->guard($praData, (array) $opBefore);
                         DB::connection('sqlsrv')->table(self::PRA_TABLE)
@@ -3947,9 +4365,29 @@ class PropertyRecordController extends Controller
                             'prop_id' => $propId,
                         ]);
                     } else {
-                        // Check for duplicate submissions (within last 2 minutes) to prevent network lag issues
+                        // Check for duplicate submissions (within last 2 minutes) to prevent network lag issues.
+                        // Rows inserted earlier in THIS request are other lines of the same form, never a
+                        // resubmit, and a different party means a different dealing. Production:
+                        // RES-2024-3464 lost its second Sale Agreement (no particulars, same placeholder
+                        // date) because the guard matched the first one saved a moment before.
                         $duplicateCheck = DB::connection('sqlsrv')->table($propertyTable)
                             ->where('created_at', '>=', now()->subMinutes(2))
+                            ->when(!empty($insertedThisRequest), function ($q) use ($insertedThisRequest) {
+                                return $q->whereNotIn('id', $insertedThisRequest);
+                            })
+                            ->where(function ($q) use ($propertyData) {
+                                foreach (['Grantor', 'Grantee', 'party_1', 'party_2'] as $partyCol) {
+                                    if (!array_key_exists($partyCol, $propertyData)) {
+                                        continue;
+                                    }
+                                    $party = trim((string) $propertyData[$partyCol]);
+                                    if ($party === '') {
+                                        $q->where(fn($w) => $w->whereNull($partyCol)->orWhereRaw("LTRIM(RTRIM([{$partyCol}])) = ''"));
+                                    } else {
+                                        $q->whereRaw("UPPER(LTRIM(RTRIM([{$partyCol}]))) = ?", [strtoupper($party)]);
+                                    }
+                                }
+                            })
                             ->where('transaction_type', $propertyData['transaction_type'])
                             ->where(function ($query) use ($mlsFNo, $kangisFileNo, $newKangisFileNo, $fileNumber) {
                                 $query->where('fileno', $fileNumber);
@@ -3992,6 +4430,7 @@ class PropertyRecordController extends Controller
                             ->insertGetId($propertyData);
 
                         $persistedRecords['created'][] = $newRecordId;
+                        $insertedThisRequest[] = $newRecordId;
 
                         \Log::info('Created property record', [
                             'id' => $newRecordId,
@@ -4078,6 +4517,28 @@ class PropertyRecordController extends Controller
             // against uncommitted state. Best-effort: the transactions are already
             // saved, so a failure here only costs the File Snapshot card.
             if ($response instanceof \Illuminate\Http\JsonResponse && $response->getStatusCode() === 200) {
+                // SLTR special case: a Sale Agreement and a CofO with no Transfer of Title
+                // between them get a system-generated one (App\Services\Sltr\SltrTotGenerator).
+                // Best-effort and after the commit: the captured rows are already saved.
+                if (\App\Services\Sltr\SltrTotGenerator::appliesTo($fileNumber)) {
+                    try {
+                        $totId = app(\App\Services\Sltr\SltrTotGenerator::class)->generate($fileNumber, Auth::id());
+                        if ($totId) {
+                            $payload = $response->getData(true);
+                            $payload['message'] = ($payload['message'] ?? '') . '. Transfer of Title (system generated) added between the Sale Agreement and the CofO';
+                            $payload['sltr_tot_id'] = $totId;
+                            // Listed on the "Transactions captured" card with the rest.
+                            foreach ($this->collectCapturedInstruments(['file_history_staging' => [$totId]]) as $instrument) {
+                                $instrument['instrument'] .= ' (system generated)';
+                                $payload['instruments'][] = $instrument;
+                            }
+                            $response->setData($payload);
+                        }
+                    } catch (\Throwable $e) {
+                        \Log::error('SLTR ToT generation failed', ['file_number' => $fileNumber, 'error' => $e->getMessage()]);
+                    }
+                }
+
                 $snapshot = $this->fileSnapshotService->captureByFileNumber(
                     $fileNumber,
                     \App\Models\FileSnapshot::EVENT_TRANSACTION_ADDED,
@@ -4093,6 +4554,14 @@ class PropertyRecordController extends Controller
 
             return $response;
 
+        } catch (ValidationException $e) {
+            // A refusal raised inside the save (an OP serial rule, an OP not on this file):
+            // the transaction has rolled back; report it as the field error it is.
+            return response()->json([
+                'success' => false,
+                'message' => collect($e->errors())->flatten()->first() ?: 'Validation failed',
+                'errors' => $e->errors(),
+            ], 422);
         } catch (\Exception $e) {
             \Log::error('Error storing property record from indexing:', [
                 'message' => $e->getMessage(),

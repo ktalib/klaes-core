@@ -17,6 +17,7 @@ use App\Models\PageTypingToolLog;
 use App\Models\Thumbnail;
 use App\Services\Edms\EdmsDocumentPathResolver;
 use App\Services\Edms\EdmsFileType;
+use App\Services\Edms\ScanSource;
 
 class PageTypingController extends Controller
 {
@@ -70,8 +71,11 @@ class PageTypingController extends Controller
                 'pending_count' => $this->getPendingPageTypingCount(),
                 'in_progress_count' => $this->getInProgressPageTypingCount(),
                 'completed_count' => $this->getCompletedPageTypingCount(),
-                'pagetype_more_count' => $this->getPageTypeMoreCount(),
+                // From the Cadastral sidebar (?cadastral=1): only open Cadastral cases' files.
+                'pagetype_more_count' => $this->getPageTypeMoreCount('', $request->boolean('cadastral') ? \App\Models\CadastralDept\CadastralCase::openIndexingIds() : null),
             ];
+
+            $sourceCounts = ScanSource::fileCounts();
 
             // Load pending files (files with scannings but no page typings)
             $pendingFiles = $this->getPendingFiles();
@@ -111,7 +115,8 @@ class PageTypingController extends Controller
                 'inProgressFiles',
                 'completedFiles',
                 'selectedFileIndexing',
-                'registries'
+                'registries',
+                'sourceCounts'
             ));
         } catch (Exception $e) {
             Log::error('Error loading page typing dashboard', [
@@ -181,16 +186,17 @@ class PageTypingController extends Controller
             $limit = $request->get('limit', 10);
             $page = $request->get('page', 1);
             $registry = $request->get('registry', '');
+            $source = (string) $request->get('source', '');
 
             switch ($status) {
                 case 'pending':
-                    $result = $this->getPendingFilesPaginated($search, $limit, $page, $registry);
+                    $result = $this->getPendingFilesPaginated($search, $limit, $page, $registry, $source);
                     break;
                 case 'in_progress':
-                    $result = $this->getInProgressFilesPaginated($search, $limit, $page, $registry);
+                    $result = $this->getInProgressFilesPaginated($search, $limit, $page, $registry, $source);
                     break;
                 case 'completed':
-                    $result = $this->getCompletedFilesPaginated($search, $limit, $page, $registry);
+                    $result = $this->getCompletedFilesPaginated($search, $limit, $page, $registry, $source);
                     break;
                 default:
                     $result = [
@@ -339,7 +345,7 @@ class PageTypingController extends Controller
     /**
      * Get pending files (files with scannings but no page typings) - Paginated
      */
-    private function getPendingFilesPaginated($search = '', $limit = 10, $page = 1, $registry = '')
+    private function getPendingFilesPaginated($search = '', $limit = 10, $page = 1, $registry = '', $source = '')
     {
         try {
             $query = FileIndexing::on('sqlsrv')
@@ -350,6 +356,9 @@ class PageTypingController extends Controller
             if ($registry) {
                 $query->where('registry', $registry);
             }
+
+            // Source tab: only files holding pages from that source.
+            ScanSource::applyToFiles($query, $source);
 
             if ($search) {
                 $query->where(function ($q) use ($search) {
@@ -394,7 +403,7 @@ class PageTypingController extends Controller
     /**
      * Get in-progress files (files with some page typings but not all pages typed) - Paginated
      */
-    private function getInProgressFilesPaginated($search = '', $limit = 10, $page = 1, $registry = '')
+    private function getInProgressFilesPaginated($search = '', $limit = 10, $page = 1, $registry = '', $source = '')
     {
         try {
             $query = FileIndexing::on('sqlsrv')
@@ -406,6 +415,9 @@ class PageTypingController extends Controller
             if ($registry) {
                 $query->where('registry', $registry);
             }
+
+            // Source tab: only files holding pages from that source.
+            ScanSource::applyToFiles($query, $source);
 
             if ($search) {
                 $query->where(function ($q) use ($search) {
@@ -454,7 +466,7 @@ class PageTypingController extends Controller
     /**
      * Get completed files (files where all pages are typed) - Paginated
      */
-    private function getCompletedFilesPaginated($search = '', $limit = 10, $page = 1, $registry = '')
+    private function getCompletedFilesPaginated($search = '', $limit = 10, $page = 1, $registry = '', $source = '')
     {
         try {
             $query = FileIndexing::on('sqlsrv')
@@ -465,6 +477,9 @@ class PageTypingController extends Controller
             if ($registry) {
                 $query->where('registry', $registry);
             }
+
+            // Source tab: only files holding pages from that source.
+            ScanSource::applyToFiles($query, $source);
 
             if ($search) {
                 $query->where(function ($q) use ($search) {
@@ -651,7 +666,7 @@ class PageTypingController extends Controller
     /**
      * Get PageType More count (files with is_updated = 1)
      */
-    private function getPageTypeMoreCount($registry = '')
+    private function getPageTypeMoreCount($registry = '', ?array $onlyIds = null)
     {
         try {
             // Check if is_updated column exists
@@ -666,6 +681,9 @@ class PageTypingController extends Controller
 
                 if ($registry) {
                     $query->where('registry', $registry);
+                }
+                if ($onlyIds !== null) {
+                    $query->whereIn('id', $onlyIds ?: [0]);
                 }
 
                 return $query->count();
@@ -711,6 +729,10 @@ class PageTypingController extends Controller
 
             if ($registry) {
                 $query->where('registry', $registry);
+            }
+            // From the Cadastral sidebar (?cadastral=1, 2026-10-20): only open Cadastral cases' files.
+            if ($request->boolean('cadastral')) {
+                $query->whereIn('id', \App\Models\CadastralDept\CadastralCase::openIndexingIds() ?: [0]);
             }
 
             // Apply search filter
@@ -1638,8 +1660,14 @@ class PageTypingController extends Controller
                 ];
             }
 
-            // Add "Other" option to each subtype group
+            // Add "Other" option to each subtype group - one only: a group that already has a
+            // real "Other"/"Others" subtype (PageSubType #42) gets no second one (user, 2026-11-17).
             foreach (array_keys($pageSubTypes) as $pageTypeId) {
+                $hasOwnOther = collect($pageSubTypes[$pageTypeId])
+                    ->contains(fn ($st) => preg_match('/^others?$/i', trim((string) $st['name'])));
+                if ($hasOwnOther) {
+                    continue;
+                }
                 $pageSubTypes[$pageTypeId][] = [
                     'id' => 'other',
                     'name' => 'Other (Specify)',

@@ -118,6 +118,8 @@
             <option value="KANGIS Registry">KANGIS Registry</option>
             <option value="SLTR Registry">SLTR Registry</option>
             <option value="ST Registry">ST Registry</option>
+            <option value="Deeds Registry">Deeds Registry</option>
+            <option value="Survey Registry">Survey Registry</option>
           </select>
           <p class="text-xs text-gray-500 mt-1">Pre-filtered to match your current file's registry by default</p>
         </div>
@@ -213,5 +215,7 @@
   </div>
 </div>
 
-<!-- Include Global File Number Modal for Reassignment -->
-@include('components.global-fileno-modal')
+{{-- The file picker is NOT included here: every page that includes this dialog
+     (pagetyping, scan_uploads, filearchive) includes components.global-fileno-modal
+     itself. A second copy duplicated every picker id, and the manual-entry Apply
+     read both previews, turning RES-2010-1539 into RES-2010-1539- (2026-10-21). --}}

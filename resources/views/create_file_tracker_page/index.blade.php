@@ -201,7 +201,7 @@
                         {{-- Hidden: Send File Search Request is now handled elsewhere (Quick Search / SCB flow).
                         @unless($isKangisCtx)
                         <button type="button" class="js-fr-open inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-blue-600 border border-blue-600 hover:bg-blue-700 transition-all"
-                            title="Send a File Request to SCB Monitors">
+                            title="Send a File Request to Registry Monitors">
                             <i data-lucide="send" class="h-3.5 w-3.5"></i>
                             Send File Search Request
                         </button>
@@ -696,6 +696,11 @@
                                                             (Origin)</p>
                                                     </div>
                                                 </div>
+
+                                                {{-- Block-indexed file (Land Block / KANGIS Block): tracked under its Block ID; the
+                                                     operator ticks the block's files that are moving (user, 2026-11-18).
+                                                     Filled by loadBlockGroupPanel() in partials/js.blade.php. --}}
+                                                <div id="block-group-panel" class="hidden"></div>
 
                                                 {{-- File No / Tracking ID notices — kept in one shared row so the three
                                                      columns above stay the same height instead of File No's stacked
@@ -1374,6 +1379,17 @@
                                                             </select>
                                                         @endif
                                                     </div>
+                                                    {{-- Unit inside the receiving office's department: optional, Other until it is added in
+                                                         Configurable Entities > Units (CR 30102026 item 34; user 2026-11-02). --}}
+                                                    @php $cftUnits = \App\Services\FileTracking\FileMovementUnits::active()->map(fn ($u) => ['id' => (int) $u->id, 'department' => $u->department, 'name' => $u->name])->values(); @endphp
+                                                    <div id="receiving-unit-group" class="space-y-2" data-units='@json($cftUnits)'>
+                                                        <label for="receiving-unit" class="block text-sm font-medium text-gray-700">Requester Unit <span class="font-normal text-gray-400">(optional)</span></label>
+                                                        <select id="receiving-unit" disabled class="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-white disabled:bg-gray-50 disabled:text-gray-400">
+                                                            <option value="">— Select the department first —</option>
+                                                        </select>
+                                                        <input type="text" id="receiving-unit-other" maxlength="150" placeholder="Specify the unit *"
+                                                            class="hidden block w-full px-3 py-2 border border-red-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                                                    </div>
                                                     <div id="receiving-officer-group" class="space-y-2 @if(($module ?? '') === 'new_kangis') hidden @endif" @if(($module ?? '') === 'new_kangis') aria-hidden="true" @endif>
                                                         <label for="receiving-officer"
                                                             class="block text-sm font-medium text-gray-700">File Requester *</label>
@@ -1975,6 +1991,9 @@
                                                             class="w-full px-2 py-1.5 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
                                                             <option value="">All</option>
                                                             <option value="MANUAL">In-transit</option>
+                                                            @if(($module ?? '') === '')
+                                                            <option value="DIIT">DIIT</option>
+                                                            @endif
                                                             <option value="SUBMITTED">Submitted Request</option>
                                                         </select>
                                                     </div>
@@ -2114,6 +2133,17 @@
                                                 <span id="in-transit-count"
                                                     class="ml-0.5 inline-flex items-center px-1.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 border border-amber-200">0</span>
                                             </button>
+                                            @if(($module ?? '') === '')
+                                            {{-- DIIT: commissioned files not yet logged out (Land file log only). --}}
+                                            <button id="tab-diit"
+                                                class="main-tab inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-gray-200 px-3 py-1 text-xs font-medium text-gray-600 hover:bg-gray-50"
+                                                data-request-type-tab="DIIT" title="Default In-process In-transit Tracking">
+                                                <i data-lucide="stamp" class="h-3.5 w-3.5"></i>
+                                                DIIT
+                                                <span id="diit-count"
+                                                    class="ml-0.5 inline-flex items-center px-1.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800 border border-green-200">0</span>
+                                            </button>
+                                            @endif
                                             <button id="tab-submitted-request"
                                                 class="main-tab inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-gray-200 px-3 py-1 text-xs font-medium text-gray-600 hover:bg-gray-50"
                                                 data-request-type-tab="SUBMITTED">

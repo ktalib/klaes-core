@@ -175,6 +175,7 @@ document.addEventListener('DOMContentLoaded', function() {
         var t=document.getElementById('subGroupPanelTitle');
         var s=document.getElementById('subGroupPanelSubtitle');
         if(t)t.textContent=prefixMode?'Sub Prefix Shelf/Rack Assignment':'Sub Group Shelf/Rack Assignment';
+        var rh=document.getElementById('subGroupRangeHeading');if(rh)rh.textContent=prefixMode?'Sub Prefix range':'Sub Group range';
         if(s)s.textContent=prefixMode
             ?'Each row holds the files of one loaded sub prefix. Assign its shelf/rack below.'
             :'Each sub group holds a serial slice of the loaded files. Assign its shelf/rack below.';
@@ -837,6 +838,69 @@ document.addEventListener('DOMContentLoaded', function() {
 
     var subGroupToggle=document.getElementById('subGroupToggle');
     var subGroupCountInput=document.getElementById('subGroupCountInput');
+
+    // ---- Ranges (user, 2026-12-01): type From / To instead of picking one by one ----
+    // A typed bound is read as a number, so 1, 01 and 001 are the same batch.
+    function readRange(fromId,toId){
+        var f=(document.getElementById(fromId)||{}).value||'',t=(document.getElementById(toId)||{}).value||'';
+        f=f.trim();t=t.trim();if(t==='')t=f;
+        if(!/^\d+$/.test(f)||!/^\d+$/.test(t))return null;
+        var a=parseInt(f,10),b=parseInt(t,10);
+        return a<=b?{from:a,to:b}:{from:b,to:a};
+    }
+    function inRange(v,r){
+        var s=(v===null||v===undefined)?'':String(v).trim();
+        return /^\d+$/.test(s)&&parseInt(s,10)>=r.from&&parseInt(s,10)<=r.to;
+    }
+    function addSubPrefixRange(){
+        var sel=document.getElementById('sltrSubPrefixSelect'),msg=document.getElementById('sltrSubPrefixRangeMsg');
+        if(!sel)return;
+        var r=readRange('sltrSubPrefixFrom','sltrSubPrefixTo');
+        if(!r){if(msg){msg.textContent='Type the range as numbers, e.g. 001 to 050.';msg.className='mt-1 text-xs text-red-600';}return;}
+        var added=0,found=0;
+        Array.prototype.forEach.call(sel.options,function(o){
+            if(inRange(o.value,r)){found++;if(!o.selected){o.selected=true;added++;}}
+        });
+        if(typeof jQuery!=='undefined'&&jQuery.fn.select2&&jQuery(sel).data('select2'))jQuery(sel).trigger('change');
+        else sel.dispatchEvent(new Event('change'));
+        if(msg){
+            msg.textContent=found?(added+' sub prefix'+(added===1?'':'es')+' added ('+found+' in the range).'):'No sub prefix in that range.';
+            msg.className='mt-1 text-xs '+(found?'text-green-700':'text-red-600');
+        }
+    }
+    var spRangeBtn=document.getElementById('sltrSubPrefixRangeBtn');
+    if(spRangeBtn)spRangeBtn.addEventListener('click',addSubPrefixRange);
+    ['sltrSubPrefixFrom','sltrSubPrefixTo'].forEach(function(id){
+        var el=document.getElementById(id);
+        if(el)el.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();addSubPrefixRange();}});
+    });
+
+    (function initSubGroupRangeBar(){
+        var r1=document.getElementById('sgRangeRack'),r2=document.getElementById('sgRangeRack2'),sh=document.getElementById('sgRangeShelf');
+        if(!r1||!r2||!sh)return;
+        var h='',h2='<option value="">None</option>',h3='';
+        for(var c=65;c<=90;c++){var L=String.fromCharCode(c);h+='<option value="'+L+'">'+L+'</option>';h2+='<option value="'+L+'">'+L+'</option>';}
+        for(var i=1;i<=100;i++){h3+='<option value="'+i+'">'+i+'</option>';}
+        r1.innerHTML=h;r2.innerHTML=h2;sh.innerHTML=h3;
+        var btn=document.getElementById('sgRangeApply');
+        if(!btn)return;
+        btn.addEventListener('click',function(){
+            var msg=document.getElementById('sgRangeMsg');
+            var r=readRange('sgRangeFrom','sgRangeTo');
+            if(!r){if(msg){msg.textContent='Type the range as numbers.';msg.className='text-xs text-red-600';}return;}
+            var prefixMode=groupMode()==='prefix',n=0;
+            state.subGroups.forEach(function(g){
+                if(!inRange(prefixMode?g.subPrefix:g.index,r))return;
+                g.rackPrimary=r1.value;g.rackSecondary=r2.value;g.shelfNumber=sh.value;
+                g.fullLabel=buildSubGroupLabel(g);n++;
+            });
+            if(msg){
+                msg.textContent=n?(n+' row'+(n===1?'':'s')+' set to '+(r1.value+r2.value+sh.value)+'.'):'No loaded row in that range.';
+                msg.className='text-xs '+(n?'text-green-700':'text-red-600');
+            }
+            if(n){renderSubGroupPanel();resetPreparedState();renderFileList();updateCounts();}
+        });
+    })();
 
     // ---- Assign Shelves per Sub Prefix ----
     function updateAssignSubPrefixBtn() {

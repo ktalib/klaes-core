@@ -71,6 +71,11 @@
                 <span class="form-label">File Title:</span>
                 <span class="form-value font-semibold" id="file-title-value"></span>
               </div>
+              {{-- Other land files recertified from the same KANGIS file (not shown in the timeline). --}}
+              <div class="form-row hidden" id="kangis-siblings-row">
+                <span class="form-label">Same KANGIS File Also Recertified To:</span>
+                <span class="form-value text-sm" id="kangis-siblings-value"></span>
+              </div>
               <div class="form-row">
                 <span class="form-label">Plot No:</span>
                 <span class="form-value" id="plot-no-value"></span>
@@ -114,6 +119,12 @@
                 <span class="form-value">
                   <span id="commencement-date-value"></span>
                   <span id="commencement-date-source-badge" class="source-badge" style="display:none; margin-left:0.35rem;"></span>
+                  {{-- Opens the Residual Term card below the timeline: the date is not
+                       always on a grant record (a Re-grant runs from the date in its
+                       approval), so the operator can set it from the application. --}}
+                  <button type="button" id="edit-commencement-date-btn" class="ml-1 inline-flex items-center justify-center rounded p-0.5 text-blue-700 hover:bg-blue-100" title="Edit commencement date" aria-label="Edit commencement date">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+                  </button>
                 </span>
               </div>
               <div class="form-row">
@@ -1072,8 +1083,10 @@
           <form id="edit-file-info-form" class="px-6 py-5 space-y-4" onsubmit="return false;">
             <input type="hidden" id="edit-file-info-file-number">
             <div>
-              <label class="block text-xs font-medium text-gray-700 mb-1">File Title <span class="text-red-500">*</span></label>
-              <input type="text" id="edit-file-info-title" maxlength="255" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500" placeholder="File title / current holder">
+              {{-- File Title is shown for reference only: it is not editable from Legal Search (user, 2026-11-16). --}}
+              <label class="block text-xs font-medium text-gray-700 mb-1">File Title</label>
+              <input type="text" id="edit-file-info-title" readonly disabled tabindex="-1" aria-readonly="true" class="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-gray-100 text-gray-600 cursor-not-allowed" placeholder="File title / current holder">
+              <p class="mt-1 text-xs text-gray-500">File Title cannot be edited here.</p>
             </div>
             <div class="grid grid-cols-2 gap-4">
               <div>
@@ -1120,6 +1133,7 @@
                   <option value="">Select District</option>
                   @isset($districtOptions)
                     @foreach ($districtOptions as $d)
+                        @continue(in_array(strtolower(trim((string) $d)), ['other', 'others'], true))
                       <option value="{{ $d }}">{{ $d }}</option>
                     @endforeach
                   @endisset
@@ -1294,7 +1308,6 @@
             file_number: document.getElementById('edit-file-info-file-number').value.trim(),
             kangis_file_no: panelValue('kangis-file-number-value'),
             new_kangis_file_no: panelValue('new-kangis-file-number-value'),
-            file_title: document.getElementById('edit-file-info-title').value.trim(),
             plot_no: document.getElementById('edit-file-info-plot-no').value.trim(),
             size: document.getElementById('edit-file-info-size').value.trim(),
             tp_no: lookupValue('edit-file-info-tpno'),
@@ -1303,12 +1316,6 @@
             land_use: document.getElementById('edit-file-info-land-use').value.trim(),
             term: document.getElementById('edit-file-info-term').value.trim(),
           };
-
-          if (!payload.file_title) {
-            errorEl.textContent = 'File Title is required.';
-            errorEl.classList.remove('hidden');
-            return;
-          }
 
           saveBtn.disabled = true;
           var originalLabel = saveBtn.textContent;

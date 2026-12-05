@@ -31,7 +31,7 @@
                 <tr><td class="label">Requested At</td><td>{{ optional($fr->created_at)->format('d/m/Y H:i') }}</td></tr>
             </table>
 
-            <p class="footer">You're receiving this because you are an SCB Monitor (file searcher).<br>
+            <p class="footer">You're receiving this because you are an Registry Monitor (file searcher).<br>
             Kano State Ministry of Land &amp; Physical Planning — KLAES File Tracking.</p>
         </div>
     </div>

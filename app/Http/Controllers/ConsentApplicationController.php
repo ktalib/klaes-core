@@ -33,7 +33,10 @@ class ConsentApplicationController extends Controller
         $landUseTypes = LandUseType::query()->where('is_active', 1)->orderBy('name')->get(['id', 'name']);
         $purposes = Purpose::query()->orderBy('name')->get(['id', 'landuseid', 'name']);
 
-        return view('consent_applications.index', compact('applications', 'states', 'lgas', 'districts', 'streetNames', 'landUseTypes', 'purposes'));
+        // Registration particulars of the instrument each consent was registered as.
+        $registrations = app(\App\Services\DeedsRegistrationLookup::class)->forConsents($applications);
+
+        return view('consent_applications.index', compact('applications', 'states', 'lgas', 'districts', 'streetNames', 'landUseTypes', 'purposes', 'registrations'));
     }
 
     /**
@@ -114,6 +117,29 @@ class ConsentApplicationController extends Controller
      * validated, matching what ValuationReportController stores. A backfilled
      * number is already canonical and passes through untouched.
      */
+    /**
+     * The consideration is required on every consent, create and edit alike.
+     *
+     * The letter works out the registration fee and the stamp duty from it,
+     * so a consent saved without one printed blank fee lines and "Zero Naira
+     * Only" (RES-2009-1278, 2026-10-22). The form field is readonly until the
+     * pencil unlocks it, and browsers skip `required` on readonly inputs, so
+     * this is the check that actually holds.
+     */
+    private function considerationRules(): array
+    {
+        return [
+            'required',
+            'string',
+            function ($attribute, $value, $fail) {
+                $digits = preg_replace('/[^0-9.]/', '', (string) $value);
+                if (str_starts_with(trim((string) $value), '-') || $digits === '' || !is_numeric($digits) || (float) $digits <= 0) {
+                    $fail('Enter the consideration (amount in figures) as an amount greater than zero.');
+                }
+            },
+        ];
+    }
+
     private function normalizeApplicantPhone(Request $request): void
     {
         if ($request->filled('applicant_phone')) {
@@ -266,7 +292,8 @@ class ConsentApplicationController extends Controller
             'applicant_address' => 'required|string',
             // The composed address alone cannot be checked for completeness,
             // so the parts that must be present are validated individually.
-            'applicant_house_no' => 'required|string|max:120',
+            // Optional: not every applicant address has a house number (Deeds, 2026-10-22).
+            'applicant_house_no' => 'nullable|string|max:120',
             'applicant_lga' => 'required|string|max:120',
             'applicant_state' => 'required|string|max:120',
             'party_name' => 'required|string',
@@ -275,7 +302,7 @@ class ConsentApplicationController extends Controller
             'application_date' => $applicationDateRule,
             'application_submitted_date' => 'nullable|date',
             'application_type' => 'nullable|string|max:120',
-            'consideration' => 'nullable|string',
+            'consideration' => $this->considerationRules(),
             'consideration_words' => 'nullable|string',
             'right_of_occupancy_number' => 'nullable|string|max:120',
             'right_of_occupancy_landuse' => 'nullable|string|max:120',
@@ -530,12 +557,8 @@ class ConsentApplicationController extends Controller
 
         $application = ConsentApplication::findOrFail($id);
 
-        if ($application->print_count > 0) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Cannot edit an application that has already been printed.'
-            ], 403);
-        }
+        // A printed consent stays editable (Deeds, 2026-10-08); the next print
+        // carries the edit.
 
         $this->applyTransactionType($request, false);
 
@@ -547,7 +570,8 @@ class ConsentApplicationController extends Controller
             'applicant_address' => 'required|string',
             // The composed address alone cannot be checked for completeness,
             // so the parts that must be present are validated individually.
-            'applicant_house_no' => 'required|string|max:120',
+            // Optional: not every applicant address has a house number (Deeds, 2026-10-22).
+            'applicant_house_no' => 'nullable|string|max:120',
             'applicant_lga' => 'required|string|max:120',
             'applicant_state' => 'required|string|max:120',
             'party_name' => 'required|string',
@@ -556,7 +580,7 @@ class ConsentApplicationController extends Controller
             'application_date' => $applicationDateRule,
             'application_submitted_date' => 'nullable|date',
             'application_type' => 'nullable|string|max:120',
-            'consideration' => 'nullable|string',
+            'consideration' => $this->considerationRules(),
             'consideration_words' => 'nullable|string',
             'right_of_occupancy_number' => 'nullable|string|max:120',
             'right_of_occupancy_landuse' => 'nullable|string|max:120',
@@ -763,7 +787,7 @@ class ConsentApplicationController extends Controller
 
         $rateAudit = $this->rateAudit($rates, $profile);
 
-        if ($basis > 0) {
+        if ($basis > 0 || ConsentBillCalculator::hasFixedFees($type)) {
             $bill = $calculator->compute($basis, $type, $rates);
 
             $columns += [
@@ -834,9 +858,17 @@ class ConsentApplicationController extends Controller
             array_pop($parts);
         }
 
-        // Street is [0] and district is [1]. Counting back from the end instead
-        // would return the LGA whenever one was captured.
-        return count($parts) >= 2 ? ($parts[1] ?: null) : null;
+        // Since 2026-12-01 the description is "<district>, <lga>, <state> State." (no street or plot): the
+        // district leads when it is one of the listed districts.
+        $rest = array_values(array_filter($parts, fn($p) => !preg_match('/^plot\b/i', $p)));
+        if ($rest && count($rest) <= 2 && DB::connection('sqlsrv')->table('districts')
+                ->whereRaw('LOWER(name) = ?', [mb_strtolower($rest[0])])->exists()) {
+            return $rest[0];
+        }
+
+        // Older ones: street is [0] and district is [1], not counting a "Plot ..." part (which was read as
+        // the district). Counting back from the end instead would return the LGA whenever one was captured.
+        return count($rest) >= 2 ? ($rest[1] ?: null) : null;
     }
 
     /**
@@ -899,14 +931,17 @@ class ConsentApplicationController extends Controller
 
         // With neither a valuation nor a manual figure there is nothing to bill.
         // Everything stays null rather than being stored as a ₦0.00 assessment.
+        // A flat-fee type (Gift) is the exception: its bill needs no valuation.
+        $flatFee = ConsentBillCalculator::hasFixedFees($transactionType);
         if ((!$bill['has_valuation'] || $bill['valuation_amount'] <= 0)
-            && $overrides === [] && $basis === null) {
+            && $overrides === [] && $basis === null && !$flatFee) {
             return $nulled;
         }
 
         $columns = [
             'valuation_report_id' => $bill['valuation_report_id'],
-            'valuation_amount' => $bill['valuation_amount'],
+            // A flat-fee bill raised without a valuation records no assessed amount.
+            'valuation_amount' => ($bill['has_valuation'] || $basis !== null) ? $bill['valuation_amount'] : null,
             'cgt_rate' => $bill['cgt_rate'],
             'cgt_amount' => $bill['cgt_amount'],
             'stamp_duty_rate' => $bill['stamp_duty_rate'],
@@ -1173,30 +1208,31 @@ class ConsentApplicationController extends Controller
         }
 
         $clean = fn($value) => trim((string) $value);
+        // "Other" is the dropdown's placeholder, not a place: a report saved with it (RES-1995-891, town_city
+        // "Other") put it into the hidden Location of RofO select, whose hidden "specify" box then became
+        // required and blocked Create with no message (deeds complaint, 2026-12-01).
+        $place = fn($value) => strcasecmp($clean($value), 'Other') === 0 ? '' : $clean($value);
 
-        // Composed the way the consent wizard composes its own property line,
-        // so a prefilled description and a typed one read the same.
+        // Composed the way the consent wizard composes its own property line, so a prefilled description
+        // and a typed one read the same: District, LGA, State only (user, 2026-12-01). A valuation report
+        // carries no state; its properties are in Kano.
         $propertyParts = array_values(array_filter([
-            $clean($report->property_no),
-            $clean($report->plot_no) !== '' ? 'Plot ' . $clean($report->plot_no) : '',
-            $clean($report->street_name),
-            $clean($report->estate_quarters),
-            $clean($report->town_city),
-            $clean($report->lga),
+            $place($report->town_city),
+            $place($report->lga),
         ], fn($part) => $part !== ''));
 
         $propertyDescription = $propertyParts !== []
-            ? implode(', ', $propertyParts) . '.'
+            ? implode(', ', $propertyParts) . ', Kano State.'
             : '';
 
         return array_filter([
             'applicant_name' => $clean($report->full_name),
             'applicant_address' => $clean($report->address),
             'applicant_phone' => $clean($report->phone),
-            'applicant_lga' => $clean($report->lga),
+            'applicant_lga' => $place($report->lga),
             'property_description' => $propertyDescription,
             'purpose_of_right_of_occupancy' => $clean($report->land_use_purpose),
-            'location_of_right_of_occupancy' => $clean($report->town_city),
+            'location_of_right_of_occupancy' => $place($report->town_city),
             // current_use is deliberately NOT mapped to stage_of_development:
             // it holds a use type ("COMMERCIAL"), not how far the property is
             // built, so it would fill that field with the wrong kind of answer.
@@ -1523,15 +1559,23 @@ class ConsentApplicationController extends Controller
                 'stamp_duty' => $application->stamp_duty_rate !== null ? (float) $application->stamp_duty_rate : null,
             ], fn($rate) => $rate !== null));
 
+            $flat = ConsentBillCalculator::hasFixedFees($application->transaction_type);
             $fees = [
                 'registration_rate' => (float) $bill['registration_rate'],
-                'registration_fee' => $basis > 0 ? $bill['registration_fee'] : null,
+                'registration_fee' => ($basis > 0 || $flat) ? $bill['registration_fee'] : null,
                 'processing_fee' => $bill['processing_fee'],
-                'total' => $basis > 0 ? $bill['bill_total'] : null,
+                'total' => ($basis > 0 || $flat) ? $bill['bill_total'] : null,
                 'stamp_duty_rate' => (float) $bill['stamp_duty_rate'],
-                'stamp_duty_amount' => $basis > 0 ? $bill['stamp_duty_amount'] : null,
+                'stamp_duty_amount' => ($basis > 0 || $flat) ? $bill['stamp_duty_amount'] : null,
             ];
         }
+
+        // A flat line prints without a percentage (Gift). Judged from the saved
+        // rate: a bill issued at a percentage before the flat fee existed keeps
+        // its "(5%)" label on reprint.
+        $fixed = ConsentBillCalculator::fixedLines($application->transaction_type);
+        $fees['registration_fixed'] = $fixed['registration'] && (float) $fees['registration_rate'] == 0.0;
+        $fees['stamp_duty_fixed'] = $fixed['stamp_duty'] && (float) $fees['stamp_duty_rate'] == 0.0;
 
         $payee = $application->stamp_duty_payee ?: ($profile['payee'] ?? 'KIRS');
 

@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\View;
 use Laravel\Sanctum\Sanctum;
 use Symfony\Component\Mailer\Transport\Dsn;
 use Symfony\Component\Mailer\Transport\Smtp\EsmtpTransportFactory;
@@ -21,6 +22,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register()
     {
+        $this->app->scoped(\App\Services\SurveyorPortalSettings::class);
+
         // Default In-process In-transit Tracking. Shared for the whole request so
         // the commissioning register is read once per page (the list endpoint primes
         // it) instead of once per row by every caller — the location resolver and
@@ -57,6 +60,26 @@ class AppServiceProvider extends ServiceProvider
         Sanctum::usePersonalAccessTokenModel(\App\Models\PersonalAccessToken::class);
 
         $this->registerPermissionDirectives();
+
+        View::composer('surveyor_portal.*', function ($view) {
+            $view->with('portalSettings', app(\App\Services\SurveyorPortalSettings::class)->values());
+        });
+
+        // File-tracking notifications are mirrored to the KLAES FTM app as push notifications.
+        \App\Models\Notification::observe(\App\Observers\NotificationPushObserver::class);
+
+        // A map user's own survey version is made by KLAES (CR 02122026 item 11, user 2026-12-03): a staff user given a
+        // map role, or a portal account made active. After the save commits, so a rolled-back save makes none.
+        \App\Models\User::saved(function ($u) {
+            if ($u->wasRecentlyCreated || $u->wasChanged(['assign_role', 'is_active'])) {
+                \Illuminate\Support\Facades\DB::connection('sqlsrv')->afterCommit(fn () => \App\Services\Survey\Gdb\AutoVersions::ensureQuietly($u));
+            }
+        });
+        \App\Models\Survey\SurveyorPortalAccount::saved(function ($a) {
+            if ($a->wasRecentlyCreated || $a->wasChanged('status')) {
+                \Illuminate\Support\Facades\DB::connection('sqlsrv')->afterCommit(fn () => \App\Services\Survey\Gdb\AutoVersions::ensureQuietly($a));
+            }
+        });
 
         // Only set default string length for MySQL connections
         if (config('database.default') === 'mysql') {
@@ -103,7 +126,8 @@ class AppServiceProvider extends ServiceProvider
     /**
      * Blade directives for the module permission gate.
      *
-     *   @canDo('Survey - Records', 'create') ... @elsecanDo ... @endcanDo
+     *   @canDo('Survey - Records', 'create') ... @else ... @endcanDo
+     *   (the bare else-form of the directive is an else-IF and needs arguments; with none it throws)
      *   @canAnyDo('Survey - Records', ['create', 'edit']) ... @endcanAnyDo
      *
      * Hiding a control is only half of a permission — every place these wrap a button, the
@@ -118,6 +142,11 @@ class AppServiceProvider extends ServiceProvider
     {
         Blade::if('canDo', function (string $module, string $action = 'view') {
             return auth()->check() && auth()->user()->canDo($module, $action);
+        });
+
+        // Cadastral Department: Cad - Records or any Cadastral desk role (2026-10-15).
+        Blade::if('cadCan', function (string $action = 'view', ?string $desk = null) {
+            return \App\Services\CadastralDept\DeskAccess::can(auth()->user(), $action, $desk);
         });
 
         Blade::if('canAnyDo', function (string $module, $actions) {

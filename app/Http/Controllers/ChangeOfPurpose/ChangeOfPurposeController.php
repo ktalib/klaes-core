@@ -32,6 +32,15 @@ class ChangeOfPurposeController extends Controller
         'IND' => 'Industrial',
         'AGR' => 'Agricultural',
         'MIX' => 'Mixed Use',
+        // Label lookups only: other spellings stored on older rows ("AG" as a
+        // purpose, "COM" as a current use) still resolve to the full name.
+        'AG'           => 'Agricultural',
+        'AGRIC'        => 'Agricultural',
+        'MIXED'        => 'Mixed Use',
+        'RESIDENTIAL'  => 'Residential',
+        'COMMERCIAL'   => 'Commercial',
+        'INDUSTRIAL'   => 'Industrial',
+        'AGRICULTURAL' => 'Agricultural',
     ];
 
     /**
@@ -81,6 +90,15 @@ class ChangeOfPurposeController extends Controller
             ->limit($limit)
             ->get();
 
+        // "Created By": captured_by holds the user id of whoever raised the application.
+        $creatorIds = $pendingRecords->concat($approvedRecords)->pluck('captured_by')
+            ->filter(fn ($id) => is_numeric($id))->map(fn ($id) => (int) $id)->unique()->values();
+        $creatorNames = $creatorIds->isEmpty() ? [] : DB::connection('sqlsrv')->table('users')
+            ->whereIn('id', $creatorIds->all())
+            ->get(['id', 'first_name', 'last_name', 'email'])
+            ->mapWithKeys(fn ($u) => [$u->id => trim($u->first_name . ' ' . $u->last_name) ?: $u->email])
+            ->all();
+
         $states = DB::connection('sqlsrv')->table('States')->orderBy('StateName')->get();
         $lgas = DB::connection('sqlsrv')->table('lgas')->where('is_active', 1)->orderBy('name')->get();
         $districts = DB::connection('sqlsrv')->table('districts')->where('is_active', 1)->orderBy('name')->get();
@@ -106,7 +124,8 @@ class ChangeOfPurposeController extends Controller
             'lgas',
             'districts',
             'streetNames',
-            'stats'
+            'stats',
+            'creatorNames'
         ) + ['landUseOptions' => self::LAND_USE_OPTIONS]);
     }
 
@@ -119,7 +138,7 @@ class ChangeOfPurposeController extends Controller
 
             ->findOrFail($id);
 
-        return response()->json(['success' => true, 'data' => $record]);
+        return response()->json(['success' => true, 'data' => app(\App\Services\ChangeOfPurposeDetails::class)->application($record)]);
     }
 
     /**
@@ -152,7 +171,7 @@ class ChangeOfPurposeController extends Controller
 
         // Which sidebar raised this. Both open the same register, and until this
         // column existed only the page title knew the difference.
-        $data['source_module'] = \App\Support\ParcelUpdateSource::fromRequest($request);
+        $data['source_module'] = $request->query('mode') === 'land' ? 'land' : 'deeds';
 
         // A file already carrying a live application must not take a second one:
         // both would try to retire it.
@@ -174,6 +193,14 @@ class ChangeOfPurposeController extends Controller
                 'message' => 'A Change of Purpose is already in progress for ' . $data['file_no'] . '.',
             ], 422);
         }
+
+        if ($same = $this->sameUseAndPurpose($data['file_no'], $data['purpose'] ?? '', $data['new_purpose'] ?? null)) {
+            return $same;
+        }
+
+        // "File Already Decommissioned Before" — read from the records, not chosen.
+        $data['previously_decommissioned'] = app(\App\Services\PlotWorkflowService::class)
+            ->decommissionedBeforeAnswer([$data['file_no'] ?? null]);
 
         $record = ChangeOfPurposeApplication::create($data);
 
@@ -221,6 +248,25 @@ class ChangeOfPurposeController extends Controller
     }
 
     /**
+     * The menu steps run in order: KAMMA / Physical Planning approval, then the
+     * application, then the recommendation, then the decision. Returns the refusal
+     * for the first step still missing before $step, or null when it may proceed.
+     */
+    private function stepBlocked(ChangeOfPurposeApplication $record, string $step): ?JsonResponse
+    {
+        $order = ['application', 'recommendation', 'decision'];
+        $missing = null;
+        if (strcasecmp(trim((string) ($record->knupda_status ?? '')), 'Approved') !== 0) {
+            $missing = 'KAMMA / Physical Planning must approve this application first.';
+        } elseif (array_search($step, $order) > 0 && !$record->application_generated_at) {
+            $missing = 'Generate the application first.';
+        } elseif (array_search($step, $order) > 1 && !$record->recommendation_generated_at) {
+            $missing = 'Generate the recommendation first.';
+        }
+        return $missing ? response()->json(['success' => false, 'message' => $missing], 422) : null;
+    }
+
+    /**
      * Approve a pending application.
      */
     public function approve(int $id): JsonResponse
@@ -228,6 +274,8 @@ class ChangeOfPurposeController extends Controller
         $record = ChangeOfPurposeApplication::query()
 
             ->findOrFail($id);
+
+        if ($blocked = $this->stepBlocked($record, 'decision')) return $blocked;
 
         $record->update([
             'status' => ChangeOfPurposeApplication::STATUS_APPROVED,
@@ -260,6 +308,8 @@ class ChangeOfPurposeController extends Controller
         $record = ChangeOfPurposeApplication::query()
 
             ->findOrFail($id);
+
+        if ($blocked = $this->stepBlocked($record, 'decision')) return $blocked;
 
         $reason = trim((string) $request->input('reason', ''));
 
@@ -331,6 +381,7 @@ class ChangeOfPurposeController extends Controller
     {
         $record = ChangeOfPurposeApplication::query()
             ->where('status', ChangeOfPurposeApplication::STATUS_APPROVED)
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
             ->findOrFail($id);
 
         $newFileNo = trim((string) $request->input('new_file_no', ''));
@@ -370,25 +421,25 @@ class ChangeOfPurposeController extends Controller
             'purpose_id'      => 'nullable|integer',
         ]);
 
+        // Where the new files go next, from the summary card. Handed on to the batch
+        // engine, which opens their tracking exactly as for any other batch.
+        $meta += $request->only(ChangeOfPurposeBatchCommitService::DESTINATION_FIELDS);
+
+        $application = ChangeOfPurposeApplication::findOrFail($id);
+        if ((int) ($application->is_deleted ?? 0) === 1) {
+            return response()->json(['success' => false, 'message' => 'This Change of Purpose application has been deleted.'], 422);
+        }
+
         try {
             $result = app(ChangeOfPurposeBatchCommitService::class)
-                ->commit(ChangeOfPurposeApplication::findOrFail($id), $meta);
+                ->commit($application, $meta);
         } catch (\Throwable $e) {
             return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         }
 
-        $done = count($result['commissioned']);
-
-        // A partial run is reported as a failure with what it managed, so the officer
-        // is never told "done" over a batch that stopped halfway.
-        if (!empty($result['failed'])) {
-            return response()->json([
-                'success' => false,
-                'message' => "Commissioned {$done} plot(s), then stopped at {$result['failed']['file_no']}: "
-                    . $result['failed']['message'],
-                'result'  => $result,
-            ], 422);
-        }
+        // The service runs one batch and throws on failure, so reaching here means
+        // every plot was issued a number.
+        $done = count($result['files']);
 
         return response()->json([
             'success' => true,
@@ -419,7 +470,15 @@ class ChangeOfPurposeController extends Controller
         }
 
         $data = $validator->validated();
+
+        if (array_key_exists('new_purpose', $data)
+            && ($same = $this->sameUseAndPurpose($data['file_no'] ?? $record->file_no, $record->purpose ?? '', $data['new_purpose']))) {
+            return $same;
+        }
+
         $data['updated_by'] = Auth::id();
+        $data['previously_decommissioned'] = app(\App\Services\PlotWorkflowService::class)
+            ->decommissionedBeforeAnswer([$data['file_no'] ?? $record->file_no]);
         $record->update($data);
 
         return response()->json(['success' => true, 'message' => 'Record updated.', 'data' => $record->fresh()]);
@@ -470,7 +529,7 @@ class ChangeOfPurposeController extends Controller
         $indexing = $conn->table('file_indexings')
             ->where('file_number', $fileNo)
             ->orderByDesc('id')
-            ->first(['phone', 'residence_address']);
+            ->first();
 
         if ($indexing) {
             $phone   = $take($indexing->phone);
@@ -528,6 +587,8 @@ class ChangeOfPurposeController extends Controller
                 'phone'   => $phone,
                 'address' => $address,
                 'source'  => $from,
+                'property' => \App\Services\ChangeOfPurposeDetails::indexingFields((array) $indexing),
+                'current_purpose' => \App\Services\ChangeOfPurposeDetails::currentPurpose($fileNo),
             ],
         ]);
     }
@@ -589,11 +650,16 @@ class ChangeOfPurposeController extends Controller
             ->limit($limit)
             ->get();
 
+        // Land FC asks for land files only (Change Request 02122026 item 1).
+        if ($request->boolean('land_only')) {
+            $results = $results->filter(fn ($record) => \App\Support\LandFile::is($record->file_no))->values();
+        }
+
         // The modal needs to know how many numbers choosing this will mint, so the
         // count travels with the row rather than being looked up again.
         $results->each(fn ($record) => $record->setAttribute('plot_count', $record->plotCount()));
 
-        return response()->json(['success' => true, 'data' => $results->values()]);
+        return response()->json(['success' => true, 'data' => $results->map(fn ($record) => app(\App\Services\ChangeOfPurposeDetails::class)->application($record))->values()]);
     }
 
     /**
@@ -633,6 +699,7 @@ class ChangeOfPurposeController extends Controller
         }
 
         $application = ChangeOfPurposeApplication::where('file_no', $fileNo)
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
             ->orderByDesc('created_at')
             ->first();
 
@@ -644,7 +711,7 @@ class ChangeOfPurposeController extends Controller
             return response()->json(['success' => false, 'message' => "The Change of Purpose application for this file number is currently '{$application->status}'. It must be Approved before generating an MLPP File Number."]);
         }
 
-        return response()->json(['success' => true, 'data' => $application]);
+        return response()->json(['success' => true, 'data' => app(\App\Services\ChangeOfPurposeDetails::class)->application($application)]);
     }
 
     /**
@@ -726,6 +793,7 @@ class ChangeOfPurposeController extends Controller
     public function generateApplication(int $id): JsonResponse
     {
         $record = ChangeOfPurposeApplication::findOrFail($id);
+        if ($blocked = $this->stepBlocked($record, 'application')) return $blocked;
         // Stamp the generation flag the menu reads — NOT created_at, which is the
         // application's own capture date and must not move.
         $record->update([
@@ -757,6 +825,8 @@ class ChangeOfPurposeController extends Controller
         if (!$record) {
             return response()->json(['success' => false, 'message' => 'Application not found.'], 404);
         }
+
+        if ($blocked = $this->stepBlocked($record, 'recommendation')) return $blocked;
 
         // The clearance is an approved Master JSI. MasterJsiGate also lets through
         // a record cleared by the old KAMMA handshake, which is why this is asked
@@ -826,12 +896,49 @@ class ChangeOfPurposeController extends Controller
             'knupda_remarks' => $request->input('knupda_remarks'),
             'updated_by' => Auth::id(),
         ]);
-        return response()->json(['success' => true, 'message' => 'KAMMA status updated.']);
+        return response()->json(['success' => true, 'message' => 'KAMMA/Physical Planning status updated.']);
     }
 
     /**
      * Shared validation rules.
      */
+    /**
+     * A Change of Purpose may keep the land use (RESIDENTIAL HIGH DENSITY -> LOW DENSITY)
+     * or keep the purpose name under another land use; it is refused only when both the
+     * land use and the purpose stay the same. Returns the 422 response, or null to proceed.
+     */
+    private function sameUseAndPurpose(string $fileNo, string $newLandUseCode, ?string $newPurpose): ?JsonResponse
+    {
+        $groups = [
+            'RES' => 'RES', 'RESIDENTIAL' => 'RES',
+            'COM' => 'COM', 'COMMERCIAL' => 'COM',
+            'IND' => 'IND', 'INDUSTRIAL' => 'IND',
+            'AGR' => 'AGR', 'AG' => 'AGR', 'AGRIC' => 'AGR', 'AGRICULTURAL' => 'AGR',
+            'MIX' => 'MIX', 'MIXED' => 'MIX',
+        ];
+        $pp = implode('|', array_keys($groups));
+        $file = strtoupper(trim($fileNo));
+        if (!preg_match('/^(?:(?:ST|CON)-)?(' . $pp . ')-/i', $file, $m)) {
+            return null;
+        }
+
+        $currentUse = $groups[strtoupper($m[1])];
+        $newUse = $groups[strtoupper(trim($newLandUseCode))] ?? null;
+        if ($newUse === null || $newUse !== $currentUse) {
+            return null;
+        }
+
+        $currentPurpose = \App\Services\ChangeOfPurposeDetails::currentPurpose($file);
+        if (!\App\Services\ChangeOfPurposeDetails::samePurpose($currentPurpose, $newPurpose)) {
+            return null;
+        }
+
+        return response()->json([
+            'success' => false,
+            'message' => 'The new land use and purpose (' . strtoupper(trim((string) $newPurpose)) . ') are the same as the current ones.',
+        ], 422);
+    }
+
     private function rules(): array
     {
         return [
@@ -860,6 +967,11 @@ class ChangeOfPurposeController extends Controller
     public function destroy(int $id): JsonResponse
     {
         $record = ChangeOfPurposeApplication::findOrFail($id);
+
+        // Never once anything has been commissioned off it (user, 2026-11-02).
+        if ($why = \App\Services\ParcelUpdateMasterDelete::commissionedReason('change-of-purpose', $record)) {
+            return response()->json(['success' => false, 'message' => $why . ' It cannot be deleted.'], 403);
+        }
 
         if ($record->status === ChangeOfPurposeApplication::STATUS_APPROVED) {
             return response()->json(['success' => false, 'message' => 'Approved applications cannot be deleted.'], 403);

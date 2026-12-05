@@ -552,14 +552,20 @@
     }
 
     /**
-     * True while a KANGIS approval file still has no Office Details on it — either the
-     * approvals are outstanding, or every approval is in but the file is still sitting in
-     * the Department Queue waiting to be logged in. Its record is incomplete until then,
-     * so the log sheet / details / print actions must stay disabled.
+     * True while a KANGIS approval file's approvals are still outstanding (Director GIS
+     * recommendation / DG approval): the record is incomplete, so the log sheet / details /
+     * print actions stay disabled.
+     *
+     * Once the DG has approved (status 'approved'), the file waits in the Department Queue
+     * for the receiving officer to accept it. That wait no longer locks anything (user,
+     * 2026-11-18): the department may not use the system, and the registry still needs the
+     * action menu and the tracking sheet. Transfers still wait for the acceptance.
      */
     function isKangisAwaitingOfficeDetails(tracker) {
         if (!isKangisWorkflowTracker(tracker)) return false;
-        return isKangisWorkflowInFlight(tracker && tracker.status);
+        const status = String((tracker && tracker.status) ?? '').trim().toLowerCase();
+        if (status === 'approved') return false;
+        return isKangisWorkflowInFlight(status);
     }
 
     /**
@@ -2861,6 +2867,7 @@
         }
 
         clearCrossRequestPreview();
+        if (typeof loadBlockGroupPanel === 'function') loadBlockGroupPanel('');
 
         const trackingField = $('#tracking-id');
         const fileNameField = $('#file-name');
@@ -3022,6 +3029,94 @@
         });
     }
 
+    // ── Block-indexed file (user, 2026-11-18) ───────────────────────────────────
+    // A Land Block / KANGIS Block is tracked under its system Block ID, not the file's
+    // own tracking ID, and the operator ticks which of the block's files are moving.
+    // Not on Quick Search: it shows the block, and Log File brings it here.
+    window.cftBlock = null;
+    let blockGroupRequestSeq = 0;
+    function loadBlockGroupPanel(fileNumber) {
+        const panel = document.getElementById('block-group-panel');
+        const seq = ++blockGroupRequestSeq;
+        window.cftBlock = null;
+        if (!panel) return;
+        panel.classList.add('hidden');
+        panel.innerHTML = '';
+        const no = String(fileNumber || '').trim();
+        if (!no) return;
+        $.getJSON(@json(route('create-file-tracker.block-group')), { file_number: no })
+            .done(function (res) {
+                if (seq !== blockGroupRequestSeq || !res || !res.success || !res.data || !res.data.block_id) return;
+                const g = res.data;
+                const files = Array.isArray(g.files) ? g.files : [];
+                if (!files.length) return;
+                window.cftBlock = g;
+                const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+                const isKangis = g.type === 'kangis';
+                // Files ticked on the Quick Search block card arrive as ?block_members=;
+                // without it, every file in the block starts ticked.
+                const preset = (new URLSearchParams(window.location.search).get('block_members') || '')
+                    .split(',').map(v => v.trim()).filter(Boolean);
+                const isTicked = (f) => !preset.length || preset.includes(f.key);
+                const rows = files.map((f, i) => `
+                    <tr class="border-t border-violet-100">
+                        <td class="px-2 py-1.5"><input type="checkbox" class="cft-block-member h-4 w-4 rounded border-gray-300 text-violet-600" value="${esc(f.key)}" ${isTicked(f) ? 'checked' : ''} aria-label="Track ${esc(f.file_number)} ${esc(f.holder || '')}"></td>
+                        <td class="px-2 py-1.5 text-gray-500">${i + 1}</td>
+                        <td class="px-2 py-1.5 font-semibold text-gray-900 whitespace-nowrap">${esc(f.file_number || '—')}${isKangis && f.role ? `<div class="text-[10px] font-medium text-gray-500">${esc(f.role)}</div>` : ''}</td>
+                        <td class="px-2 py-1.5">${esc(f.holder || '—')}</td>
+                        <td class="px-2 py-1.5 whitespace-nowrap">${esc(f.plot_number || '—')}</td>
+                        <td class="px-2 py-1.5">${esc(f.district || '—')}</td>
+                        <td class="px-2 py-1.5">${esc(f.lga || '—')}</td>
+                    </tr>`).join('');
+                panel.innerHTML = `
+                    <div class="mb-4 rounded-lg border border-violet-200 bg-violet-50/50">
+                        <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                            <div>
+                                <div class="flex items-center gap-2 text-sm font-bold text-violet-800"><i data-lucide="layers" class="h-4 w-4"></i> ${esc(g.label)} — tracked under Block ID <span class="font-mono">${esc(g.block_id)}</span></div>
+                                <div class="text-xs text-violet-700">Tick the files in this block that are being tracked. The Block ID is used instead of the file's own tracking ID.</div>
+                            </div>
+                            <label class="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-800"><input type="checkbox" id="cft-block-all" class="h-4 w-4 rounded border-gray-300 text-violet-600" checked> Select all</label>
+                        </div>
+                        <div class="overflow-x-auto px-2 pb-2">
+                            <table class="w-full text-xs">
+                                <thead><tr class="text-left text-[10px] uppercase tracking-wide text-violet-700">
+                                    <th class="px-2 py-1"></th><th class="px-2 py-1">S/N</th><th class="px-2 py-1">File No.</th><th class="px-2 py-1">Holder</th><th class="px-2 py-1">Plot No.</th><th class="px-2 py-1">District</th><th class="px-2 py-1">LGA</th>
+                                </tr></thead>
+                                <tbody>${rows}</tbody>
+                            </table>
+                        </div>
+                        <div class="px-4 pb-2 text-xs font-semibold text-violet-700"><span id="cft-block-count">${files.length}</span> of ${files.length} selected</div>
+                    </div>`;
+                panel.classList.remove('hidden');
+                const boxes = () => Array.from(panel.querySelectorAll('.cft-block-member'));
+                const sync = () => {
+                    const n = boxes().filter(b => b.checked).length;
+                    const all = panel.querySelector('#cft-block-all');
+                    if (all) { all.checked = n === files.length; all.indeterminate = n > 0 && n < files.length; }
+                    const c = panel.querySelector('#cft-block-count');
+                    if (c) c.textContent = n;
+                };
+                panel.querySelector('#cft-block-all')?.addEventListener('change', (e) => { boxes().forEach(b => { b.checked = e.target.checked; }); sync(); });
+                boxes().forEach(b => b.addEventListener('change', sync));
+                sync();
+
+                // Track under the Block ID: it replaces the file's own tracking ID as the base,
+                // and the registry code is appended to it the same way.
+                const $trackingField = $('#tracking-id');
+                $trackingField.data('base-tracking-id', g.block_id).prop('disabled', true).addClass('tracking-id-locked');
+                const code = $('#origin-office option:selected').data('registry-code');
+                setTrackingDisplay(withTempCode(code ? g.block_id + '-' + code : g.block_id));
+                if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+            });
+    }
+
+    /** The ticked block files, or null when the file is not a block. */
+    function selectedBlockMembers() {
+        if (!window.cftBlock) return null;
+        return Array.from(document.querySelectorAll('#block-group-panel .cft-block-member'))
+            .filter(b => b.checked).map(b => b.value);
+    }
+
     function applyMetadataResult(data, context = {}) {
         const trackingField = $('#tracking-id');
         const fileNameField = $('#file-name');
@@ -3054,6 +3149,9 @@
         if (existingCode && trackingValue) {
             setTrackingDisplay(withTempCode(trackingValue + '-' + existingCode));
         }
+
+        // A block file is tracked under its Block ID with ticked files (see above).
+        loadBlockGroupPanel(resolvedFileNumber || context.originalFileNumber || '');
 
         const resolvedName = (data.file_name || data.file_title || '').trim();
         fileNameField.removeClass('metadata-loading');
@@ -4355,8 +4453,36 @@
             // The opening "In Archive" / "In Pool Office" line written at indexing from
             // the registry range (FileRangeTrackingService). It IS the home row, so the
             // hard-coded one below must not be drawn on top of it.
-            isRangeHome: Boolean(log._range_home)
+            isRangeHome: Boolean(log._range_home),
+            // Sent / received together with related files under one Log ID (File Movement, 2026-11-20).
+            movementGroup: log.movement_group || null,
+            movementGroupFiles: Array.isArray(log.movement_group_files) ? log.movement_group_files : []
         };
+    }
+
+    // KANGIS file(s) a land file is kept inside, above the log table — the same
+    // orange panel Quick Search shows. A KANGIS file that is out names its holder.
+    // Orange is inline: the Tailwind 2.2.19 CDN build has no orange-* / amber-* classes.
+    function renderKangisContainerPanel(files) {
+        if (!Array.isArray(files) || !files.length) return '';
+        const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        return files.map((k) => {
+            const badge = k.is_in_transit
+                ? `<span class="inline-flex items-center gap-1 rounded-full border border-yellow-200 bg-yellow-50 px-2 py-0.5 text-xs font-bold text-yellow-700"><i data-lucide="truck" class="h-3 w-3"></i> In-Transit</span>`
+                : `<span class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-bold" style="background:#ffedd5;color:#9a3412;border-color:#fdba74;"><i data-lucide="archive" class="h-3 w-3"></i> ${esc(k.registry || 'KANGIS Registry')}</span>`;
+            const where = k.is_in_transit
+                ? `Out at <strong>${esc(k.current_location || '—')}</strong>${k.receiving_officer_name ? ` — ${esc(k.receiving_officer_name)}` : ''}`
+                : `${esc(k.current_location || k.registry || '—')}${k.rack_shelf && !String(k.current_location || '').includes(k.rack_shelf) ? ` — Shelf/Rack ${esc(k.rack_shelf)}` : ''}`;
+            return `
+                <div class="mb-3 rounded-lg border px-4 py-2.5" style="background:#fff7ed;border-color:#fed7aa;" data-kangis-container="${esc(k.file_number)}">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="inline-flex items-center gap-1.5 text-xs font-bold" style="color:#c2410c;"><i data-lucide="folder-tree" class="h-3.5 w-3.5"></i> KANGIS file</span>
+                        ${badge}
+                    </div>
+                    <div class="mt-1 text-sm font-bold text-gray-900">${esc(k.file_number)}${k.file_title ? ` <span class="font-medium text-gray-600">— ${esc(k.file_title)}</span>` : ''}</div>
+                    <div class="mt-0.5 text-xs text-gray-600">${where}</div>
+                </div>`;
+        }).join('');
     }
 
     function transformApiTracker(tracker) {
@@ -4367,13 +4493,25 @@
         const movementLog = Array.isArray(tracker.movement_log) ? tracker.movement_log : [];
         const normalizeId = normalizeNumericId;
 
-        const convertedEntries = movementLog.map(convertMovementLogEntry);
+        // Pre-KLAES File Requests (user, 2026-12-03) are history captured from paper, flagged _pre_klaes:
+        // kept out of the live log (they never decide status, office or the departure row) and printed
+        // by date among the display-only lines below, like the re-commissioning lines.
+        const convertedEntries = movementLog.filter(e => !(e && e._pre_klaes)).map(convertMovementLogEntry);
+        const preKlaesEntries = movementLog.filter(e => e && e._pre_klaes).map(convertMovementLogEntry);
 
         // Movements carried over from earlier tracking cycles of the same file
         // (server-provided, already ordered chronologically). Rendered read-only so
         // the timeline reads continuously across re-tracking.
         const priorMovementLog = Array.isArray(tracker.prior_movements) ? tracker.prior_movements : [];
         const priorEntries = priorMovementLog.map(convertMovementLogEntry);
+
+        // "File Commissioning" lines for a file moved to a new number (Move Commissioned
+        // File), server-built in the commissioning line's shape. Display-only: kept out of
+        // logEntries so they never decide the file's status or current office.
+        const recommissioningEntries = [...(Array.isArray(tracker.recommissioning_lines) ? tracker.recommissioning_lines : [])
+            .map(convertMovementLogEntry), ...preKlaesEntries]
+            .map(e => Object.assign(e, { isRecommissioned: true }))
+            .sort((a, b) => movementChronoValue(a) - movementChronoValue(b));
 
         const assignedOfficeSource = (() => {
             const relation = tracker.assigned_office && typeof tracker.assigned_office === 'object' && !Array.isArray(tracker.assigned_office)
@@ -4500,13 +4638,21 @@
         return {
             id: tracker.id,
             trackingId: tracker.tracking_id,
+            // A Master-Deleted file's request: kept, crossed out, read-only (2026-11-15).
+            isCrossedOut: !!tracker.is_crossed_out,
             fileNo: tracker.file_number,
+            // A duplicate file's own tracking line, kept apart from the file that now holds
+            // the number: "<number> (DUPLICATE)" (user, 2026-11-11). Watermarked on its card.
+            isDuplicateFile: /\(\s*DUPLICATE\s*\)\s*$/i.test(String(tracker.file_number || '')),
             fileName: tracker.file_title,
             fileType: tracker.file_type,
             // The APPLICANT's passport photograph for this file, resolved server-side by
             // FilePassportService. Null for corporate files and for files commissioned
             // before the photo was captured, so every use has to tolerate its absence.
             passportUrl: tracker.passport_url ?? tracker.passportUrl ?? null,
+            // KANGIS file(s) this land file is kept inside (server-resolved, same link as
+            // Quick Search). Shown above the log table; empty for most files.
+            kangisFiles: Array.isArray(tracker.kangis_files) ? tracker.kangis_files : [],
             priority: tracker.priority || 'MEDIUM',
             // Tracker-level status (submitted / recommended / approved / in_processing / ...).
             // Distinct from the per-movement entry.status carried on logEntries.
@@ -4520,6 +4666,7 @@
             } : null,
             logEntries: convertedEntries,
             priorLogEntries: priorEntries,
+            recommissioningEntries: recommissioningEntries,
             notes: tracker.notes,
             createdAt: tracker.created_at,
             dateCreated: tracker.date_created ?? tracker.dateCreated ?? null,
@@ -4620,6 +4767,8 @@
             // See getMotherFileLocation() / getTempFileLocation() server-side.
             motherFileLocation: tracker.mother_file_location ?? tracker.motherFileLocation ?? null,
             tempFileLocation: tracker.temp_file_location ?? tracker.tempFileLocation ?? null,
+            // Block-indexed file: every file in the block, printed on the one Tracking Sheet.
+            blockGroup: tracker.block_group ?? tracker.blockGroup ?? null,
             // Request Purpose + timeline (Green/Amber/Red), computed server-side from
             // date_created/deadline in FileTracker::getTimelineStatusAttribute().
             requestPurposeId: tracker.request_purpose_id ?? tracker.requestPurposeId ?? null,
@@ -4777,6 +4926,51 @@
     }
 
     // Receiving Office Selection Handler
+    // Unit (optional) for the receiving office's department, with Other (CR 30102026 item 34; user 2026-11-02).
+    function cftRefreshUnits() {
+        const group = document.getElementById('receiving-unit-group');
+        const office = document.getElementById('receiving-office');
+        if (!group || !office) return;
+        const select = document.getElementById('receiving-unit');
+        const other = document.getElementById('receiving-unit-other');
+        const opt = office.options[office.selectedIndex];
+        // The office's department when an office is chosen, else the Requester Department.
+        const deptSelect = document.getElementById('current-office');
+        const dept = String((office.value && opt && opt.dataset.department) || (deptSelect && deptSelect.value) || '').trim().toLowerCase();
+        let units = [];
+        try { units = JSON.parse(group.dataset.units || '[]'); } catch (e) { units = []; }
+        const keep = select.value;
+        select.innerHTML = '<option value="">' + (dept ? '— No unit —' : '— Select the department first —') + '</option>';
+        units.filter(u => String(u.department || '').trim().toLowerCase() === dept)
+            .forEach(u => { const o = document.createElement('option'); o.value = String(u.id); o.textContent = u.name; select.appendChild(o); });
+        select.insertAdjacentHTML('beforeend', '<option value="other">Other (specify)</option>');
+        select.disabled = !dept;
+        // Keep the choice when it is still offered (e.g. the office picked after the department).
+        if (keep && [...select.options].some(o => o.value === keep)) { select.value = keep; }
+        else { other.value = ''; other.classList.add('hidden'); }
+    }
+    window.cftUnitFields = function () {
+        const select = document.getElementById('receiving-unit');
+        const group = document.getElementById('receiving-unit-group');
+        if (!select || !group || select.disabled || !select.value) return { receiving_unit_id: null, receiving_unit_other: null };
+        if (select.value === 'other') return { receiving_unit_id: null, receiving_unit_other: (document.getElementById('receiving-unit-other').value || '').trim() || null };
+        return { receiving_unit_id: parseInt(select.value, 10), receiving_unit_other: null };
+    };
+    $(document).on('change', '#receiving-unit', function () {
+        const other = document.getElementById('receiving-unit-other');
+        other.classList.toggle('hidden', this.value !== 'other');
+        if (this.value === 'other') other.focus();
+    });
+    $(document).on('input', '#receiving-unit-other', function () {
+        this.classList.toggle('border-red-300', !this.value.trim());
+        this.classList.toggle('border-gray-300', !!this.value.trim());
+    });
+    if (document.getElementById('receiving-office')) {
+        cftRefreshUnits();
+        $('#receiving-office').on('change', cftRefreshUnits);
+        $(document).on('change', '#current-office', cftRefreshUnits);
+    }
+
     if (document.getElementById('receiving-office')) {
         $('#receiving-office').on('change', function () {
             const selectedOption = $(this).find('option:selected');
@@ -5651,8 +5845,27 @@
             is_temporary_file: isTempFileChecked(),
             requester_director_id: currentTracker.requesterDirectorId || null,
             requester_director_first_name: currentTracker.requesterDirectorFirstName || null,
-            requester_director_last_name: currentTracker.requesterDirectorLastName || null
+            requester_director_last_name: currentTracker.requesterDirectorLastName || null,
+            ...(window.cftUnitFields ? window.cftUnitFields() : {})
         };
+
+        // Block-indexed file: tracked under its Block ID with the ticked files.
+        const blockMembers = selectedBlockMembers();
+        if (blockMembers !== null) {
+            if (!blockMembers.length) {
+                Swal.fire({ icon: 'warning', title: 'Select the block files', text: 'Tick at least one file in this block to track.' });
+                return;
+            }
+            apiData.block_id = window.cftBlock.block_id;
+            apiData.block_members = blockMembers;
+        }
+
+        // Other on the Unit must be specified.
+        if (document.getElementById('receiving-unit')?.value === 'other' && !apiData.receiving_unit_other) {
+            Swal.fire({ icon: 'warning', title: 'Specify the unit', text: 'You chose Other for the unit. Type the unit, or choose "No unit".' });
+            document.getElementById('receiving-unit-other')?.focus();
+            return;
+        }
 
         // Show loading state
         const saveButton = document.getElementById('save-tracker-btn');
@@ -6153,6 +6366,25 @@
             const _kangisUrlParam = new URLSearchParams(window.location.search).get('url');
             const isKangisView = _kangisUrlParam === 'kangis' || _kangisUrlParam === 'dgis' || _kangisUrlParam === 'dg';
 
+            // Completed Files tab only: who logged each entry, and who completed the
+            // file (the entry that set it to Completed / logged it back in).
+            const showCompletionCols = !isKangisView && window._fileLogView === 'completed';
+            // "Logged By" now has its own column (after Log Out) on every tab, so the
+            // Completed Files tab keeps only Completed By here.
+            const completionCells = (entry, cellCls) => {
+                if (!showCompletionCols) return '';
+                if (!entry) return `<td class="${cellCls}">—</td>`;
+                const by = entry.createdByName ? sanitize(entry.createdByName) : '';
+                const lbl = String(resolveStatusDisplay(entry, (entry.status || 'completed').toLowerCase()).label || '').toLowerCase();
+                const isCompletion = /completed/i.test(String(entry.newStatus || '')) || lbl === 'completed';
+                return `<td class="${cellCls}">${isCompletion && by ? `<span class="font-semibold text-blue-700">${by}</span>` : '—'}</td>`;
+            };
+            // Logged By: the account that logged this movement entry (file_trackers log created_by_name).
+            const logByCell = (entry) => {
+                const by = entry && entry.createdByName ? sanitize(entry.createdByName) : '';
+                return `<td class="whitespace-nowrap px-4 py-3 text-sm text-gray-700">${by || '<span class="text-gray-400">—</span>'}</td>`;
+            };
+
             const kangisAwaitingOfficeDetails = isKangisAwaitingOfficeDetails(tracker);
 
             const rows = totalMovements > 0
@@ -6407,6 +6639,7 @@
                                 <div>${sanitize(entry.logOutDate || '—')}</div>
                                 <div class="text-xs text-gray-500">${sanitize(entry.logOutTime || '—')}</div>
                             </td>
+                            ${logByCell(entry)}
                             <td class="whitespace-nowrap px-4 py-3 text-sm">
                                 <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${statusClass}">
                                     <span class="mr-1 inline-flex h-2 w-2 rounded-full ${statusDotClass}"></span>
@@ -6423,6 +6656,7 @@
                             <td class="px-4 py-3 text-sm text-gray-600">
                                 ${safeDelayReason ? '<span class="line-clamp-2 text-amber-700" title="' + safeDelayReason + '">' + safeDelayReason + '</span>' : '—'}
                             </td>
+                            ${completionCells(entry, 'whitespace-nowrap px-4 py-3 text-sm text-gray-700')}
                             <td class="whitespace-nowrap px-4 py-3 text-right text-sm">
                                 <div class="relative inline-block text-left">
                                     <button type="button" class="dropdown-trigger inline-flex h-8 w-8 items-center justify-center rounded-md border border-gray-300 bg-white shadow-sm transition hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
@@ -6537,6 +6771,7 @@
                             <td class="whitespace-nowrap px-4 py-3 text-sm font-medium text-gray-700">Archive</td>
                             <td class="whitespace-nowrap px-4 py-3 text-sm text-gray-700">${homeLogInCell}</td>
                             <td class="whitespace-nowrap px-4 py-3 text-sm text-gray-400">—</td>
+                            <td class="whitespace-nowrap px-4 py-3 text-sm text-gray-400">—</td>
                             <td class="whitespace-nowrap px-4 py-3 text-sm">
                                 <span class="inline-flex items-center rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
                                     <span class="mr-1 inline-flex h-2 w-2 rounded-full bg-indigo-500"></span>
@@ -6548,6 +6783,7 @@
                             <td class="whitespace-nowrap px-4 py-3 text-sm text-gray-400">—</td>
                             <td class="px-4 py-3 text-sm text-gray-400">—</td>
                             <td class="px-4 py-3 text-sm text-gray-400">—</td>
+                            ${completionCells(null, 'whitespace-nowrap px-4 py-3 text-sm text-gray-400')}
                             <td class="whitespace-nowrap px-4 py-3 text-right text-sm text-gray-400">—</td>
                         </tr>
                     `;
@@ -6621,6 +6857,7 @@
                                 <div>${sanitize(entry.logOutDate || '—')}</div>
                                 <div class="text-xs text-gray-400">${sanitize(entry.logOutTime || '—')}</div>
                             </td>
+                            ${logByCell(entry)}
                             <td class="whitespace-nowrap px-4 py-3 text-sm">
                                 <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${statusClass}">
                                     <span class="mr-1 inline-flex h-2 w-2 rounded-full ${statusDotClass}"></span>
@@ -6637,6 +6874,7 @@
                             <td class="px-4 py-3 text-sm text-gray-500">
                                 ${safeDelayReason ? `<span class="line-clamp-2 text-amber-700" title="${safeDelayReason}">${safeDelayReason}</span>` : '—'}
                             </td>
+                            ${completionCells(entry, 'whitespace-nowrap px-4 py-3 text-sm text-gray-500')}
                             <td class="whitespace-nowrap px-4 py-3 text-right text-sm text-gray-400">—</td>
                         </tr>
                     `;
@@ -6828,7 +7066,8 @@
             const cardHeaderClass = `tracker-card-header ${isOwnedByCurrentUser ? 'tracker-card-header--owned' : 'tracker-card-header--other'}`;
 
             return `
-                    <div class="tracker-card border rounded-lg p-4 mb-6 hover:shadow-md transition-shadow duration-200 ${isOwnedByCurrentUser ? 'border-l-4 border-l-blue-500' : (pendingMovement ? 'border-l-4 border-l-green-500 bg-green-50/30' : 'border-l-4 border-l-red-500 bg-red-50/30')}" data-tracking-id="${safeTrackingId}">
+                    <div class="tracker-card${tracker.isCrossedOut ? ' tracker-crossed-out' : ''} border rounded-lg p-4 mb-6 hover:shadow-md transition-shadow duration-200 ${isOwnedByCurrentUser ? 'border-l-4 border-l-blue-500' : (pendingMovement ? 'border-l-4 border-l-green-500 bg-green-50/30' : 'border-l-4 border-l-red-500 bg-red-50/30')}" data-tracking-id="${safeTrackingId}"${tracker.isDuplicateFile ? ' style="position:relative;"' : ''}>
+                        ${tracker.isDuplicateFile ? `<span aria-label="Duplicate file" title="A duplicate file moved off this number; its own tracking line" style="position:absolute;right:10px;bottom:8px;transform:rotate(-8deg);padding:2px 10px;border:2px solid rgba(220,38,38,.55);border-radius:4px;color:rgba(220,38,38,.6);font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;pointer-events:none;user-select:none;z-index:1;">Duplicate File</span>` : ''}
                         <div class="flex flex-col md:flex-row md:items-center justify-between mb-4 gap-3">
                             <div class="flex flex-1 items-start gap-3">
                             ${renderFilePassportThumb(tracker, 'h-11 w-11')}
@@ -6929,6 +7168,8 @@
                             </div>
                         </div>
 
+                        ${renderKangisContainerPanel(tracker.kangisFiles)}
+
                         ${(() => {
                             const moduleKey = (window.currentModule || '').toLowerCase();
                             if (moduleKey === 'new_kangis' && typeof window.renderNewKangisWorkflowStepper === 'function') {
@@ -6974,12 +7215,14 @@
                                         <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Receiving Officer</th>
                                         <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Log In</th>
                                         <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Log Out</th>
+                                        <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Logged By</th>
                                         <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Status</th>
                                         <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Request Purpose</th>
                                         <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Timeline</th>
                                         <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Expected Return Date</th>
                                         <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Notes</th>
                                         <th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Delay Reason</th>
+                                        ${showCompletionCols ? `<th class="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500">Completed By</th>` : ''}
                                         <th class="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide text-gray-500">Actions</th>
                                         `}
                                     </tr>
@@ -7759,6 +8002,8 @@
                         
                         ${quickAcceptSection}
 
+                        ${tracker.blockGroup ? `<div class="mt-4 rounded-lg border border-teal-200 bg-teal-50/40 p-3 text-gray-800">${blockGroupSheetHtml(tracker.blockGroup, { compact: true })}</div>` : ''}
+
                         ${(() => {
                             const approvalPurposes = ['recommendation', 'approval'];
                             const approvalEntries = tracker.logEntries.filter(e => approvalPurposes.includes((e.purpose || '').toLowerCase()));
@@ -7772,8 +8017,8 @@
                             ];
 
                             const purposeConfig = {
-                                recommendation: { label: 'DGIS Recommendation', icon: '👤', color: 'indigo' },
-                                approval: { label: 'DG KANGIS Approval', icon: '✅', color: 'emerald' },
+                                recommendation: { label: 'KANGIS File Request Recommendation', icon: '👤', color: 'indigo' },
+                                approval: { label: 'KANGIS File Request Approval', icon: '✅', color: 'emerald' },
                             };
 
                             const approvalHtml = approvalEntries.length ? `
@@ -8279,6 +8524,94 @@
         return html;
     }
 
+    // "Files in this Block" table for a block-indexed file (Land Block or KANGIS Block):
+    // the one Tracking Sheet lists every file in the block, so the group is tracked
+    // together (user, 2026-11-17). Data: tracker.blockGroup from BlockTrackingGroup.
+    function blockGroupSheetHtml(group, opts = {}) {
+        const files = (group && Array.isArray(group.files)) ? group.files : [];
+        if (!files.length) return '';
+        const cell = (v) => escapeHtml(v == null || String(v).trim() === '' ? '-' : String(v));
+        const isKangis = group.type === 'kangis';
+        const td = 'border:1px solid #d1d5db; padding:0.2rem 0.3rem;';
+        const rows = files.map((f, i) => `
+            <tr${f.role === 'Land file' ? ' style="background:#eef2ff;"' : ''}>
+                <td style="${td} text-align:center;">${i + 1}</td>
+                <td style="${td} font-weight:600;">${cell(f.file_number)}${isKangis && f.role ? `<div style="font-size:0.65rem; font-weight:500; color:#6b7280;">${cell(f.role)}</div>` : ''}</td>
+                <td style="${td}">${cell(f.holder)}</td>
+                <td style="${td}">${cell(f.plot_number)}</td>
+                <td style="${td}">${cell(f.district)}</td>
+                <td style="${td}">${cell(f.lga)}</td>
+                <td style="${td}">${cell(f.location)}</td>
+            </tr>`).join('');
+        const countText = group.selected_of ? `${files.length} of ${group.selected_of}` : `${files.length}`;
+        const title = `Files in this Block (${countText}) &mdash; ${cell(group.label)}${isKangis ? ' &middot; Land file ' + cell(group.land_file) : ''}${group.block_id ? ' &middot; Block ID ' + cell(group.block_id) : ''}`;
+        return `
+            <div class="section block-group-section" style="page-break-inside: avoid;${opts.compact ? ' margin-bottom:0.6rem;' : ''}">
+                <div class="section-title" style="border-left-color:#0d9488;">${title}</div>
+                <table style="width:100%; border-collapse:collapse; font-size:${opts.compact ? '0.72rem' : '0.78rem'};">
+                    <thead>
+                        <tr style="background:#f0fdfa;">
+                            <th style="${td} width:2.2rem;">S/N</th>
+                            <th style="${td}">File No.</th>
+                            <th style="${td}">Holder</th>
+                            <th style="${td}">Plot No.</th>
+                            <th style="${td}">District</th>
+                            <th style="${td}">LGA</th>
+                            <th style="${td}">Location</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rows}</tbody>
+                </table>
+                <div style="font-size:0.68rem; color:#6b7280; margin-top:0.2rem;">${group.selected_of ? 'Only the files above are being tracked on this sheet; the rest of the block stays where it is.' : 'All the files above move together on this one sheet.'}</div>
+            </div>`;
+    }
+
+    // "Moved Together" on the tracking sheet (user, 2026-11-20): each movement this file made with its related
+    // files, under the one Log ID they share; every file keeps its own tracking ID.
+    function relatedMovementSheetHtml(tracker) {
+        const entries = [...(tracker.priorLogEntries || []), ...(tracker.logEntries || [])].filter(e => e && e.movementGroup);
+        const seen = new Set();
+        const own = String(tracker.fileNo || tracker.fileNumber || tracker.file_number || '').trim().toUpperCase();
+        const cell = (v) => escapeHtml(v == null || String(v).trim() === '' ? '-' : String(v));
+        const td = 'border:1px solid #d1d5db; padding:0.2rem 0.3rem; vertical-align:top;';
+        const rows = [];
+        entries.forEach((e) => {
+            if (seen.has(e.movementGroup)) return;
+            seen.add(e.movementGroup);
+            const others = (e.movementGroupFiles || []).filter(m => String(m.file_number || '').trim().toUpperCase() !== own);
+            if (!others.length) return;
+            const sent = (e.status || '') === 'pending_acceptance' || e.receivingOfficeName !== e.officeName;
+            const when = [e.logInDate || (e.createdAt ? new Date(e.createdAt).toLocaleDateString() : ''), e.logInTime || ''].filter(Boolean).join(' @ ');
+            const files = others.map(m => `<div><strong>${cell(m.file_number)}</strong>${m.file_title ? ' &mdash; ' + cell(m.file_title) : ''}`
+                + `<span style="color:#6b7280;"> &middot; ${cell(m.tracking_id)}</span></div>`).join('');
+            rows.push(`<tr>
+                <td style="${td} text-align:center;">${rows.length + 1}</td>
+                <td style="${td} font-family:monospace;">${cell(e.movementGroup)}</td>
+                <td style="${td}">${cell(when)}</td>
+                <td style="${td}">${cell(e.receivingOfficeName || e.officeName)}</td>
+                <td style="${td}">${files}</td>
+            </tr>`);
+        });
+        if (!rows.length) return '';
+        return `
+            <div class="section related-move-section" style="page-break-inside: avoid;">
+                <div class="section-title" style="border-left-color:#ea580c;">Moved Together (Related Files)</div>
+                <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+                    <thead>
+                        <tr style="background:#fff7ed;">
+                            <th style="${td} width:2.2rem;">S/N</th>
+                            <th style="${td}">Log ID</th>
+                            <th style="${td}">Date &amp; Time</th>
+                            <th style="${td}">Office</th>
+                            <th style="${td}">Files moved with this file (Tracking ID)</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rows.join('')}</tbody>
+                </table>
+                <div style="font-size:0.68rem; color:#6b7280; margin-top:0.2rem;">One Log ID for the movement; each file is tracked on its own Tracking ID and sheet.</div>
+            </div>`;
+    }
+
     // Print tracker details - routes to KANGIS landscape version for ?url=kangis and ?url=new_kangis, otherwise uses general portrait format
     function printFileTrackerDetails(tracker, options = {}) {
         const urlView = new URLSearchParams(window.location.search).get('url');
@@ -8328,7 +8661,10 @@
         const receivingOfficerValue = escapeHtml(tracker.receivingOfficerName || tracker.receiving_officer_name || tracker.receivingOfficer?.name || tracker.handler || '-');
         // Passport photo of the holder, printed in the sheet header. Falls back to a
         // blank frame so the header keeps its three-column balance either way.
-        const receivingOfficerPhotoUrl = tracker.receivingOfficerPhoto || tracker.receiving_officer_photo || '';
+        // Never on a DIIT sheet (Change Request 22102026 #22): the DIIT card itself, or
+        // the commissioning sheet's page, which passes options.diit.
+        const isDiitSheet = Boolean(tracker.isDiit || options.diit);
+        const receivingOfficerPhotoUrl = isDiitSheet ? '' : (tracker.receivingOfficerPhoto || tracker.receiving_officer_photo || '');
         const holderPhotoBlock = receivingOfficerPhotoUrl
             ? `<div class="holder-photo-wrap">
                    <img src="${escapeHtml(receivingOfficerPhotoUrl)}" alt="${receivingOfficerValue}"
@@ -8340,7 +8676,13 @@
         const rackShelfValue = escapeHtml(tracker.rackShelfLocation || tracker.rackShelf || tracker.shelf_location || '-');
         const requestPurposeValue = escapeHtml(tracker.requestPurposeName || '-');
         const timelineBadgeForPrint = getTimelineBadge(tracker);
-        const requestTypeForPrint = resolveFileRequestType(tracker);
+        // A DIIT sheet (File Commissioning) reads "DIIT In-transit", printed as written.
+        const requestTypeForPrint = (() => {
+            const type = resolveFileRequestType(tracker);
+            return type && isDiitSheet && type.key === 'IN_TRANSIT'
+                ? { ...type, label: 'DIIT In-transit', keepCase: true }
+                : type;
+        })();
 
         // Timeline / Request Purpose / Expected Return Date cells for the Movement
         // History table — mirrors the on-screen File Log Table's per-row columns.
@@ -8369,13 +8711,29 @@
             const lbl = (resolveStatusDisplay(e, (e.status || '')).label || '').toLowerCase();
             return lbl === 'log-in' || lbl === 'completed';
         });
-        const printSortedMovements = [...printMovements].sort((a, b) => movementChronoValue(a) - movementChronoValue(b));
+        // Re-commissioning lines (Move Commissioned File) take their place in the timeline
+        // by date, but never decide the departure row or the logged-in state. One that
+        // predates this tracker's own movements belongs among the earlier cycles (the file
+        // was re-tracked after the move); a later one goes among this tracker's rows.
+        const ownStart = printMovements.length
+            ? Math.min(...printMovements.map(movementChronoValue))
+            : Number.POSITIVE_INFINITY;
+        const recommissioned = tracker.recommissioningEntries || [];
+        const printPriorEntries = [...(tracker.priorLogEntries || [])];
+        recommissioned.filter(e => movementChronoValue(e) < ownStart).forEach(line => {
+            const at = movementChronoValue(line);
+            const idx = printPriorEntries.findIndex(p => movementChronoValue(p) > at);
+            if (idx === -1) printPriorEntries.push(line); else printPriorEntries.splice(idx, 0, line);
+        });
+        const printSortedMovements = [...printMovements, ...recommissioned.filter(e => movementChronoValue(e) >= ownStart)]
+            .sort((a, b) => movementChronoValue(a) - movementChronoValue(b));
         const printIsOutState = (e) => {
+            if (e.isRecommissioned) return false;
             const lbl = resolveStatusDisplay(e, (e.status || 'completed').toLowerCase()).label || '';
             return lbl !== 'Log-in' && lbl !== 'Completed' && lbl !== 'Cancelled' && lbl !== 'Rejected';
         };
         const printPrimaryDeparture = printSortedMovements.find(printIsOutState)
-            || printSortedMovements.find(e => Boolean(e.logOutDate))
+            || printSortedMovements.find(e => !e.isRecommissioned && Boolean(e.logOutDate))
             || null;
         const timelineCellForPrintFrozen = printFileLoggedBackIn
             ? (tracker.deadline ? 'Returned' : '-')
@@ -8425,6 +8783,13 @@
                         .info-value.data-value { font-weight: 700; color: #111; }
                         .info-value.placeholder { font-weight: 400; color: #9ca3af; }
                         .table-section { grid-column: 1 / -1; }
+                        /* The Movement History may run onto the next page: kept whole, a few
+                           tall rows pushed the entire table off page 1. It splits between rows
+                           only, and the column headings repeat on the continuation page. */
+                        .section.table-section { page-break-inside: auto; break-inside: auto; }
+                        .table-section thead { display: table-header-group; }
+                        .table-section tr { page-break-inside: avoid; break-inside: avoid; }
+                        .table-section .section-title { page-break-after: avoid; break-after: avoid; }
                         table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
                         table th { background: #f3f4f6; border: 1px solid #d1d5db; padding: 0.35rem; text-align: left; font-weight: bold; color: #1f2937; }
                         table td { border: 1px solid #e5e7eb; padding: 0.35rem; vertical-align: top; }
@@ -8537,7 +8902,7 @@
                                 <div class="request-type-tag">
                                     ${requestTypeForPrint ? `
                                     <span class="request-type-label">Request Type</span>
-                                    <span class="request-type-pill" style="color:${requestTypeForPrint.color};background:${requestTypeForPrint.bg};border-color:${requestTypeForPrint.border};">${escapeHtml(requestTypeForPrint.label)}</span>
+                                    <span class="request-type-pill" style="color:${requestTypeForPrint.color};background:${requestTypeForPrint.bg};border-color:${requestTypeForPrint.border};${requestTypeForPrint.keepCase ? 'text-transform:none;' : ''}">${escapeHtml(requestTypeForPrint.label)}</span>
                                     ` : ''}
                                 </div>
                                 <div class="qr-wrapper">
@@ -8619,6 +8984,9 @@
                         </div>
                         ` : ''}
 
+                        ${blockGroupSheetHtml(tracker.blockGroup)}
+                        ${relatedMovementSheetHtml(tracker)}
+
                         <div class="section table-section">
                             <div class="section-title">Movement History</div>
                             <table>
@@ -8680,7 +9048,7 @@
                                             + '<td>-</td>'
                                             + '</tr>';
                                     })()}
-                                    ${(tracker.priorLogEntries && tracker.priorLogEntries.length > 0) ? tracker.priorLogEntries.map(entry => {
+                                    ${printPriorEntries.length > 0 ? printPriorEntries.map(entry => {
                                         // Prior tracking cycles for the same file — shown read-only so the
                                         // printed sheet reads as one continuous timeline.
                                         const formatDateTime = (value) => {
@@ -8903,7 +9271,8 @@
 
         // Holder photo, resolved in the same order as the name above: the tracker's own
         // officer when it names one, otherwise whoever the latest movement entry records.
-        const kangisHolderPhotoUrl = (
+        // Never on a DIIT sheet (Change Request 22102026 #22).
+        const kangisHolderPhotoUrl = tracker.isDiit ? '' : (
             tracker.receivingOfficerName || tracker.receiving_officer_name || tracker.receivingOfficer?.name
         )
             ? (tracker.receivingOfficerPhoto || '')
@@ -9159,6 +9528,8 @@
                             </div>
                         </div>
                         ` : ''}
+
+                        ${blockGroupSheetHtml(tracker.blockGroup, { compact: true })}
 
                         <!-- Movement history — single aggregated row, or the one scoped log entry -->
                         <div class="section-title">
@@ -10452,6 +10823,8 @@
         const submittedCountEl = document.getElementById('submitted-request-count');
         if (inTransitCountEl && stats.in_transit !== undefined) inTransitCountEl.textContent = stats.in_transit ?? 0;
         if (submittedCountEl && stats.submitted !== undefined) submittedCountEl.textContent = stats.submitted ?? 0;
+        const diitCountEl = document.getElementById('diit-count');
+        if (diitCountEl && stats.diit !== undefined) diitCountEl.textContent = stats.diit ?? 0;
 
         // File Log Table sub-tab counts (Active vs Completed/logged-back-in)
         const fileLogActiveCountEl = document.getElementById('file-log-active-count');

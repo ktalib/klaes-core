@@ -32,6 +32,7 @@ class Kernel extends ConsoleKernel
         \App\Console\Commands\ExpireCaveats::class,
         \App\Console\Commands\KlaesSmsDoctor::class,
         \App\Console\Commands\PhoneVerificationStatus::class,
+        \App\Console\Commands\CadastralTimelineEvaluate::class,
     ];
 
     /**
@@ -65,14 +66,42 @@ class Kernel extends ConsoleKernel
         $schedule->command('propid:reconcile-indexing')->dailyAt('01:30')->withoutOverlapping();
         $schedule->command('op:serial-integrity')->dailyAt('03:15')->withoutOverlapping();
 
+        // LAAS Portal: correct retired/restored badges and queue registered
+        // transfers for staff. The hooks do this live; this is the safety net.
+        $schedule->command('laas:reconcile')->dailyAt('03:30')->withoutOverlapping();
+
+        // Blind scan: record folders copied onto F: outside the page (Explorer
+        // bulk copies). Page uploads record themselves; this only fills gaps.
+        $schedule->command('blind-scan:register --registry=all --since=' . now()->subDays(3)->toDateString())
+            ->dailyAt('00:30')->withoutOverlapping();
+
         // Clean up expired Digital File Request temp copies daily at 03:00
         $schedule->command('dfr:cleanup-expired')->dailyAt('03:00')->withoutOverlapping();
 
         // Auto-trigger second serve notices for SPAS first-serve records 14+ days old
         $schedule->command('spa:trigger-second-service')->dailyAt('08:00')->withoutOverlapping();
 
+        // Evaluate Cadastral processing timers every 15 minutes so reminders,
+        // warnings and penalties stay current without needing live polling.
+        // 2026-11-09: the first version looped forever (run of 2026-11-08 21:30 held up every scheduled job
+        // until stopped) and its columns were never created. Fixed: migration 2026_11_09_020000, whole-second
+        // arithmetic with a loop guard. The 10-minute expiry frees the overlap lock if a run ever dies.
+        $schedule->command('cadastral:timeline-evaluate')->everyFifteenMinutes()->withoutOverlapping(10)->runInBackground();
+
         // Warn PHS organizations whose token balance is running low (daily).
         $schedule->command('phs:low-balance-reminders')->dailyAt('07:00')->withoutOverlapping();
+
+        // REV-M recurring bills: next-payment-due SMS, and the next cycle's bill on the due date.
+        $schedule->command('bills:cycle')->dailyAt('07:30')->withoutOverlapping();
+
+        // Survey public beacon pool (CR 03112026): fills the next prefix only when the free numbers run low.
+        $schedule->command('survey:beacon-pool --apply')->dailyAt('04:15')->withoutOverlapping();
+
+        // OPs grouped by layout (CR 03112026 item 2): new spellings of a TP number join their group. Writes no Deeds row.
+        $schedule->command('survey:sync-op-tp-groups --apply')->dailyAt('04:30')->withoutOverlapping();
+
+        // e-Charting plots' Original / Current Allottee follow their MLS file (Change Request 02122026 item 3).
+        $schedule->command('echarting:refresh-allottees')->dailyAt('04:45')->withoutOverlapping();
 
         /*
          | Lift caveats that have run their six months.

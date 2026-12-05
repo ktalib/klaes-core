@@ -18,6 +18,13 @@
       </div>
 
       <div class="pl-4 mt-1 space-y-0.5 hidden" data-content="sltr">
+        {{-- Dashboard (KLAES sidebar outline, 2026-11-10): App\Services\ModuleDashboards. Commented out for now (user, 2026-11-10). --}}
+        {{--
+        <a href="{{ route('module-dashboard.show', 'sltr') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('module-dashboard.show') && request()->route('module') === 'sltr' ? 'active' : '' }}">
+          <i data-lucide="layout-dashboard" class="h-4 w-4 text-[#65a30d]"></i>
+          <span>Dashboard</span>
+        </a>
+        --}}
         @if($hasRole('SLTR - Overview'))
         <a href="{{route('sltroverview.index')}}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('sltroverview.index') ? 'active' : '' }}">
           <i data-lucide="file-text" class="h-4 w-4 text-[#65a30d]"></i>
@@ -264,13 +271,14 @@
         </div>
         
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="sltrGis">
+          {{-- SLTR's own GIS map (Change Request 02122026 item 9): the KLAES Digital Map on the SLTR dataset. --}}
+          <a href="{{ route('survey-module.tools.digital-map') }}?url=sltr" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') && request('url') === 'sltr' ? 'active' : '' }}">
+            <i data-lucide="map" class="h-3.5 w-3.5 text-[#65a30d]"></i>
+            <span>Digital Map</span>
+          </a>
           <a href="/programmes/sltr/gis/attribution" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
             <i data-lucide="database" class="h-3.5 w-3.5 text-[#65a30d]"></i>
             <span>Attribution</span>
-          </a>
-          <a href="/programmes/sltr/gis/map" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
-            <i data-lucide="map-pin" class="h-3.5 w-3.5 text-[#65a30d]"></i>
-            <span>Map</span>
           </a>
         </div>
         @endif

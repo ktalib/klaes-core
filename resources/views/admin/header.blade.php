@@ -1,6 +1,11 @@
 <link rel="stylesheet" href="{{ asset('css/admin-header.css') }}">
 <link rel="stylesheet" href="{{ asset('css/welcome-card.css') }}?v={{ filemtime(public_path('css/welcome-card.css')) }}">
 
+@php
+  $accountSetupCardsApply = Auth::check()
+      && !app(\Lab404\Impersonate\Services\ImpersonateManager::class)->isImpersonating();
+@endphp
+
 <div class="p-6 bg-white border-b border-gray-200" data-header-root
   data-auto-logout-enabled="{{ config('session.auto_logout_enabled', false) ? 'true' : 'false' }}"
   data-auto-logout-timeout="{{ (int) config('session.auto_logout_timeout', 180) }}"
@@ -32,11 +37,6 @@
         Back
       </button>
       @endif
-      <div class="relative">
-        <i data-lucide="search" class="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-4 h-4"></i>
-        <input type="text" placeholder="Search applications..."
-          class="pl-10 pr-4 py-2 border border-gray-200 rounded-md w-64 focus:outline-none focus:ring-2 focus:ring-blue-500" />
-      </div>
       <div class="relative" id="file-tracker-header-notifications" data-sound-url="{{ asset('sound/sound.wav') }}"
         data-endpoint="{{ route('file-tracker-dashboard.notifications', ['scope' => 'all']) }}"
         data-fallback-endpoint="{{ url('api/file-tracker-dashboard/notifications?scope=all') }}"
@@ -119,6 +119,7 @@
         $userId = auth()->id();
         $profileUnreadCount = $userId ? \App\Models\Notification::forUser($userId)->where('is_read', false)->count() : 0;
       @endphp
+      @include('indexing_pay.partials.header_chip')
       <!-- User Profile Dropdown -->
       <div class="relative" data-user-profile-dropdown>
         <!-- Auto Logout Status Indicator -->
@@ -171,6 +172,13 @@
               </svg>
               My Profile
             </a>
+            @if (app(\App\Services\SecurityQuestionService::class)->enabled())
+              <a href="{{ route('security-questions.edit') }}"
+                class="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100">
+                <i data-lucide="shield-question" class="h-5 w-5 mr-3 text-gray-500"></i>
+                Security Questions
+              </a>
+            @endif
           </div>
 
           <div class="py-1">
@@ -208,12 +216,25 @@
   </div>
 </div>
 
+{{-- Survey > File Status tabs: one sidebar entry, each list a tab (user, 2026-10-30). --}}
+@if (request('url') === 'survey' && request()->routeIs('land-rofos.index', 'propertycard.cofo', 'file-decommissioning.decommissioned', 'file-search-db.index', 'regrant.index', 'title-status.index', 'dciv-generation.index', 'caveat.index', 'mortgages.index', 'surrender-release.index', 'st-file-status.index'))
+  @include('survey_module.partials._file_status_tabs')
+@endif
+{{-- Cadastral > File Status tabs, as Survey's (user, 2026-11-17): one sidebar entry, each list a tab. --}}
+@if (request()->routeIs('cadastral-dept.file-status') || request('url') === 'cadastral' && request()->routeIs('land-rofos.index', 'propertycard.cofo', 'file-decommissioning.decommissioned', 'file-search-db.index', 'regrant.index', 'title-status.index', 'dciv-generation.index', 'caveat.index', 'mortgages.index', 'surrender-release.index', 'st-file-status.index'))
+  @include('cadastral_dept.partials._file_status_tabs')
+@endif
+{{-- Cadastral > File Status > Search: a list opened from a result comes filtered to the file (2026-10-31). --}}
+@if (request('url') === 'cadastral' && request('fs'))
+  @include('cadastral_dept.partials._fs_prefill')
+@endif
+
 {{-- Standing reminder for accounts with no usable passport photo on file — none at all,
      or a picture the face check found is not a photograph of a face (a stock avatar,
      a logo). Both are held the same way, because neither identifies the person.
      Dismissing hides it for the current page only, so it comes back until a real photo
      is actually uploaded. --}}
-@if (Auth::check() && Auth::user()->needs_profile_photo)
+@if ($accountSetupCardsApply && Auth::user()->needs_profile_photo)
   <div id="missingProfilePhotoBanner"
     class="flex flex-wrap items-center gap-3 border-b border-amber-200 bg-amber-50 px-6 py-3 text-sm text-amber-900">
     <span class="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-amber-100">
@@ -273,7 +294,7 @@
               @endif
       </div>
       <p class="name">Dear <span id="username">{{ Auth::user()->first_name ?? Auth::user()->name ?? 'User' }}</span></p>
-      @if (Auth::check() && Auth::user()->needs_profile_photo)
+      @if ($accountSetupCardsApply && Auth::user()->needs_profile_photo)
         <button type="button" data-profile-photo-trigger>
           {{ __('Add your profile picture') }}
         </button>
@@ -294,11 +315,11 @@
           <div><h3>KLAES-GIS (KANGIS)</h3><p>The Geospatial &amp; Title Foundation.</p></div>
         </article>
         <article class="pillar">
-          <span class="module-logo module-logo--metro"><img src="{{ asset('assets/logo/KLAES-METRO.jpeg') }}" alt="KLAES-METRO"></span>
-          <div><h3>KLAES-METRO</h3><p>The urban engine for KAMMA.</p></div>
+          <span class="module-logo module-logo--metro"><img src="{{ asset('assets/logo/KLAES-METRO-KAMMA.png') }}" alt="KLAES-METRO"></span>
+          <div><h3>KLAES-METRO</h3><p>The urban engine for KAMMA/Physical Planning.</p></div>
         </article>
         <article class="pillar">
-          <span class="module-logo module-logo--control"><img src="{{ asset('assets/logo/KLAES-CONTROL.jpeg') }}" alt="KLAES-CONTROL"></span>
+          <span class="module-logo module-logo--control"><img src="{{ asset('assets/logo/KLAES-CONTROL-KADCA.png') }}" alt="KLAES-CONTROL"></span>
           <div><h3>KLAES-CONTROL</h3><p>The regulatory shield for KADCA.</p></div>
         </article>
         <article class="pillar">
@@ -313,16 +334,6 @@
 <script src="{{ asset('js/push-notification-center.js') }}?v={{ filemtime(public_path('js/push-notification-center.js')) }}" defer></script>
 <script src="{{ asset('js/file-tracker-notifications.js') }}?v={{ filemtime(public_path('js/file-tracker-notifications.js')) }}" defer></script>
 <script src="{{ asset('js/welcome-popup.js') }}" defer></script>
-@php
-  /* Both account-setup cards belong to the ACCOUNT'S OWNER. A Super Admin who has
-     borrowed the session (ImpersonationController) must not be held by them, and
-     must not be able to complete another person's setup on their behalf -- the
-     same rule RequireProfilePhoto and RequirePhoneVerification apply to the URLs.
-     Without this the middlewares let the page through and the card still drew on
-     top of it, locking the borrowed session out of the screen it just opened. */
-  $accountSetupCardsApply = Auth::check()
-      && !app(\Lab404\Impersonate\Services\ImpersonateManager::class)->isImpersonating();
-@endphp
 @if ($accountSetupCardsApply && Auth::user()->needs_profile_photo)
   @include('profile.partials.photo-required-card')
 @endif
@@ -331,7 +342,18 @@
 @if ($accountSetupCardsApply && Auth::user()->needs_phone_verification)
   @include('profile.partials.phone-verification-card')
 @endif
-<script src="{{ asset('js/auto-logout.js') }}" defer></script>
+{{-- The third gate, after both: security questions. Owed, it opens on every page and
+     cannot be closed; from the profile menu it opens once to change them. --}}
+@php
+  $sqcForced = $accountSetupCardsApply
+      && app(\App\Services\SecurityQuestionService::class)->mustSetUp(request(), Auth::user());
+  $sqcOpen = $sqcForced || ($accountSetupCardsApply && session('open_security_questions_card')
+      && app(\App\Services\SecurityQuestionService::class)->enabled());
+@endphp
+@if ($sqcOpen)
+  @include('profile.partials.security-questions-card', ['sqcForced' => $sqcForced])
+@endif
+<script src="{{ asset('js/auto-logout.js') }}?v={{ filemtime(public_path('js/auto-logout.js')) }}" defer></script>
 <script src="{{ asset('js/user-profile-dropdown.js') }}" defer></script>
 @php
   // Stamped by AuthenticatedSessionController on login. The fallback covers

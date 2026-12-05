@@ -26,6 +26,13 @@
     </div>
 
     <div class="pl-4 mt-1 space-y-0.5 hidden" data-content="lands">
+      {{-- Dashboard (KLAES sidebar outline, 2026-11-10): App\Services\ModuleDashboards. Commented out for now (user, 2026-11-10). --}}
+      {{--
+      <a href="{{ route('module-dashboard.show', 'land') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('module-dashboard.show') && request()->route('module') === 'land' ? 'active' : '' }}">
+        <i data-lucide="layout-dashboard" class="h-4 w-4 text-orange-500"></i>
+        <span>Dashboard</span>
+      </a>
+      --}}
 
  
 
@@ -59,11 +66,11 @@
             <span>Generate New FileNo (MLSFileNo)</span>
           </a>
 
-          <!-- iii. New Applications (Existing OP) -->
+          <!-- iii. Land Applications -->
           <a href="{{ route('lands-one-stop-shop.all-applications.index', ['type' => 'no-change-of-name']) }}"
             class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('lands-one-stop-shop.all-applications.index') && request()->query('type') === 'no-change-of-name' ? 'active' : '' }}">
             <i data-lucide="file-text" class="h-3.5 w-3.5 text-orange-400"></i>
-            <span>New Applications (Existing OP)</span>
+            <span>Land Applications</span>
           </a>
 
           <!-- iv. Bill -->
@@ -108,7 +115,7 @@
 
           <!-- vii. File Decommissioning -->
           <a href="{{ route('file-decommissioning.decommissioned') }}"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('file-decommissioning.decommissioned') ? 'active' : '' }}">
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('file-decommissioning.decommissioned') && ! in_array(request('url'), ['cadastral', 'survey'], true) ? 'active' : '' }}">
             <i data-lucide="archive" class="h-3.5 w-3.5 text-orange-400"></i>
             <span>File Decommissioning</span>
           </a>
@@ -129,38 +136,19 @@
         </div>
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="lands-one-stop-shop">
-          <!-- i. Generate FileNos (Change of Name) -->
-          <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
-            data-section="lands-oss-change-name">
-            <div class="flex items-center gap-2">
-              <i data-lucide="hash" class="h-3.5 w-3.5 text-orange-400"></i>
-              <span>Generate FileNos (Change of Ownership)</span>
-            </div>
-            <i data-lucide="chevron-right" class="h-3.5 w-3.5 transition-transform duration-200" data-chevron="lands-oss-change-name"></i>
-          </div>
+          <!-- i. Generate FileNos (Change of Name): FC and FEFR are tabs on the page -->
+          <a data-tab-card="oss-generate-filenos" href="{{ route('lands-one-stop-shop.applications.index', ['source' => 'lands-one-stop-shop', 'type' => 'change-of-name', 'record_type' => 'fc']) }}"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('lands-one-stop-shop.applications.index') && request()->query('type') === 'change-of-name' ? 'active' : '' }}">
+            <i data-lucide="hash" class="h-3.5 w-3.5 text-orange-400"></i>
+            <span>Generate FileNos (Change of Ownership)</span>
+          </a>
 
-          <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="lands-oss-change-name">
-            <!-- 1. File Commissioning (FC) -->
-            <a href="{{ route('lands-one-stop-shop.applications.index', ['source' => 'lands-one-stop-shop', 'type' => 'change-of-name', 'record_type' => 'fc']) }}"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('lands-one-stop-shop.applications.index') && request()->query('record_type') === 'fc' ? 'active' : '' }}">
-              <div class="w-1.5 h-1.5 rounded-full bg-blue-400"></div>
-              <span>File Commissioning (FC)</span>
-            </a>
-
-            <!-- 2. Fetch Existing File Record (FEFR) -->
-            <a href="{{ route('lands-one-stop-shop.applications.index', ['source' => 'lands-one-stop-shop', 'type' => 'change-of-name', 'record_type' => 'fefr']) }}"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('lands-one-stop-shop.applications.index') && request()->query('record_type') === 'fefr' ? 'active' : '' }}">
-              <div class="w-1.5 h-1.5 rounded-full bg-orange-400"></div>
-              <span>Fetch Existing File Record (FEFR)</span>
-            </a>
-
-            <!-- 3. Transfer of Title (ToT) -->
-            <a href="{{ url('/maintenance/tot') }}"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('maintenance/tot') ? 'active' : '' }}">
-              <div class="w-1.5 h-1.5 rounded-full bg-green-400"></div>
-              <span>Transfer of Title (ToT)</span>
-            </a>
-          </div>
+          <!-- Transfer of Title (ToT) -->
+          <a href="{{ url('/maintenance/tot') }}"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('maintenance/tot') ? 'active' : '' }}">
+            <i data-lucide="repeat" class="h-3.5 w-3.5 text-orange-400"></i>
+            <span>Transfer of Title (ToT)</span>
+          </a>
 
           <!-- ii. New Applications (Existing OP Change of Name) -->
           <a href="{{ route('lands-one-stop-shop.all-applications.index', ['type' => 'change-of-name']) }}"
@@ -214,14 +202,14 @@
 
           <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="ossLetterOfGrant-oss">
             <!-- 1. OSS Recommendation -->
-            <a href="{{ route('land-recommendations.index', ['type' => 'OSS']) }}"
+            <a data-tab-card="oss-recommendation" href="{{ route('land-recommendations.index', ['type' => 'OSS']) }}"
               class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('land-recommendations.index') && strtoupper((string) request()->query('type')) === 'OSS' ? 'active' : '' }}">
               <i data-lucide="check-circle" class="h-3.5 w-3.5 text-orange-400"></i>
               <span>OSS Recommendation</span>
             </a>
 
             <!-- 2. OSS RofO -->
-            <a href="/land-rofos?=oss-rofo&view=only"
+            <a data-tab-card="oss-rofo" href="/land-rofos?=oss-rofo&view=only"
               class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('land-rofos') && request()->query('view') === 'only' ? 'active' : '' }}">
               <i data-lucide="file-check" class="h-3.5 w-3.5 text-orange-400"></i>
               <span>OSS RofO</span>
@@ -243,19 +231,19 @@
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="rofo-lands">
           <!-- i. Land Recommendation -->
-          <a href="{{ route('land-recommendations.index', ['type' => 'ROFO']) }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('land-recommendations.index') && strtoupper((string) request()->query('type')) === 'ROFO' ? 'active' : '' }}">
+          <a data-tab-card="land-recommendation" href="{{ route('land-recommendations.index', ['type' => 'ROFO']) }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('land-recommendations.index') && strtoupper((string) request()->query('type')) === 'ROFO' ? 'active' : '' }}">
             <i data-lucide="check-circle" class="h-3.5 w-3.5 text-orange-400"></i>
             <span>Land Recommendation</span>
           </a>
 
           <!-- ii. RofO -->
-          <a href="{{ route('land-rofos.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('land-rofos.index') && request()->query('view') !== 'only' ? 'active' : '' }}">
+          <a data-tab-card="land-rofo" href="{{ route('land-rofos.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('land-rofos.index') && request()->query('view') !== 'only' && ! in_array(request('url'), ['cadastral', 'survey'], true) ? 'active' : '' }}">
             <i data-lucide="file-check" class="h-3.5 w-3.5 text-orange-400"></i>
             <span>RofO</span>
           </a>
 
           <!-- iii. Re-grant Files -->
-          <a href="{{ route('regrant.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('regrant.index') ? 'active' : '' }}">
+          <a data-tab-card="regrant" href="{{ route('regrant.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('regrant.index') && ! in_array(request('url'), ['cadastral', 'survey'], true) ? 'active' : '' }}">
             <i data-lucide="file-text" class="h-3.5 w-3.5 text-orange-400"></i>
             <span>Re-grant Files</span>
           </a>
@@ -357,7 +345,7 @@
       <!-- f. Problem Files -->
       @if($hasRole('File History View') || $hasRole('File Search'))
         <a href="{{ route('file-search-db.index') }}"
-          class="sidebar-submodule-header flex items-center gap-2 py-1.5 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('file-search-db.index') ? 'active' : '' }}">
+          class="sidebar-submodule-header flex items-center gap-2 py-1.5 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('file-search-db.index') && ! in_array(request('url'), ['cadastral', 'survey'], true) ? 'active' : '' }}">
           <i data-lucide="table" class="h-4 w-4 text-orange-500"></i>
           <span>Problem Files</span>
         </a>
@@ -369,7 +357,7 @@
           data-section="otherApplications-lands">
           <div class="flex items-center gap-2">
             <i data-lucide="files" class="h-4 w-4 text-orange-500"></i>
-            <span>Parcel/Title Management</span>
+            <span>Parcel/Title Management (Post CofO)</span>
           </div>
           <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200"
             data-chevron="otherApplications-lands"></i>
@@ -385,80 +373,77 @@
             <a href="{{ route('duplex-parcel-update.index') }}?mode=land"
               class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ (request()->routeIs('duplex-parcel-update.*') && request()->query('mode') === 'land') ? 'active' : '' }}">
               <i data-lucide="layers" class="h-3.5 w-3.5 text-orange-400"></i>
-              <span>APU - Advance Parcel Update (Duplex)</span>
+              <span>Advance Parcel Update (Duplex)</span>
             </a>
           @endif
 
-          <!-- i. Change of Purpose -->
-          <a href="{{ route('change-of-purpose.index') }}?mode=land"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ (request()->routeIs('change-of-purpose.*') && request()->query('mode') === 'land') ? 'active' : '' }}">
-            <i data-lucide="repeat" class="h-3.5 w-3.5 text-orange-400"></i>
-            <span>Change of Purpose</span>
-          </a>
-
-          <!-- ii. Loss of Document -->
-          <a href="{{ route('loss-of-document.index') }}"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('loss-of-document.index') ? 'active' : '' }}">
-            <i data-lucide="file-warning" class="h-3.5 w-3.5 text-orange-400"></i>
-            <span>Loss of Document</span>
-          </a>
-
-          <!-- iii. Temporary File -->
-          <a href="{{ route('temporary-file.index') }}"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('temporary-file.*') ? 'active' : '' }}">
-            <i data-lucide="file-clock" class="h-3.5 w-3.5 text-orange-400"></i>
-            <span>Temporary File</span>
-          </a>
-
-          <!-- iv. Parcel Update -->
-          @if($hasRole('Parcel Update-New'))
+          <!-- ii. Simple Parcel Update -->
           <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
-            data-section="parcelUpdate-lands">
+            data-section="simpleParcelUpdate-lands">
             <div class="flex items-center gap-2">
               <i data-lucide="map" class="h-3.5 w-3.5 text-orange-400"></i>
-              <span>Parcel Update-New</span>
+              <span>Simple Parcel Update</span>
             </div>
-            <i data-lucide="chevron-right" class="h-3.5 w-3.5 transition-transform duration-200" data-chevron="parcelUpdate-lands"></i>
+            <i data-lucide="chevron-right" class="h-3.5 w-3.5 transition-transform duration-200" data-chevron="simpleParcelUpdate-lands"></i>
           </div>
 
-          <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="parcelUpdate-lands">
-            <!-- 1. Plot Subdivision -->
-            <a href="{{ route('plot-subdivision.index') }}?mode=land"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ (request()->routeIs('plot-subdivision.*') && request()->query('mode') === 'land') ? 'active' : '' }}">
-              <i data-lucide="split-square-horizontal" class="h-3.5 w-3.5 text-orange-400"></i>
-              <span>Plot Subdivision</span>
+          <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="simpleParcelUpdate-lands">
+            <!-- 1. Change of Purpose -->
+            <a href="{{ route('change-of-purpose.index') }}?mode=land"
+              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ (request()->routeIs('change-of-purpose.*') && request()->query('mode') === 'land') ? 'active' : '' }}">
+              <i data-lucide="repeat" class="h-3.5 w-3.5 text-orange-400"></i>
+              <span>Change of Purpose</span>
             </a>
 
-            <!-- 2. Plot Merger -->
-            <a href="{{ route('plot-merger.index') }}?mode=land"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ (request()->routeIs('plot-merger.*') && request()->query('mode') === 'land') ? 'active' : '' }}">
-              <i data-lucide="combine" class="h-3.5 w-3.5 text-orange-400"></i>
-              <span>Plot Merger</span>
-            </a>
+            <!-- 2. Parcel Update - New -->
+            @if($hasRole('Parcel Update-New'))
+            <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md"
+              data-section="parcelUpdate-lands">
+              <div class="flex items-center gap-2">
+                <i data-lucide="map" class="h-3.5 w-3.5 text-orange-400"></i>
+                <span>Parcel Update - New</span>
+              </div>
+              <i data-lucide="chevron-right" class="h-3.5 w-3.5 transition-transform duration-200" data-chevron="parcelUpdate-lands"></i>
+            </div>
 
-            <!-- 3. Plot Extension -->
-            <a href="{{ route('plot-extension.index') }}?mode=land"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ (request()->routeIs('plot-extension.*') && request()->query('mode') === 'land') ? 'active' : '' }}">
-              <i data-lucide="expand" class="h-3.5 w-3.5 text-orange-400"></i>
-              <span>Plot Extension</span>
-            </a>
+            <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="parcelUpdate-lands">
+              <!-- 1. Plot Subdivision -->
+              <a href="{{ route('plot-subdivision.index') }}?mode=land"
+                class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ (request()->routeIs('plot-subdivision.*') && request()->query('mode') === 'land') ? 'active' : '' }}">
+                <i data-lucide="split-square-horizontal" class="h-3.5 w-3.5 text-orange-400"></i>
+                <span>Plot Subdivision</span>
+              </a>
 
-            <!-- 4. Plot Separation -->
-            <a href="{{ route('plot-separation.index') }}?mode=land"
-              class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ (request()->routeIs('plot-separation.*') && request()->query('mode') === 'land') ? 'active' : '' }}">
-              <i data-lucide="scissors" class="h-3.5 w-3.5 text-orange-400"></i>
-              <span>Plot Separation</span>
-            </a>
+              <!-- 2. Plot Merger -->
+              <a href="{{ route('plot-merger.index') }}?mode=land"
+                class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ (request()->routeIs('plot-merger.*') && request()->query('mode') === 'land') ? 'active' : '' }}">
+                <i data-lucide="combine" class="h-3.5 w-3.5 text-orange-400"></i>
+                <span>Plot Merger</span>
+              </a>
 
-            <!-- 5. Parcel Update-Legacy (view only) -->
+              <!-- 3. Plot Extension -->
+              <a href="{{ route('plot-extension.index') }}?mode=land"
+                class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ (request()->routeIs('plot-extension.*') && request()->query('mode') === 'land') ? 'active' : '' }}">
+                <i data-lucide="expand" class="h-3.5 w-3.5 text-orange-400"></i>
+                <span>Plot Extension</span>
+              </a>
+
+              <!-- 4. Plot Separation -->
+              <a href="{{ route('plot-separation.index') }}?mode=land"
+                class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ (request()->routeIs('plot-separation.*') && request()->query('mode') === 'land') ? 'active' : '' }}">
+                <i data-lucide="scissors" class="h-3.5 w-3.5 text-orange-400"></i>
+                <span>Plot Separation</span>
+              </a>
+            </div>
+
+            <!-- 3. Parcel Update - Legacy (view only) -->
             <a href="{{ route('admin.manual-linkage.index') }}?url=land_view"
               class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('admin.manual-linkage.*') && request()->query('url') === 'land_view' ? 'active' : '' }}">
               <i data-lucide="link" class="h-3.5 w-3.5 text-orange-400"></i>
-              <span>Parcel Update-Legacy</span>
+              <span>Parcel Update - Legacy</span>
             </a>
-
+            @endif
           </div>
-          @endif
 
           <!-- iii. Title Status Update -->
           <a href="{{ route('title-status.index') }}?url=land"
@@ -467,13 +452,39 @@
             <span>Title Status Update</span>
           </a>
 
-          <!-- iv. Re-grant Management -->
+          <!-- iv. Loss of Document: Land FC and OSS keep separate lists -->
+          <a href="{{ route('loss-of-document.index') }}"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('loss-of-document.index') ? 'active' : '' }}">
+            <i data-lucide="file-warning" class="h-3.5 w-3.5 text-orange-400"></i>
+            <span>Loss of Document (Land FC)</span>
+          </a>
+          <a href="{{ route('oss-loss-of-document.index') }}"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('oss-loss-of-document.index') ? 'active' : '' }}">
+            <i data-lucide="file-warning" class="h-3.5 w-3.5 text-orange-400"></i>
+            <span>Loss of Document (OSS)</span>
+          </a>
+
+          <!-- v. Temporary File -->
+          <a href="{{ route('temporary-file.index') }}"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('temporary-file.*') ? 'active' : '' }}">
+            <i data-lucide="file-clock" class="h-3.5 w-3.5 text-orange-400"></i>
+            <span>Temporary File</span>
+          </a>
+
+          <!-- vi. Re-grant Management -->
           {{-- <a href="{{ route('regrant.index') }}"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('regrant.index') ? 'active' : '' }}">
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('regrant.index') && ! in_array(request('url'), ['cadastral', 'survey'], true) ? 'active' : '' }}">
             <i data-lucide="refresh-cw" class="h-3.5 w-3.5 text-indigo-400"></i>
             <span>Re-grant</span>
           </a> --}}
         </div>
+
+        <!-- Parcel Update: the registers (Parcel Update + Duplex + Legacy), one tab per type -->
+        <a href="{{ route('parcel-register.index', ['type' => 'subdivision', 'mode' => 'land']) }}"
+          class="sidebar-submodule-header flex items-center gap-2 py-1.5 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('parcel-register.index') && request()->query('mode') === 'land' ? 'active' : '' }}">
+          <i data-lucide="map" class="h-4 w-4 text-orange-500"></i>
+          <span>Post CofO</span>
+        </a>
       @endif
 
       <!-- h. Digital Archive (standalone) -->
@@ -540,12 +551,12 @@
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="edmsUpdate-lands">
           <a href="/scanning?url=scmore"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('scanning') && request()->query('url') === 'scmore' ? 'active' : '' }}">
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('scanning') && request()->query('url') === 'scmore' && ! request()->boolean('cadastral') && ! request()->boolean('survey') && ! request()->filled('from') ? 'active' : '' }}">
             <i data-lucide="scan-line" class="h-3.5 w-3.5 text-orange-500"></i>
             <span>Scan More</span>
           </a>
           <a href="/pagetyping?url=ptmore"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('pagetyping') && request()->query('url') === 'ptmore' ? 'active' : '' }}">
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->is('pagetyping') && request()->query('url') === 'ptmore' && ! request()->boolean('cadastral') && ! request()->boolean('survey') && ! request()->filled('from') ? 'active' : '' }}">
             <i data-lucide="file-text" class="h-3.5 w-3.5 text-orange-500"></i>
             <span>Type More</span>
           </a>

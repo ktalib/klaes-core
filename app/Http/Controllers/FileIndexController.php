@@ -1809,7 +1809,7 @@ class FileIndexController extends Controller
                 ], 409);
             }
 
-            $fileIndexing->delete();
+            app(\App\Services\FileNumber\CrossedOutFiles::class)->crossOutIndexings([$fileIndexing->id]);
 
             Log::info('File indexing deleted', [
                 'file_indexing_id' => $id,
@@ -3101,7 +3101,10 @@ class FileIndexController extends Controller
             $PageDescription = 'Generate tracking sheet for file indexing record';
             $settings = settings(); // Add missing settings variable
 
-            return view('fileindexing.tracking-sheet', compact('PageTitle', 'PageDescription', 'fileIndexing', 'tracker', 'settings'));
+            // Block-indexed file: the whole block on this one sheet (user, 2026-11-17).
+            $blockGroup = app(\App\Services\FileIndexing\BlockTrackingGroup::class)->forFileNumber($fileIndexing->file_number);
+
+            return view('fileindexing.tracking-sheet', compact('PageTitle', 'PageDescription', 'fileIndexing', 'tracker', 'settings', 'blockGroup'));
         } catch (Exception $e) {
             Log::error('Error generating tracking sheet', [
                 'file_indexing_id' => $id,
@@ -3216,12 +3219,18 @@ class FileIndexController extends Controller
                 'generated_at' => $trackingSheet->generated_at->format('M d, Y g:i A')
             ] : null;
 
+            // Block-indexed files (Land Block / KANGIS Block): every file in the block is
+            // listed on the sheet so the group travels on one sheet (user, 2026-11-17).
+            $blockGroup = app(\App\Services\FileIndexing\BlockTrackingGroup::class);
+            $blockGroups = $fileIndexings->mapWithKeys(fn ($fi) => [$fi->id => $blockGroup->forFileNumber($fi->file_number)])->all();
+
             return view('fileindexing.batch-tracking-sheet', compact(
                 'PageTitle',
                 'PageDescription',
                 'fileIndexings',
                 'trackersData',
-                'batchInfo'
+                'batchInfo',
+                'blockGroups'
             ));
         } catch (Exception $e) {
             Log::error('Error generating batch tracking sheets', [
@@ -4001,7 +4010,8 @@ class FileIndexController extends Controller
             }
 
             $entries = array_map(function (array $record) {
-                $fileTitle = trim(($record['applicant_name'] ?? '') . ' • ' . ($record['land_use'] ?? 'Land Record'));
+                // The title is the holder's name only: no "(RC: …)" and no "• Land use" (user, 2026-11-12).
+                $fileTitle = trim(preg_replace('/\s*\(RC:[^)]*\)\s*$/', '', (string) ($record['applicant_name'] ?? '')));
 
                 return [
                     'file_number' => $record['file_number'],
@@ -6110,9 +6120,7 @@ class FileIndexController extends Controller
             }
 
             // Soft delete by setting is_deleted = 1
-            $fileIndexing->is_deleted = 1;
-            $fileIndexing->deleted_at = now();
-            $fileIndexing->save();
+            app(\App\Services\FileNumber\CrossedOutFiles::class)->crossOutIndexings([$fileIndexing->id]);
 
             Log::info('File indexed record soft deleted', [
                 'file_id' => $id,

@@ -1,12 +1,19 @@
 @extends('layouts.app')
 
 @section('content')
+@php
+    // Cadastral > Verification > File Status > DCIV Management (user, 2026-10-14): this page,
+    // view only. ?url=cadastral hides Generate DCIV FileNo and the row action menu.
+    $dcivReadOnly = in_array(request('url'), ['cadastral', 'survey'], true);
+@endphp
 @push('styles')
     <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
 @endpush
 @push('scripts')
     <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
     <script src="{{ asset('js/global-fileno-modal.js') }}"></script>
+    <script src="{{ asset('js/master-delete.js') }}"></script>
+    <script src="{{ asset('js/dciv-master-delete.js') . '?v=4' }}"></script>
 @endpush
 <div class="flex-1 overflow-auto bg-slate-50/60"
     x-data='dcivGenerator({
@@ -42,10 +49,10 @@
         <div class="max-w-[95%] mx-auto px-4 sm:px-6 lg:px-8">
             <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-8">
                 <div>
-                    <h1 class="text-3xl font-extrabold text-slate-900 tracking-tight">DCIV File Number Generation</h1>
-                    <p class="text-slate-500 text-sm mt-1">Manage and generate DCIV file numbers.</p>
+                    <h1 class="text-3xl font-extrabold text-slate-900 tracking-tight">{{ $dcivReadOnly ? 'DCIV Management' : 'DCIV File Number Generation' }}</h1>
+                    <p class="text-slate-500 text-sm mt-1">{{ $dcivReadOnly ? 'DCIV file numbers (view only).' : 'Manage and generate DCIV file numbers.' }}</p>
                 </div>
-                <div class="flex items-center gap-3 w-full md:w-auto">
+                <div class="flex items-center gap-3 w-full md:w-auto" @if ($dcivReadOnly) style="display:none" @endif>
                     <div class="flex flex-wrap gap-4">
                         <button 
                             @click="showGenerateModal = true"
@@ -58,6 +65,7 @@
             </div>
 
             <!-- Statistics Cards -->
+            @if (! in_array(request('url'), ['cadastral', 'survey'], true)) {{-- no dashboard cards from the Cadastral sidebar (user, 2026-10-18) --}}
             <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
                 <!-- Daily Stats -->
                 <div class="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm hover:shadow-md transition-all group overflow-hidden relative">
@@ -125,13 +133,20 @@
                     </div>
                 </div>
             </div>
+            @endif
 
             <!-- Existing Records Table -->
             <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
                 <div class="bg-slate-50 px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                    <h3 class="font-bold text-slate-800">Generated DCIV Records</h3>
-                    <!-- Source legend -->
+                    <h3 class="font-bold text-slate-800">{{ $dcivReadOnly ? 'DCIV Records' : 'Generated DCIV Records' }}</h3>
+                    <!-- Source filter + legend -->
                     <div class="flex items-center gap-3 flex-wrap">
+                        <select id="dciv-source-filter" aria-label="Filter by source"
+                                class="text-xs font-bold text-slate-600 border border-slate-200 rounded-lg px-2 py-1 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20">
+                            <option value="">All sources</option>
+                            <option value="commissioned">Commissioned</option>
+                            <option value="indexed">Indexed File</option>
+                        </select>
                         <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest">Source Key:</span>
                         <span class="inline-flex items-center gap-1.5">
                             <span class="w-2.5 h-2.5 rounded-sm bg-emerald-200 border border-emerald-300 flex-shrink-0"></span>
@@ -156,6 +171,7 @@
                                     <div class="text-[8px] font-bold text-slate-300 normal-case tracking-normal mt-0.5">dciv_link &middot; file_indexing_links</div>
                                 </th>
                                 <th class="px-6 py-4 whitespace-nowrap">File Title</th>
+                                <th class="px-6 py-4 text-center whitespace-nowrap">Serial No</th>
                                 <th class="px-6 py-4 text-center whitespace-nowrap">TP No</th>
                                 <th class="px-6 py-4 text-center whitespace-nowrap">Plot No</th>
                                 <th class="px-6 py-4 whitespace-nowrap">LGA</th>
@@ -164,7 +180,9 @@
                                 <th class="px-6 py-4 text-center whitespace-nowrap">Time Commissioned</th>
                                 <th class="px-6 py-4 text-center whitespace-nowrap">Date Commissioned</th>
                                 <th class="px-6 py-4 text-center whitespace-nowrap">Source</th>
-                                <th class="px-6 py-4 text-right whitespace-nowrap">Actions</th>
+                                @unless ($dcivReadOnly)
+                                    <th class="px-6 py-4 text-right whitespace-nowrap">Actions</th>
+                                @endunless
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100 text-sm text-slate-600">
@@ -253,6 +271,12 @@
                                              <div>
                                                 <label class="block text-xs font-bold text-slate-600 mb-1 uppercase">Reason why the file is under investigation <span class="text-red-500 ">*</span></label>
                                                 <input type="text" x-model="formData.reason" placeholder="Enter Reason" class="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-medium text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all hover:border-slate-400 shadow-sm">
+                                            </div>
+
+                                            <!-- Serial No: free-text attribute, not the file-number serial; no validation -->
+                                            <div>
+                                                <label class="block text-xs font-bold text-slate-600 mb-1 uppercase">Serial No</label>
+                                                <input type="text" x-model="formData.dciv_serial_no" placeholder="Enter Serial No" class="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-medium text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all hover:border-slate-400 shadow-sm">
                                             </div>
 
                                             <!-- Location Details -->
@@ -386,12 +410,12 @@
                                                                         </div>
                                                                     </div>
                                                                     <div>
-                                                                        <label class="block text-[10px] font-black text-slate-500 mb-1.5 uppercase tracking-wider">Related File Title <span class="text-red-500">*</span></label>
-                                                                        <input type="text" 
-                                                                               x-model="rel.secondary_title" 
+                                                                        <label class="block text-[10px] font-black text-slate-500 mb-1.5 uppercase tracking-wider">Related File Title <span x-show="rel.is_found" class="text-red-500">*</span><span x-show="rel.file_number && !rel.is_found" class="normal-case font-semibold text-slate-400">(optional - not indexed)</span></label>
+                                                                        <input type="text"
+                                                                               x-model="rel.secondary_title"
                                                                                :readonly="rel.is_found"
-                                                                               :class="[rel.is_found ? 'bg-slate-100 cursor-not-allowed' : 'bg-white', enableRelatedFiles && !rel.secondary_title ? 'border-red-300 ring-2 ring-red-100' : 'border-slate-300']"
-                                                                               placeholder="Enter Secondary Title" 
+                                                                               :class="[rel.is_found ? 'bg-slate-100 cursor-not-allowed' : 'bg-white', enableRelatedFiles && rel.is_found && !rel.secondary_title ? 'border-red-300 ring-2 ring-red-100' : 'border-slate-300']"
+                                                                               :placeholder="rel.file_number && !rel.is_found ? 'Optional - file not indexed' : 'Enter Secondary Title'"
                                                                                class="w-full rounded-xl px-4 py-2.5 text-xs font-medium text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all hover:border-slate-400 shadow-sm">
                                                                     </div>
                                                                 </div>
@@ -430,15 +454,15 @@
                                                 <div>
                                                     <label class="block text-xs font-bold text-slate-600 mb-1 uppercase">Year</label>
                                                     {{-- The serial series is per year, so a manual serial picks its year too:
-                                                         DCIV-2025-400 and DCIV-2026-400 are different numbers issued by
-                                                         different counters. Only years with an initialized counter for the
-                                                         selected prefix are offered. Auto is always the current year. --}}
+                                                         DCIV-2025-400 and DCIV-2026-400 are different numbers. Manual includes
+                                                         available years from dciv_grouping, including the current year; auto
+                                                         continues to use the current year's counter. Uninitialized years are flagged. --}}
                                                     <template x-if="serialMode === 'manual' && !editMode">
                                                         <select x-model="formData.year" @change="onYearPicked()"
                                                             class="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-medium text-slate-700 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all hover:border-slate-400 shadow-sm">
                                                             <template x-for="y in availableYears" :key="y.year">
                                                                 <option :value="String(y.year)"
-                                                                        x-text="y.initialized ? y.year : y.year + ' — no counter'"></option>
+                                                                        x-text="(y.initialized || y.year < {{ (int) date('Y') }}) ? y.year : y.year + ' — no counter'"></option>
                                                             </template>
                                                         </select>
                                                     </template>
@@ -461,7 +485,10 @@
                                                                 class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-widest transition">Auto</button>
                                                         </div>
                                                     </div>
-                                                    <input type="number" min="1" x-model="formData.serial_number"
+                                                    {{-- Digits only, never starting with 0 (user, 2026-11-16). --}}
+                                                    <input type="number" min="1" step="1" x-model="formData.serial_number"
+                                                        @keydown="['e', 'E', '+', '-', '.', ','].includes($event.key) && $event.preventDefault()"
+                                                        @input="cleanSerial($event)"
                                                         @input.debounce.400ms="onSerialTyped()"
                                                         :disabled="serialMode === 'auto' || editMode"
                                                         :class="(serialMode === 'auto' || editMode)
@@ -611,7 +638,31 @@
                                         <div class="p-5 space-y-4">
                                             <div>
                                                 <label class="block text-xs font-bold text-slate-600 mb-1 uppercase">Full File Number</label>
-                                                <div class="px-4 py-2 bg-blue-50 border border-blue-100 rounded-lg font-mono text-xs text-blue-700 font-bold shadow-inner" x-text="formData.full_file_number"></div>
+                                                {{-- INDEXED FILE (Manual) numbers can be corrected; a commissioned number stays (user, 2026-12-04).
+                                                     Picked, not typed (user): Prefix, Year (earlier years, as Manual) and Serial, as on the
+                                                     Generate card; the full number builds itself. --}}
+                                                <template x-if="formData.number_editable && !viewMode">
+                                                    <div class="grid grid-cols-3 gap-2 mb-2">
+                                                        <select x-model="formData.re_prefix" aria-label="Prefix"
+                                                            class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 shadow-sm">
+                                                            <option value="DCIV">DCIV</option>
+                                                            <option value="LPCC">LPCC</option>
+                                                        </select>
+                                                        <select x-model="formData.re_year" aria-label="Year"
+                                                            class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 shadow-sm">
+                                                            <template x-for="y in renumberYears" :key="y">
+                                                                <option :value="String(y)" x-text="y" :selected="String(y) === String(formData.re_year)"></option>
+                                                            </template>
+                                                        </select>
+                                                        <input type="number" min="1" step="1" x-model="formData.re_serial" aria-label="Serial number" placeholder="Serial"
+                                                            @keydown="['e', 'E', '+', '-', '.', ','].includes($event.key) && $event.preventDefault()"
+                                                            @input="formData.re_serial = String($event.target.value).replace(/\D/g, '').replace(/^0+/, '')"
+                                                            class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 shadow-sm">
+                                                    </div>
+                                                </template>
+                                                <div x-show="formData.number_editable && !viewMode" class="px-4 py-2 bg-blue-50 border border-blue-100 rounded-lg font-mono text-xs text-blue-700 font-bold shadow-inner" x-text="renumberTarget || formData.full_file_number"></div>
+                                                <p x-show="formData.number_editable && !viewMode" class="mt-1 text-[11px] text-slate-500">Indexed file: pick the right Prefix, Year and Serial. The number changes everywhere and takes the new number's tracking ID.</p>
+                                                <div x-show="!formData.number_editable || viewMode" class="px-4 py-2 bg-blue-50 border border-blue-100 rounded-lg font-mono text-xs text-blue-700 font-bold shadow-inner" x-text="formData.full_file_number"></div>
                                             </div>
 
                                             <div>
@@ -622,6 +673,11 @@
                                             <div>
                                                 <label class="block text-xs font-bold text-slate-600 mb-1 uppercase">Reason why the file is under investigation</label>
                                                 <input type="text" x-model="formData.reason" :disabled="viewMode" placeholder="Enter Reason" class="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-medium text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all hover:border-slate-400 shadow-sm disabled:bg-slate-50">
+                                            </div>
+
+                                            <div>
+                                                <label class="block text-xs font-bold text-slate-600 mb-1 uppercase">Serial No</label>
+                                                <input type="text" x-model="formData.dciv_serial_no" :disabled="viewMode" placeholder="Enter Serial No" class="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-medium text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 transition-all hover:border-slate-400 shadow-sm disabled:bg-slate-50">
                                             </div>
 
                                             <!-- Location Details -->
@@ -700,7 +756,11 @@
                                         <div class="p-5 space-y-4">
                                             <div>
                                                 <label class="block text-xs font-bold text-slate-600 mb-1 uppercase">Tracking ID</label>
-                                                <div class="px-4 py-2 bg-red-50 border border-red-100 rounded-lg font-mono text-xs text-red-600 font-extrabold shadow-inner" x-text="formData.tracking_id || 'N/A'"></div>
+                                                <div class="px-4 py-2 bg-red-50 border border-red-100 rounded-lg font-mono text-xs text-red-600 font-extrabold shadow-inner" x-text="(formData.number_editable && !viewMode && formData.re_tracking_id) ? formData.re_tracking_id : (formData.tracking_id || 'N/A')"></div>
+                                                {{-- A corrected number (INDEXED FILE) shows the tracking ID it will take, looked up as it is picked. --}}
+                                                <p x-show="formData.number_editable && !viewMode && formData.re_status" class="mt-1 text-[11px] font-semibold"
+                                                   :class="formData.re_status === 'ok' ? 'text-emerald-700' : (formData.re_status === 'checking' ? 'text-slate-500' : 'text-rose-600')"
+                                                   x-text="({ ok: 'New tracking ID for ' + renumberTarget + ' (was ' + (formData.original_tracking_id || '-') + '). Saved on Update.', checking: 'Looking up ' + renumberTarget + '…', taken: renumberTarget + ' is already issued to another file.', missing: renumberTarget + ' is not free in the DCIV grouping register.', error: 'Could not look up ' + renumberTarget + '.' })[formData.re_status] || ''"></p>
                                             </div>
 
                                             <div class="grid grid-cols-2 gap-4">
@@ -1052,20 +1112,28 @@ document.addEventListener('click', function(e) {
 });
 
 $(document).ready(function() {
+    $(document).on('change', '#dciv-source-filter', function () {
+        $('#dciv-records-table').DataTable().ajax.reload();
+    });
+
     var dcivTable = $('#dciv-records-table').DataTable({
         processing: true,
         serverSide: true,
         ajax: {
             url: '{{ route("dciv-generation.data") }}',
-            type: 'GET'
+            type: 'GET',
+            data: function (d) {
+                d.source_filter = $('#dciv-source-filter').val() || '';
+            }
         },
         pageLength: 20,
-        order: [[10, 'desc']],
+        order: [[11, 'desc']],
         columns: [
             { data: null, name: 'sn', orderable: false, searchable: false, className: 'text-center font-bold text-slate-400 text-xs whitespace-nowrap', render: function(data, type, row, meta) { return meta.row + meta.settings._iDisplayStart + 1; } },
             { data: 'file_number', name: 'full_file_number', orderable: true },
             { data: 'related_fileno', name: 'related_fileno', orderable: false, searchable: false, className: 'text-center' },
             { data: 'file_name', name: 'file_name', orderable: true, className: 'font-medium text-slate-700 whitespace-nowrap' },
+            { data: 'dciv_serial_no', name: 'dciv_serial_no', orderable: true, className: 'text-center font-mono text-xs whitespace-nowrap' },
             { data: 'tp_no', name: 'tp_no', orderable: true, className: 'text-center font-mono text-xs whitespace-nowrap' },
             { data: 'plot_no', name: 'plot_no', orderable: true, className: 'text-center font-mono text-xs whitespace-nowrap' },
             { data: 'lga', name: 'lga', orderable: true, className: 'text-xs font-bold text-slate-600 whitespace-nowrap' },
@@ -1081,14 +1149,17 @@ $(document).ready(function() {
                 searchable: false,
                 className: 'text-center whitespace-nowrap'
             },
+            @unless ($dcivReadOnly)
             { data: 'actions', name: 'actions', orderable: false, searchable: false, className: 'text-right' }
+            @endunless
         ],
         createdRow: function(row, data) {
-            const sourceTable = String(data.source_table || '').toLowerCase();
-            if (sourceTable.indexOf('file_index') !== -1) {
-                $(row).addClass('dciv-row-indexed');
-            } else if (sourceTable.indexOf('dciv_file_no') !== -1) {
+            // is_commissioned: false for File Indexing rows and for Manual-serial /
+            // indexing-mirrored dciv_file_no rows (see isCommissionedOrigin).
+            if (data.is_commissioned) {
                 $(row).addClass('dciv-row-commissioned');
+            } else {
+                $(row).addClass('dciv-row-indexed');
             }
         },
         drawCallback: function() {
@@ -1107,7 +1178,7 @@ $(document).ready(function() {
         },
         language: {
             processing: '<div class="flex items-center justify-center gap-3 py-4"><div class="w-5 h-5 border-2 border-blue-100 border-t-blue-600 rounded-full animate-spin"></div><span class="text-sm font-bold text-slate-500">Loading records...</span></div>',
-            emptyTable: '<div class="py-8 text-center text-slate-400 italic">No records found. Click "Generate DCIV FileNo" to start.</div>',
+            emptyTable: '<div class="py-8 text-center text-slate-400 italic">{{ $dcivReadOnly ? 'No records found.' : 'No records found. Click "Generate DCIV FileNo" to start.' }}</div>',
             info: 'Showing _START_ to _END_ of _TOTAL_ records',
             infoFiltered: '(filtered from _MAX_ total)',
             lengthMenu: 'Show _MENU_ per page',

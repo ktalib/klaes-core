@@ -16,6 +16,9 @@
             </button>
         </div>
 
+        {{-- Where this page sits in the SPAS workflow. --}}
+        @include('special_assignment.partials.workflow', ['current' => ['contravention', 'response', 'second']])
+
         {{-- Stats --}}
         <div class="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-6">
             <div class="bg-white rounded-xl border border-gray-200 p-4 flex items-center gap-4">
@@ -46,18 +49,28 @@
             </button>
         </div>
 
+        {{-- Batch print bar: shows once a served 1st Serve is ticked. --}}
+        <div id="fs-batch-bar" class="hidden fixed bottom-5 left-1/2 transform -translate-x-1/2 z-50 bg-white border border-yellow-300 shadow-2xl rounded-2xl px-4 py-3 flex flex-wrap items-center gap-3">
+            <span class="text-sm font-bold text-gray-800"><span id="fs-batch-count">0</span> selected</span>
+            <button type="button" id="fs-batch-print" class="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold text-white" style="background:rgb(186,191,12)">
+                <i data-lucide="printer" class="w-3.5 h-3.5"></i> Generate 1st Serve notices
+            </button>
+            <button type="button" id="fs-batch-clear" class="text-xs font-semibold text-gray-500 hover:text-gray-700">Clear</button>
+        </div>
+
         {{-- First Serve Table --}}
         <div id="tab-first-serve" class="tab-content">
             <div class="bg-white rounded-xl border border-gray-200 overflow-hidden">
                 <div class="px-5 py-4 border-b border-gray-100"><h2 class="text-sm font-semibold text-gray-700">First Serve Notices</h2></div>
                 <div class="p-4">
-                    <table id="first-serve-table" class="w-full text-sm" style="width:100%">
+                    @include('special_assignment.partials.table_case')
+                    <table id="first-serve-table" class="spas-table w-full text-sm" style="width:100%">
                         <thead><tr class="text-left text-xs text-gray-500 uppercase">
-                            <th class="px-3 py-2">#</th><th class="px-3 py-2">File No</th>
+                            <th class="px-3 py-2 whitespace-nowrap"><input type="checkbox" class="fs-batch-all mr-2 align-middle" title="Select every served notice on this page"> #</th><th class="px-3 py-2">SPAS ID</th><th class="px-3 py-2">File No</th>
                             <th class="px-3 py-2">Recipient</th><th class="px-3 py-2">Phone</th>
                             <th class="px-3 py-2">Date Served</th><th class="px-3 py-2">SMS</th>
                             <th class="px-3 py-2">Days Ago</th><th class="px-3 py-2">Status</th>
-                            <th class="px-3 py-2">2nd Serve</th>
+                            <th class="px-3 py-2">2nd Serve</th><th class="px-3 py-2">Actions</th>
                         </tr></thead>
                         <tbody></tbody>
                     </table>
@@ -73,13 +86,13 @@
                     <p class="text-xs text-gray-500 mt-0.5">First serves that have reached 14 days. Second serves are issued automatically — use <span class="font-medium">Issue Now</span> only to send one ahead of the daily run.</p>
                 </div>
                 <div class="p-4">
-                    <table id="second-serve-table" class="w-full text-sm" style="width:100%">
+                    <table id="second-serve-table" class="spas-table w-full text-sm" style="width:100%">
                         <thead><tr class="text-left text-xs text-gray-500 uppercase">
-                            <th class="px-3 py-2">#</th><th class="px-3 py-2">File No</th>
+                            <th class="px-3 py-2">#</th><th class="px-3 py-2">SPAS ID</th><th class="px-3 py-2">File No</th>
                             <th class="px-3 py-2">Recipient</th><th class="px-3 py-2">Phone</th>
                             <th class="px-3 py-2">1st Serve</th><th class="px-3 py-2">Days Since</th>
                             <th class="px-3 py-2">2nd Serve</th><th class="px-3 py-2">SMS</th>
-                            <th class="px-3 py-2">Status</th><th class="px-3 py-2">Action</th>
+                            <th class="px-3 py-2">Status</th><th class="px-3 py-2">Actions</th>
                         </tr></thead>
                         <tbody></tbody>
                     </table>
@@ -143,6 +156,7 @@
     .dataTables_wrapper .dataTables_length select { border:1px solid #e5e7eb; border-radius:.5rem; padding:.25rem .5rem; }
 </style>
 
+<script src="{{ asset('js/spas-pipeline.js') }}?v={{ @filemtime(public_path('js/spas-pipeline.js')) }}"></script>
 <script src="{{ asset('js/global-fileno-modal.js') }}"></script>
 <script>
 const CSRF         = '{{ csrf_token() }}';
@@ -182,21 +196,65 @@ $(document).ready(function () {
     });
 
     // ── DataTables ──────────────────────────────────────────────────────────
+    // Batch print: a served row has a notice to print; one not yet served cannot be picked.
+    const fsPicked = new Set();
     const firstCols = [
-        { data:'DT_RowIndex', orderable:false, searchable:false }, { data:'file_number' },
+        { data:'DT_RowIndex', orderable:false, searchable:false, render: (d, t, row) => row.notice_id
+            ? `<span style="white-space:nowrap"><input type="checkbox" class="fs-batch-check mr-2 align-middle" value="${row.notice_id}" data-ref="${$('<div>').text(row.spa_id || row.file_number || '').html()}" ${fsPicked.has(String(row.notice_id)) ? 'checked' : ''}>${d}</span>`
+            : `<span style="white-space:nowrap"><input type="checkbox" disabled class="mr-2 align-middle opacity-40 cursor-not-allowed" title="Not served yet — nothing to print">${d}</span>` }, { data:'spa_id', render: d => `<span style="white-space:nowrap;font-weight:600">${d||'—'}</span>` }, { data:'file_number', render: d => `<span style="white-space:nowrap">${d||'—'}</span>` },
         { data:'recipient' }, { data:'phone' }, { data:'served_date' }, { data:'sms_sent' },
-        { data:'days_ago', render: d => d != null ? `<span class="px-2 py-0.5 rounded-full text-xs ${d>=14?'bg-red-100 text-red-700':'bg-green-100 text-green-700'}">${d}d ago</span>` : '—' },
-        { data:'status', render: d => `<span class="px-2 py-0.5 rounded-full text-xs font-medium ${d==='served'?'bg-green-100 text-green-700':'bg-amber-100 text-amber-700'}">${d||'—'}</span>` },
+        { data:'days_ago', render: d => d != null ? `<span class="px-2 py-0.5 rounded-full text-xs ${d>=14?'bg-red-100 text-red-700':'bg-green-100 text-green-700'}" style="white-space:nowrap">${d}d ago</span>` : '—' },
+        // served = green; pending (owed but not yet out) = amber; a record with no
+        // contravention owes no notice = grey.
+        { data:'status', render: d => `<span class="px-2 py-0.5 rounded-full text-xs font-medium ${d==='served'?'bg-green-100 text-green-700':d==='responded'?'bg-blue-100 text-blue-700':(d==='no_contravention'?'bg-gray-100 text-gray-500':'bg-amber-100 text-amber-700')}" style="white-space:nowrap">${d||'—'}</span>` },
+        { data:'second_serve', orderable:false, searchable:false, defaultContent:'—' },
         { data:'action', orderable:false, searchable:false },
     ];
     const secondCols = [
-        { data:'DT_RowIndex', orderable:false, searchable:false }, { data:'file_number' },
+        { data:'DT_RowIndex', orderable:false, searchable:false }, { data:'spa_id', render: d => `<span style="white-space:nowrap;font-weight:600">${d||'—'}</span>` }, { data:'file_number', render: d => `<span style="white-space:nowrap">${d||'—'}</span>` },
         { data:'recipient' }, { data:'phone' }, { data:'first_date' },
-        { data:'days_ago', render: d => d != null ? `<span class="px-2 py-0.5 rounded-full text-xs ${d>=14?'bg-red-100 text-red-700':'bg-green-100 text-green-700'}">${d}d ago</span>` : '—' },
+        { data:'days_ago', render: d => d != null ? `<span class="px-2 py-0.5 rounded-full text-xs ${d>=14?'bg-red-100 text-red-700':'bg-green-100 text-green-700'}" style="white-space:nowrap">${d}d ago</span>` : '—' },
         { data:'served_date' }, { data:'sms_sent' },
-        { data:'status', render: d => `<span class="px-2 py-0.5 rounded-full text-xs font-medium ${d==='served'?'bg-green-100 text-green-700':'bg-amber-100 text-amber-700'}">${d||'—'}</span>` },
+        { data:'status', render: d => `<span class="px-2 py-0.5 rounded-full text-xs font-medium ${d==='served'?'bg-green-100 text-green-700':(d==='responded'?'bg-blue-100 text-blue-700':'bg-amber-100 text-amber-700')}">${d||'—'}</span>` },
         { data:'action', orderable:false, searchable:false },
     ];
+
+    // ── Batch print of 1st Serve notices (sticky footer bar) ────────────────
+    const fsBar = document.getElementById('fs-batch-bar');
+    function fsRefresh() {
+        document.getElementById('fs-batch-count').textContent = fsPicked.size;
+        fsBar.classList.toggle('hidden', fsPicked.size === 0);
+        const boxes = [...document.querySelectorAll('#first-serve-table .fs-batch-check')];
+        const on = boxes.filter((b) => b.checked).length;
+        document.querySelectorAll('.fs-batch-all').forEach((all) => {
+            all.checked = boxes.length > 0 && on === boxes.length;
+            all.indeterminate = on > 0 && on < boxes.length;
+            all.disabled = boxes.length === 0;
+        });
+    }
+    $(document).on('change', '#first-serve-table .fs-batch-check', function () {
+        this.checked ? fsPicked.add(this.value) : fsPicked.delete(this.value);
+        fsRefresh();
+    });
+    $(document).on('change', '.fs-batch-all', function () {
+        document.querySelectorAll('#first-serve-table .fs-batch-check').forEach((b) => {
+            b.checked = this.checked;
+            this.checked ? fsPicked.add(b.value) : fsPicked.delete(b.value);
+        });
+        fsRefresh();
+    });
+    document.getElementById('fs-batch-clear').addEventListener('click', () => {
+        fsPicked.clear();
+        document.querySelectorAll('#first-serve-table .fs-batch-check').forEach((b) => { b.checked = false; });
+        fsRefresh();
+    });
+    document.getElementById('fs-batch-print').addEventListener('click', () => {
+        if (!fsPicked.size) return;
+        const qs = [...fsPicked].map((id) => 'ids[]=' + encodeURIComponent(id)).join('&');
+        window.open('{{ route('special-assignment.notice.print-batch') }}?' + qs, '_blank', 'noopener');
+    });
+    // Ticks survive paging and searching: a page's boxes are re-ticked from the set.
+    $('#first-serve-table').on('draw.dt', fsRefresh);
 
     const firstTable  = $('#first-serve-table').DataTable({ processing:true, serverSide:true, ajax:{ url: window.location.href, data: d=>({...d, ajax:1, type:'first'}) }, columns: firstCols });
     const secondTable = $('#second-serve-table').DataTable({ processing:true, serverSide:true, ajax:{ url: window.location.href, data: d=>({...d, ajax:1, type:'second'}) }, columns: secondCols });
@@ -222,8 +280,56 @@ $(document).ready(function () {
         return `${what}. SMS not sent — ${reason}${code}`;
     }
 
+    // ── Row ⋮ menu ──────────────────────────────────────────────────────────
+    // Opened FIXED and lifted to <body>: inside the table it would be clipped by
+    // the table's scroll box. The item handlers below are bound to the document
+    // for the same reason — once lifted, a menu is no longer inside the table.
+    function closeNoticeMenus() {
+        document.querySelectorAll('.notice-menu.is-open').forEach(m => {
+            m.classList.add('hidden'); m.classList.remove('is-open');
+            if (m._home) m._home.appendChild(m);   // back into its row
+        });
+    }
+    $(document).on('click', '.btn-notice-menu', function (e) {
+        e.stopPropagation();
+        const menu = this.parentElement.querySelector('.notice-menu') || this._menu;
+        const wasOpen = menu && menu.classList.contains('is-open');
+        closeNoticeMenus();
+        if (!menu || wasOpen) return;
+
+        this._menu = menu;
+        menu._home = this.parentElement;
+        document.body.appendChild(menu);
+        menu.classList.remove('hidden'); menu.classList.add('is-open');
+        Object.assign(menu.style, { position: 'fixed', zIndex: 2000 });
+
+        const r = this.getBoundingClientRect(), h = menu.offsetHeight, w = menu.offsetWidth;
+        const top = (window.innerHeight - r.bottom < h + 8 && r.top > h + 8) ? r.top - h - 4 : r.bottom + 4;
+        menu.style.top  = Math.max(8, top) + 'px';
+        menu.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
+    });
+    $(document).on('click', e => { if (!e.target.closest('.notice-menu')) closeNoticeMenus(); });
+    window.addEventListener('scroll', closeNoticeMenus, true);
+    window.addEventListener('resize', closeNoticeMenus);
+    $(document).on('click', '.notice-menu a', () => closeNoticeMenus());
+    // A redraw replaces the rows a lifted menu belongs to.
+    $('#first-serve-table, #second-serve-table').on('preDraw.dt', closeNoticeMenus);
+
+    // ── Resend a notice whose SMS did not go ────────────────────────────────
+    $(document).on('click', '.btn-resend-sms', async function () {
+        closeNoticeMenus();
+        const id = $(this).data('id');
+        const ok = await Swal.fire({ icon:'question', title:'Resend the SMS?', text:'The notice SMS will be sent again to the number on the record.', showCancelButton:true, confirmButtonText:'Resend' });
+        if (!ok.isConfirmed) return;
+        const res  = await fetch(`${SECOND_BASE}/${id}/resend`, { method:'POST', headers:{'X-CSRF-TOKEN':CSRF,'Content-Type':'application/json','Accept':'application/json'}, body:JSON.stringify({}) });
+        const data = await res.json().catch(() => ({}));
+        Swal.fire({ icon: data.success ? 'success' : 'error', title: data.success ? 'Sent' : 'Not sent', text: data.message || (data.success ? 'SMS sent.' : 'The SMS could not be sent.') });
+        firstTable.ajax.reload(null, false); secondTable.ajax.reload(null, false);
+    });
+
     // ── Trigger 2nd serve ───────────────────────────────────────────────────
-    $('#first-serve-table, #second-serve-table').on('click', '.btn-trigger-second', async function() {
+    $(document).on('click', '.btn-trigger-second', async function() {
+        closeNoticeMenus();
         const id  = $(this).data('id');
         const app = $(this).data('app');
         const ok  = await Swal.fire({ icon:'question', title:'Trigger Second Serve?', text:'An SMS will be sent and a second serve record created.', showCancelButton:true, confirmButtonText:'Yes, trigger' });
@@ -251,7 +357,8 @@ $(document).ready(function () {
     const phoneInput     = document.getElementById('notice-phone');
 
     // ── Issue first serve straight from a Field Data row (prefilled) ─────────
-    $('#first-serve-table').on('click', '.btn-issue-first', function () {
+    $(document).on('click', '.btn-issue-first', function () {
+        closeNoticeMenus();
         fileInput.value      = $(this).data('file')  || '';
         recipientInput.value = $(this).data('owner') || '';
         phoneInput.value     = $(this).data('phone') || '';

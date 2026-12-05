@@ -1,3 +1,5 @@
+{{-- Passport face check + crop at commissioning (CR 30102026 item 36). --}}
+<script src="{{ asset('js/passport-face-check.js') }}?v={{ filemtime(public_path('js/passport-face-check.js')) }}"></script>
 <!-- Custom Styles for Dropdown   -->
 <style>
     .dropdown-menu {
@@ -67,6 +69,7 @@
     }
 @endphp
 
+<script src="{{ asset('js/related-temp-expand.js') }}?v={{ @filemtime(public_path('js/related-temp-expand.js')) }}"></script>
 <script>
     console.log('DEBUG: mls_js.blade.php script tag reached');
 
@@ -77,6 +80,9 @@
     
     function openGeneratorModalMain() {
         console.log('openGeneratorModalMain() called');
+        // Draft mode (MLS FC page only): keep whatever the last card held, then give
+        // this fresh card a draft of its own.
+        if (typeof window.mlsfDraftStartFresh === 'function') window.mlsfDraftStartFresh();
         const modalEl = document.getElementById('generateModal');
         if (modalEl) {
             modalEl.classList.remove('hidden');
@@ -396,6 +402,9 @@
     // prefix is only used when no source is stored for the record.
     function getCommissioningSourceLabel(source, fileNumber) {
         const src = String(source || '').trim();
+        // An extension file prints as plain "Extension" on the sheet, as the server-side
+        // sheet (commissioning_sheet/pdf) already does; the record keeps "Extension File".
+        if (['EXTENSION FILE', 'FILE EXTENSION'].includes(src.toUpperCase())) return 'Extension';
         if (src && src.toUpperCase() !== 'N/A') return src;
         return getCommissioningFileType(fileNumber);
     }
@@ -436,17 +445,23 @@
         // both leave their row out when there is none.
         const links = await fetchCommissioningFileLinks(key);
         if (stillOnSameFile()) {
-            setCommissioningOldFileNumber(links.old_file_number, key);
-            setCommissioningRelatedFileNumber(links.related_file_number, key);
+            setCommissioningOldFileNumber(links.old_file_number, key, !!links.is_duplicate);
+            setCommissioningRelatedFileNumber(links.related_file_number, key, !!links.is_duplicate && !String(links.old_file_number || '').trim());
         }
     }
 
     // Show/hide the Old File No line on the commissioning modal. An empty value keeps
     // the row hidden so the printed sheet never carries a blank rule.
-    function setCommissioningOldFileNumber(value, fileNumber = '') {
+    function setCommissioningOldFileNumber(value, fileNumber = '', isDuplicate = false) {
         const input = document.getElementById('cs_old_file_number');
         const wrap = document.getElementById('cs_old_file_number_wrap');
         if (!input) return;
+
+        // Re-Issuance of FileNo: the old number is the duplicate it replaces.
+        const label = wrap ? wrap.querySelector('label[for="cs_old_file_number"]') : null;
+        if (label) {
+            label.textContent = isDuplicate ? 'Related FileNo/Old FileNo (Duplicate FileNo):' : 'Related FileNo/Old FileNo:';
+        }
 
         let old = String(value || '').trim();
         // An entry equal to the file's own number is not a previous number.
@@ -460,10 +475,16 @@
 
     // Same treatment for the Related File No line: a file with no related file keeps
     // the row off the sheet entirely.
-    function setCommissioningRelatedFileNumber(value, fileNumber = '') {
+    function setCommissioningRelatedFileNumber(value, fileNumber = '', isDuplicate = false) {
         const input = document.getElementById('cs_related_file_number');
         const wrap = document.getElementById('cs_related_file_number_wrap');
         if (!input) return;
+
+        // Re-Issuance of FileNo with no old number: this related number is the duplicate.
+        const label = wrap ? wrap.querySelector('label[for="cs_related_file_number"]') : null;
+        if (label) {
+            label.textContent = isDuplicate ? 'Related FileNo/Old FileNo (Duplicate FileNo):' : 'Related FileNo/Old FileNo:';
+        }
 
         let related = String(value || '').trim();
         // A file is not related to itself.
@@ -498,6 +519,7 @@
     }
 
     function resetTrackingIdDisplay(text = '--') {
+        setTrackingOnTheFlyBadge(false);
         const displayEl = document.getElementById('trackingIdDisplay');
         if (displayEl) {
             displayEl.textContent = text;
@@ -516,9 +538,27 @@
         setActionButtonsDisabled(true);
     }
 
-    function applyTrackingIdToDisplay(trackingId, fallbackText = '--') {
+    // Red "ON-THE-FLY" label beside the Tracking ID: a File Extension's ID is generated
+    // on the fly, not taken from grouping.
+    function setTrackingOnTheFlyBadge(show) {
+        const displayEl = document.getElementById('trackingIdDisplay');
+        if (!displayEl) return;
+        let badge = document.getElementById('trackingIdOnTheFly');
+        if (!badge && show) {
+            badge = document.createElement('span');
+            badge.id = 'trackingIdOnTheFly';
+            badge.className = 'ml-2 px-1.5 py-0.5 rounded border border-red-300 bg-red-50 text-red-600 text-[10px] font-extrabold uppercase tracking-wider';
+            badge.textContent = 'On-the-fly';
+            badge.title = 'File Extension: tracking ID generated on the fly (no grouping record)';
+            displayEl.insertAdjacentElement('afterend', badge);
+        }
+        if (badge) badge.style.display = show ? '' : 'none';
+    }
+
+    function applyTrackingIdToDisplay(trackingId, fallbackText = '--', onTheFly = false) {
         const displayValue = trackingId || fallbackText;
-        
+        setTrackingOnTheFlyBadge(onTheFly && !!trackingId);
+
         const inputEl = document.getElementById('trackingIdInput');
         if (inputEl) {
             inputEl.value = trackingId || '';
@@ -663,7 +703,29 @@
             const registrySelect = document.getElementById('mlsfRegistry');
             const registryName = registrySelect?.options[registrySelect.selectedIndex]?.text || 'Lands Registry';
 
-            const payload = { 
+            // A File Extension has no grouping row: never link it onto the mother's.
+            // Its tracking ID is its own, generated on the fly (shown with a red label).
+            // "Keep the file number as-is" drops the suffix: that file is the mother itself
+            // and keeps the mother's grouping tracking ID (normal lookup below).
+            if (state.fileOption === 'extension' && /\s+AND\s+EXTENSION\s*$/i.test(targetMlsNumber || '')) {
+                clearTimeout(timeoutHandle);
+                // Pass the ID already on screen so re-checks keep it instead of minting anew.
+                const shown = (document.getElementById('trackingIdInput')?.value || '').trim();
+                const response = await fetch("{{ route('mls-fileno.preview-tracking-id') }}?extension="
+                    + encodeURIComponent(targetMlsNumber.trim()) + '&preferred=' + encodeURIComponent(shown), {
+                    headers: { 'Accept': 'application/json' }
+                });
+                const payload = await response.json();
+                if (groupingLookupState.inFlightRequestId !== requestId) return;
+                const trackingId = (payload.data?.tracking_id ?? '').trim();
+                applyTrackingIdToDisplay(trackingId, 'Not Found', true);
+                // Not cached: ticking "keep as-is" must re-run the lookup for the same mother.
+                groupingLookupState.lastSuccessfulNumber = null;
+                setActionButtonsDisabled(trackingId === '');
+                return;
+            }
+
+            const payload = {
                 mls_file_number: targetMlsNumber || '-',
                 awaiting_file_number: fileNumber,
                 registry: registryName
@@ -991,7 +1053,7 @@
 
         title.innerText = `Batch Details: ${batchNo}`;
         subtitle.innerText = `Viewing all records grouped under batch ${batchNo}`;
-        tableBody.innerHTML = '<tr><td colspan="7" class="px-4 py-8 text-center text-gray-500"><div class="flex items-center justify-center"><i data-lucide="loader" class="w-6 h-6 animate-spin mr-2"></i>Loading records...</div></td></tr>';
+        tableBody.innerHTML = '<tr><td colspan="8" class="px-4 py-8 text-center text-gray-500"><div class="flex items-center justify-center"><i data-lucide="loader" class="w-6 h-6 animate-spin mr-2"></i>Loading records...</div></td></tr>';
 
         if (typeof lucide !== 'undefined') lucide.createIcons();
 
@@ -1027,12 +1089,12 @@
                     renderBatchTable(result.data);
                 } else {
                     console.warn('No records found for batch:', batchNo);
-                    tableBody.innerHTML = '<tr><td colspan="7" class="px-4 py-8 text-center text-red-500">No records found for this batch.</td></tr>';
+                    tableBody.innerHTML = '<tr><td colspan="8" class="px-4 py-8 text-center text-red-500">No records found for this batch.</td></tr>';
                 }
             })
             .catch(error => {
                 console.error('Error fetching batch records:', error);
-                tableBody.innerHTML = '<tr><td colspan="6" class="px-4 py-8 text-center text-red-500">Failed to load batch data.</td></tr>';
+                tableBody.innerHTML = '<tr><td colspan="8" class="px-4 py-8 text-center text-red-500">Failed to load batch data.</td></tr>';
             });
     }; // End viewBatch
 
@@ -1040,7 +1102,7 @@
         const tableBody = document.getElementById('batchDetailsTableBody');
         tableBody.innerHTML = '';
 
-        records.forEach(record => {
+        records.forEach((record, index) => {
             const row = document.createElement('tr');
             row.className = 'hover:bg-gray-50 transition-colors cursor-default';
 
@@ -1083,6 +1145,7 @@
             }
 
             row.innerHTML = `
+                <td class="px-4 py-3 whitespace-nowrap align-top text-sm text-gray-500">${index + 1}</td>
                 <td class="px-4 py-3 whitespace-nowrap align-top text-sm font-bold text-gray-900">${numberCell}</td>
                 <td class="px-4 py-3 whitespace-nowrap align-top text-sm text-gray-700">${(record.file_name || record.FileName || 'N/A').toUpperCase()}</td>
                 <td class="px-4 py-3 whitespace-nowrap text-sm text-gray-700">
@@ -1214,12 +1277,20 @@
                     ? `<span class="block text-[9px] font-bold text-amber-600 leading-none mt-0.5" title="This row represents ${batchCount} files">×${batchCount}</span>`
                     : '';
 
+                if (row.is_crossed_out) {
+                    return '<span class="text-gray-300">&mdash;</span>';
+                }
+
                 if (mlsfRowEntity(row.type) !== 'file_number') {
                     return '<span class="text-gray-300" title="Not held in the file number register — cannot be master-deleted here">&mdash;</span>';
                 }
 
                 return '<input type="checkbox" class="mlsf-row-check w-4 h-4 text-red-600 border-gray-300 rounded focus:ring-red-500 cursor-pointer" value="'
-                    + key + '" data-batch-count="' + batchCount + '" ' + checked + '>' + badge;
+                    + key + '" data-batch-count="' + batchCount + '" data-file-no="'
+                    + String(row.mlsfNo || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+                    + '" data-batch-first="'
+                    + String(row.batch_first_file || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+                    + '" ' + checked + '>' + badge;
             }
         };
 
@@ -1629,6 +1700,171 @@
             .map(v => ({ file_no: v, type: type }));
     }
 
+    /**
+     * Record State Versions (Kunle, 2026-11-13). An FC row edited from the Edit modal
+     * gets an "Edited" button in its file-number cell; it opens each earlier version as
+     * a full row underneath, red-tinted, with the values the next edit replaced crossed
+     * out. The version numbers show only once it is open. Rows never edited get nothing.
+     * Versions come from /file-numbers/{id}/versions (FcRecordVersions).
+     */
+    function mlsfVersionEsc(v) {
+        return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function mlsfVersionFileCol(api) {
+        return api.settings()[0].aoColumns.findIndex(c => c.mData === 'mlsfNo');
+    }
+
+    // createdRow: put the button in the file-number cell of an edited row.
+    function mlsfVersionAttach(api, row, cells) {
+        const v = parseInt(row && row.version, 10) || 1;
+        const col = mlsfVersionFileCol(api);
+        if (v <= 1 || col < 0 || !cells || !cells[col]) return;
+        cells[col].insertAdjacentHTML('beforeend',
+            `<div class="rsv-label"><button type="button" class="rsv-toggle" aria-expanded="false"
+                data-id="${mlsfVersionEsc(row.id)}" data-entity="${mlsfVersionEsc(row.version_entity || 'file_number')}"
+                data-version="${v}" title="Show the earlier versions of this record">
+                <i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span>
+            </button></div>`);
+    }
+
+    // One cell of a version row, drawn by the column's own renderer so it looks exactly
+    // like the live row. Columns that act on the live record are left blank.
+    function mlsfVersionCellHtml(api, colIdx, data) {
+        const col = api.settings()[0].aoColumns[colIdx];
+        const title = String(col.sTitle || '').replace(/<[^>]*>/g, '').trim();
+        if (title === '' || title === 'S/N' || title === 'Actions') {
+            return '';
+        }
+        const key = col.mData;
+        let value = data;
+        if (typeof key === 'string' || typeof key === 'number') value = data[key];
+        try {
+            const out = typeof col.mRender === 'function'
+                ? col.mRender(value, 'display', data, { row: 0, col: colIdx, settings: api.settings()[0] })
+                : value;
+            return out == null || out === '' ? (col.sDefaultContent || '') : String(out);
+        } catch (e) {
+            return value == null ? '' : mlsfVersionEsc(value);
+        }
+    }
+
+    async function mlsfVersionToggle(btn) {
+        const api = $('#mlsfTable').DataTable();
+        const tr = btn.closest('tr');
+        const key = `${btn.dataset.entity}-${btn.dataset.id}`;
+        const open = btn.getAttribute('aria-expanded') === 'true';
+        const label = btn.querySelector('.rsv-toggle-text');
+        document.querySelectorAll(`#mlsfTable tr.rsv-row[data-rsv-of="${key}"]`).forEach(r => r.remove());
+        btn.setAttribute('aria-expanded', open ? 'false' : 'true');
+        tr.classList.toggle('rsv-open', !open);
+        if (label) label.innerHTML = open ? 'Edited' : `V${mlsfVersionEsc(btn.dataset.version)} &middot; Current`;
+        if (open) return;
+
+        const live = api.row(tr).data();
+        const colCount = api.columns().count();
+        const fileCol = mlsfVersionFileCol(api);
+        let versions = [];
+        try {
+            const res = await fetch(`{{ url('file-numbers') }}/${encodeURIComponent(btn.dataset.id)}/versions?entity=${encodeURIComponent(btn.dataset.entity)}`, {
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+            });
+            const json = await res.json();
+            if (!json.success) throw new Error(json.message || 'Request failed');
+            versions = json.versions || [];
+        } catch (e) {
+            tr.insertAdjacentHTML('afterend', `<tr class="rsv-row" data-rsv-of="${key}"><td colspan="${colCount}" class="px-4 py-3 text-sm text-red-700">Could not load the versions of this record. Close and try again.</td></tr>`);
+            return;
+        }
+
+        // Every version is drawn; the newest is the live row above and is only compared against.
+        const drawn = versions.map(v => {
+            const data = Object.assign({}, live, v.state || {});
+            const cells = [];
+            for (let i = 0; i < colCount; i++) cells.push(mlsfVersionCellHtml(api, i, data));
+            return { v, cells };
+        });
+
+        // Compared on what the cell shows: a button can carry other fields in its attributes.
+        const shown = (html) => { const t = document.createElement('div'); t.innerHTML = html; return t.textContent.replace(/\s+/g, ' ').trim(); };
+        const html = drawn.slice(0, -1).map((d, idx) => {
+            const next = drawn[idx + 1];
+            // A data fix has no editor: the name is left blank, never "unknown".
+            const who = d.v.by ? ' ' + mlsfVersionEsc(d.v.by) : '';
+            const what = d.v.is_original ? 'Commissioned' + (who ? ' by' : '') : 'Edited' + (who ? ' by' : '');
+            const tds = d.cells.map((cell, i) => {
+                const replaced = next && cell !== '' && shown(cell) !== shown(next.cells[i]);
+                let inner = replaced ? `<span class="rsv-old">${cell}</span>` : cell;
+                if (i === fileCol) {
+                    inner += `<div class="rsv-label"><span class="rsv-tag rsv-tag-old">V${d.v.version}</span>
+                        <span class="rsv-sub">${what}${who}${d.v.at ? ` &middot; ${mlsfVersionEsc(d.v.at)}` : ''}</span></div>`;
+                }
+                return `<td class="px-4 py-3${replaced ? ' rsv-was' : ''}">${inner}</td>`;
+            }).join('');
+            return `<tr class="rsv-row" data-rsv-of="${key}">${tds}</tr>`;
+        }).reverse().join('');
+
+        tr.insertAdjacentHTML('afterend', html || `<tr class="rsv-row" data-rsv-of="${key}"><td colspan="${colCount}" class="px-4 py-3 text-sm text-gray-500">No earlier versions recorded.</td></tr>`);
+        if (window.lucide) lucide.createIcons();
+    }
+
+    document.addEventListener('click', function (e) {
+        const btn = e.target.closest('#mlsfTable .rsv-toggle');
+        if (!btn) return;
+        e.preventDefault();
+        e.stopPropagation();
+        mlsfVersionToggle(btn);
+    });
+
+    /**
+     * Expandable rows (Change Request 22102026, items 4-6): a chevron at the start of the
+     * row when the file has any related file or a temporary file; the expansion lists
+     * all of them, including the one printed in the cell. Not on OP files. The lists come from the row itself (the same ones the "View all"
+     * card uses); a Temporary File is listed apart from the related ones.
+     */
+    function mlsfAttachRelatedTempExpand(api) {
+        if (!window.RelatedTempExpand || !api) return;
+        api.rows({ page: 'current' }).every(function () {
+            const row = this.data();
+            const tr = this.node();
+            if (!row || !tr || !row.mlsfNo) return;
+            // OP files are not collapsed: their TEMP number is the OP's own, already
+            // printed under the file number (same test as the Source column).
+            const src = String(row.source || row.file_source || row.file_option || '').toLowerCase();
+            if (src.includes('op resettlement') || src.includes('op direct allocation')) {
+                delete tr.dataset.rtFileno;
+                return;
+            }
+            const fileNo = String(row.mlsfNo).trim();
+            // Every number the cell shows (the REL successor of a retired file, then the
+            // related list) plus whatever the server knows; the helper merges and dedupes.
+            const sup = row.superseded || null;
+            const relatedList = (sup && sup.successor ? [{ file_no: sup.successor, title: null }] : [])
+                .concat(mlsfRelatedFilesFor(row));
+            // The cell names a related file by both numbers ("CON-COM-2005-8 (MLKN 456)"),
+            // so the expansion lists the KANGIS one on its own line too, right after it --
+            // otherwise the officer sees two numbers in the cell and one in the expansion.
+            const expandList = [];
+            relatedList.forEach(e => {
+                expandList.push(e);
+                const alias = String((e && e.alias) || '').trim();
+                if (alias) expandList.push({ file_no: alias, title: e.title || null });
+            });
+            const temps = [row.source_temp_fileno, row.temp_fileno, row.temp_file_no]
+                .map(v => String(v || '').trim())
+                .filter(v => v !== '' && v !== '-' && v.toUpperCase() !== 'N/A');
+            window.RelatedTempExpand.prime(
+                fileNo,
+                expandList.map(e => ({ file_number: String(e.file_no).trim(), file_title: e.title || null })),
+                temps.map(v => ({ file_number: v, file_title: null }))
+            );
+            tr.dataset.rtFileno = fileNo;
+        });
+        // The chevron goes at the start of the row (first cell).
+        window.RelatedTempExpand.scan(api.table().body());
+    }
+
     function openMlsfRelatedFilesModal(fileNumber, relatedFiles) {
         const modal = document.getElementById('mlsfRelatedFilesModal');
         const body = document.getElementById('mlsfRelatedFilesBody');
@@ -1691,6 +1927,10 @@
     });
 
         table = $('#mlsfTable').DataTable({
+            createdRow: function (tr, row, dataIndex, cells) {
+                if (row.is_crossed_out) tr.classList.add('crossed-out-row');
+                mlsfVersionAttach(this.api(), row, cells);
+            },
             processing: true,
             serverSide: true,
             deferRender: true, // Improve performance for large datasets
@@ -1702,6 +1942,7 @@
                 timeout: 120000, // 120 second timeout for large production datasets
                 data: function (d) {
                     d.source = 'New'; // Filter for Generated records only
+                    d.batch_only = window.MLSF_BATCH_ONLY ? 1 : 0; // Batch Commissioned tab
                     console.log('DataTables request:', d);
                     return d;
                 },
@@ -1790,15 +2031,21 @@
                         const fileTypeLabels = {
                             temporary: 'Temporary', extension: 'Extension', miscellaneous: 'Miscellaneous',
                             change_of_purpose: 'Change of Purpose', resettlement: 'Resettlement',
-                            regrant: 'Re-grant', reissuance: 'Re-Issuance', recertification: 'Recertification',
-                            subdivision: 'Subdivision', merger: 'Merger', separation: 'Separation', duplex: 'Duplex'
+                            regrant: 'Re-grant', reissuance: 'Re-Issuance of FileNo', recertification: 'Recertification',
+                            subdivision: 'Subdivision', merger: 'Merger', separation: 'Separation', duplex: 'Duplex',
+                            loss_of_document: 'Loss of Document'
                         };
                         const fileOpt = String(row.file_option || '').trim().toLowerCase();
                         const fileTypeLabel = fileTypeLabels[fileOpt] || '';
                         const badgeValue = fileTypeLabel || sourceValue;
                         if (type !== 'display') return badgeValue;
+                        // One colour per Source value, from App\Support\SourceBadge — the
+                        // OSS FC / FEFR tables use the same map.
+                        const sourcePalette = @json(\App\Support\SourceBadge::palette());
+                        const paletteKey = badgeValue.toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+                        const [badgeBg, badgeFg, badgeBorder] = sourcePalette[paletteKey] || sourcePalette['*'];
                         return badgeValue !== 'N/A'
-                            ? `<span style="display:inline-flex;align-items:center;padding:1px 8px;border-radius:9999px;font-size:12px;font-weight:600;border:1px solid #bfdbfe;background:#eff6ff;color:#1d4ed8">${badgeValue}</span>`
+                            ? `<span style="display:inline-flex;align-items:center;padding:1px 8px;border-radius:9999px;font-size:12px;font-weight:600;border:1px solid ${badgeBorder};background:${badgeBg};color:${badgeFg};white-space:nowrap">${badgeValue}</span>`
                             : 'N/A';
                     }
                 },
@@ -1921,10 +2168,16 @@
                             // like an afterthought rather than part of the same fact.
                             const isOld = (relOld && relOld.kind === 'old')
                                 || String(relatedList[0].type || '').toLowerCase() === 'old file number';
-                            const relBadge = isOld
+                            // Re-Issuance of FileNo: the number beneath is the duplicate it
+                            // replaces, so it reads DUP (rose, like the form's Old File
+                            // (Duplicate FileNo) panel) instead of OLD / REL.
+                            const isDup = String(row.file_option || '').trim().toLowerCase() === 'reissuance';
+                            const relBadge = isDup
+                                ? '<span class="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold mr-1" style="background:#ffe4e6;color:#be123c;border:1px solid #fecdd3" title="Duplicate FileNo (Re-Issuance of FileNo)">DUP</span>'
+                                : isOld
                                 ? '<span class="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-700 border border-amber-200 mr-1">OLD</span>'
                                 : '<span class="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-100 text-sky-700 border border-sky-200 mr-1">REL</span>';
-                            const relValueClass = isOld ? 'text-amber-700' : 'text-sky-700';
+                            const relValueClass = isDup ? 'text-rose-700' : (isOld ? 'text-amber-700' : 'text-sky-700');
 
                             // A recertification is not its own Root of Title — the file it
                             // was raised from is — so the marker rides on this number
@@ -2188,6 +2441,46 @@
                         return data || 'N/A';
                     }
                 },
+                {
+                    data: 'updated_by',
+                    name: 'updated_by',
+                    title: 'Updated By',
+                    defaultContent: 'N/A',
+                    render: function (data, type, row) {
+                        const label = data ? String(data).toUpperCase() : 'N/A';
+                        if (type !== 'display' || !data || label === 'N/A') return label;
+
+                        // The server sends the name, and the id (updated_by_id) for the card.
+                        const raw = String(row && row.updated_by_id ? row.updated_by_id : data).trim();
+                        const attr = /^\d+$/.test(raw)
+                            ? 'data-user-id="' + raw + '"'
+                            : 'data-user-name="' + raw.replace(/"/g, '&quot;') + '"';
+
+                        return '<span class="upc-trigger" data-user-card ' + attr + ' title="View profile">' + label.replace(/</g, '&lt;') + '</span>';
+                    }
+                },
+                {
+                    data: 'updated_at',
+                    name: 'updated_at',
+                    title: 'Date Updated',
+                    defaultContent: 'N/A',
+                    render: function (data, type) {
+                        if (type === 'display' && data && data !== 'N/A') {
+                            const date = new Date(String(data).replace(' ', 'T'));
+                            return isNaN(date.getTime())
+                                ? data
+                                : date.toLocaleString('en-US', {
+                                    year: 'numeric',
+                                    month: 'short',
+                                    day: 'numeric',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    second: '2-digit'
+                                });
+                        }
+                        return data || 'N/A';
+                    }
+                },
                 // Longitude / Latitude come from file_indexings — the map pin this page
                 // saves on Generate lands there, not on fileNumber or mls_file_no. Most
                 // legacy files were never pinned, so N/A is the normal reading.
@@ -2250,6 +2543,11 @@
                     className: 'text-center',
                     width: '220px',
                     render: function (data, type, row) {
+                        // A deleted file is read-only.
+                        if (row.is_crossed_out) {
+                            return '<span class="text-gray-300">&mdash;</span>';
+                        }
+
                         // Check if record has a batch_no
                         const hasBatchNo = row.batch_no && row.batch_no !== null && row.batch_no.trim() !== '';
                         const batchNo = hasBatchNo ? row.batch_no : '';
@@ -2279,60 +2577,84 @@
                                 </button>
 
                                 <div class="action-dropdown shadow-sm border border-gray-200 rounded-lg">
-                                    <button class="flex items-center space-x-2 px-3 py-1.5 bg-white text-gray-700 hover:bg-gray-50 transition-colors focus:outline-none" title="More actions">
-                                        <i data-lucide="ellipsis" class="w-4 h-4 text-gray-400"></i>
+                                    <button class="flex items-center space-x-2 px-3 py-1.5 bg-white text-gray-700 hover:bg-gray-50 transition-colors focus:outline-none" title="Actions" aria-label="Actions">
+                                        <i data-lucide="more-vertical" class="w-4 h-4 text-gray-400"></i>
                                     </button>
                                     <div class="action-dropdown-menu">
-                                    <!-- Edit Record -->
-                                    <button onclick="openEditModalFromAction(event, ${row.id}, '${row.type || ''}')"
-                                            class="w-full text-left px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 flex items-center space-x-3">
-                                        <i data-lucide="edit-3" class="w-4 h-4 text-slate-500"></i>
-                                        <span class="font-medium">Edit${batchCount > 1 ? ` <span class="text-[10px] font-semibold text-amber-700">(batch of ${batchCount})</span>` : ''}</span>
-                                    </button>
-
-                                    <!-- Did commissioning write every table it should? -->
+                                    <!-- a. Did commissioning write every table it should? -->
                                     <button onclick="openCommissioningChecklist('${moveFileNo}', '${batchNo}', ${batchCount})"
                                             class="w-full text-left px-4 py-2.5 text-sm text-emerald-700 hover:bg-emerald-50 flex items-center space-x-3">
                                         <i data-lucide="list-checks" class="w-4 h-4 text-emerald-500"></i>
-                                        <span class="font-medium">Commissioning Checklist</span>
+                                        <span class="font-medium">File Commissioning Checklist</span>
                                     </button>
 
-                                    <!-- MLPP is never a change of ownership: always Land Applications (No Change) -->
+                                    <!-- b. Edit Record -->
+                                    <button onclick="openEditModalFromAction(event, ${row.id}, '${row.type || ''}')"
+                                            class="w-full text-left px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 flex items-center space-x-3">
+                                        <i data-lucide="edit-3" class="w-4 h-4 text-slate-500"></i>
+                                        <span class="font-medium">Edit Record${batchCount > 1 ? ` <span class="text-[10px] font-semibold text-amber-700">(batch of ${batchCount})</span>` : ''}</span>
+                                    </button>
+
+                                    <!-- Open Folio: the file's virtual folder in the VFS (Kunle, 2026-11-14) -->
+                                    <a href="{{ route('vfs.open') }}?file_no=${encodeURIComponent(String(row.mlsfNo || ''))}" target="_blank" rel="noopener"
+                                       class="w-full text-left px-4 py-2.5 text-sm text-indigo-700 hover:bg-indigo-50 flex items-center space-x-3">
+                                        <i data-lucide="folder-open" class="w-4 h-4 text-indigo-500"></i>
+                                        <span class="font-medium">Open Folio</span>
+                                    </a>
+
+                                    ${isFileNumberRow ? `
+                                    <!-- c. Quick fix of the property/contact fields on the fileNumber row:
+                                         Plot No., District, LGA, Location and Phone (directAllocationModal) -->
+                                    <button onclick="directAllocation(${row.id}, '${row.type || ''}')"
+                                            class="w-full text-left px-4 py-2.5 text-sm text-green-700 hover:bg-green-50 flex items-center space-x-3">
+                                        <i data-lucide="map-pin" class="w-4 h-4 text-green-500"></i>
+                                        <span class="font-medium">Update Allocation Data</span>
+                                    </button>
+
+                                    @if(Auth::user() && Auth::user()->assign_role === 'Supper Admin')
+                                    <!-- d. Relabel the File Type (Source column + commissioning sheet); Super Admin only for now -->
+                                    <button onclick="openUpdateFileSource(event, ${row.id}, '${moveFileNo}', '${String(row.file_option || '').replace(/'/g, '')}')"
+                                            class="w-full text-left px-4 py-2.5 text-sm text-violet-700 hover:bg-violet-50 flex items-center space-x-3">
+                                        <i data-lucide="tag" class="w-4 h-4 text-violet-500"></i>
+                                        <span class="font-medium">Update File Source</span>
+                                    </button>
+                                    @endif
+                                    ` : ''}
+
+                                    <!-- e. MLPP is never a change of ownership: always Land Applications (No Change) -->
                                     <button onclick="sendToOssApplications(window.MLPP_SEND_TO_OSS_URL, { file_number: '${moveFileNo}' }, { label: '${moveFileNo}', list: 'Land Applications (No Change of Ownership)', title: 'Send to Land Applications?' })"
                                             class="w-full text-left px-4 py-2.5 text-sm text-sky-700 hover:bg-sky-50 flex items-center space-x-3">
                                         <i data-lucide="send" class="w-4 h-4 text-sky-500"></i>
                                         <span class="font-medium">Send to Land Applications</span>
                                     </button>
 
-                                    ${isFileNumberRow ? `
-                                    <!-- Direct Allocation -->
-                                    <button onclick="directAllocation(${row.id}, '${row.type || ''}')"
-                                            class="w-full text-left px-4 py-2.5 text-sm text-green-700 hover:bg-green-50 flex items-center space-x-3">
-                                        <i data-lucide="map-pin" class="w-4 h-4 text-green-500"></i>
-                                        <span class="font-medium">Update Allocation data</span>
-                                    </button>
-                                    ` : ''}
-
                                     @if(Auth::user() && Auth::user()->assign_role === 'Supper Admin')
                                     ${isFileNumberRow ? `
-                                    <!-- Re-file a wrongly commissioned file under the OSS registry -->
+                                    <!-- f. This number is also on another physical folder: move this file to the next serial -->
+                                    <button onclick="moveCommissionedFile(event, ${row.id}, '${row.type || ''}')"
+                                            class="w-full text-left px-4 py-2.5 text-sm text-rose-700 hover:bg-rose-50 flex items-center space-x-3">
+                                        <i data-lucide="copy" class="w-4 h-4 text-rose-500"></i>
+                                        <span class="font-medium">Move File Commissioning Record</span>
+                                    </button>
+
+                                    <!-- g. Re-file a wrongly commissioned file under the OSS registry -->
                                     <button onclick="moveCommissioningRegistry(event, '${moveFileNo}', 'OSS')"
                                             class="w-full text-left px-4 py-2.5 text-sm text-blue-700 hover:bg-blue-50 flex items-center space-x-3">
                                         <i data-lucide="arrow-right-left" class="w-4 h-4 text-blue-500"></i>
-                                        <span class="font-medium">Move to OSS File Commissioning</span>
+                                        <span class="font-medium">Move from Land to OSS</span>
                                     </button>
                                     ` : ''}
                                     @endif
 
                                     <div class="border-t border-gray-100 my-1"></div>
 
-                                    <!-- Delete Record -->
+                                    <!-- h. Master Delete -->
                                     @if(Auth::user() && Auth::user()->assign_role === 'Supper Admin')
                                     ${isFileNumberRow ? `
-                                    <button onclick="deleteRecord(${row.id}, '${row.type || ''}', '${batchNo}', ${batchCount})"
+                                    <button onclick="deleteRecord(${row.id}, '${row.type || ''}', '${batchNo}', ${batchCount}, '${moveFileNo}', '${String(row.batch_first_file || '').replace(/&/g, '&amp;').replace(/'/g, '&#39;')}')"
                                             class="w-full text-left px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 flex items-center space-x-3">
                                         <i data-lucide="trash-2" class="w-4 h-4"></i>
-                                        <span class="font-medium">Delete Record${batchCount > 1 ? ` (${batchCount} files)` : ''}</span>
+                                        <span class="font-medium">Master Delete${batchCount > 1 ? ` (${batchCount} files)` : ''}</span>
                                     </button>
                                     ` : `
                                     <div class="px-4 py-2.5 text-xs text-gray-400 italic">
@@ -2390,6 +2712,7 @@
                 if (window.MLSF_IS_ADMIN && typeof refreshSelectAllState === 'function') {
                     refreshSelectAllState();
                 }
+                mlsfAttachRelatedTempExpand(this.api());
             },
             initComplete: function (settings, json) {
                 console.log('DataTable initialized:', {
@@ -2608,13 +2931,52 @@
                     </div>
                 `;
 
+                // A merged file is commissioned from several OPs but the row links only
+                // one of them; the server returns the whole set in merger_ops. Land
+                // mergers keep the same holder, so there is no Transfer of Title card.
+                const mergerOps = Array.isArray(row.merger_ops) ? row.merger_ops : [];
+                const isMerger = mergerOps.length > 1;
+                const mergerField = (label, value, extra = '') => `
+                    <div class="${extra}"><div class="text-[10px] text-slate-400">${label}</div><div class="font-semibold text-slate-800 text-xs">${value}</div></div>`;
+                const mergerHtml = !isMerger ? '' : `
+                    <div class="text-left text-sm font-sans">
+                        <div class="mb-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-violet-50 border border-violet-200 text-violet-700 text-xs font-bold">
+                            Merger &middot; ${mergerOps.length} OPs commissioned into ${esc(newMlsFilenoLabel || row.mlsFNo || 'this file')}
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            ${mergerOps.map((op, i) => {
+                                const isLinked = String(op.source_pra_id ?? '') !== '' && String(op.source_pra_id) === String(row.source_pra_id ?? sourcePraId ?? '');
+                                return `
+                                <div class="rounded-xl border ${isLinked ? 'border-sky-300' : 'border-sky-200'} bg-sky-50/60 p-4">
+                                    <div class="flex items-center gap-2 mb-3">
+                                        <span class="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-sky-600 text-white font-extrabold text-sm">${i + 1}</span>
+                                        <span class="text-xs font-extrabold uppercase tracking-widest text-sky-700">Occupancy Permit</span>
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-x-4 gap-y-3">
+                                        ${mergerField('Temp File No', `<span class="font-mono">${esc(op.temp_fileno)}</span>`)}
+                                        ${mergerField('OP Type', `<span class="text-orange-700">${esc(normalizeText(op.op_type))}</span>`)}
+                                        ${mergerField('OP Serial No', esc(op.op_serial_number))}
+                                        ${mergerField('Registration No', esc(op.registration_number))}
+                                        ${mergerField('Party 1', esc(normalizeText(op.party_1_name, 'name')))}
+                                        ${mergerField('Party 2', esc(normalizeText(op.party_2_name, 'name')))}
+                                        ${mergerField('Plot No', esc(op.plot_number))}
+                                        ${mergerField('LGA', esc(normalizeText(op.lga)))}
+                                        ${mergerField('Property', esc(normalizeText(op.property_description || op.property_location, 'location')), 'col-span-2')}
+                                    </div>
+                                </div>`;
+                            }).join('')}
+                        </div>
+                    </div>`;
+
                 Swal.fire({
                     icon: 'info',
                     title: `Occupancy Permit (OP) Details (${esc(tempFilenoLabel || row.temp_fileno || '—')}/${esc(newMlsFilenoLabel || row.mlsFNo || '—')})`,
-                    html,
+                    html: isMerger ? mergerHtml : html,
                     // Keep the heading about the source OP only. The commissioned
                     // file is context, not evidence of a Transfer of Title.
-                    title: `Occupancy Permit (OP) Details (${esc(tempFilenoLabel || row.temp_fileno || '—')})`,
+                    title: isMerger
+                        ? `Occupancy Permit (OP) Details (Merger of ${mergerOps.length})`
+                        : `Occupancy Permit (OP) Details (${esc(tempFilenoLabel || row.temp_fileno || '—')})`,
                     width: 900,
                     confirmButtonText: 'Close',
                 });
@@ -2636,6 +2998,8 @@
     });
 
     function closeGenerateModal() {
+        // Draft mode: closing (Cancel / X) saves what is on the card, so it can be resumed.
+        if (typeof window.mlsfDraftFlush === 'function') window.mlsfDraftFlush();
         document.getElementById('generateModal').classList.add('hidden');
     }
 
@@ -2706,6 +3070,7 @@
             // Without this the top FILE TYPE select keeps displaying the previous choice
             // while fileOption reads '' — the label and the submitted value then disagree.
             component.fileTypeWorkflow = '';
+            component.lossOfDocument = false;
             component.existingFileNo = '';
             component.middlePrefix = 'KN';
             component.year = new Date().getFullYear();
@@ -3533,7 +3898,9 @@
             if (alpineData.applicationType === 'change_of_purpose'
                 && alpineData.copAppId
                 && Number(alpineData.copPlotCount) > 1) {
-                window.commissionCopPlotsFromModal(alpineData);
+                // Through the summary card first, like a duplex: without a destination
+                // the batch engine opens no tracking and the plots stay untracked.
+                showCopPlotsSummaryModal(alpineData);
                 return;
             }
 
@@ -3701,8 +4068,28 @@
             // subdivision batch it remains available to upload, but must not block
             // the entire batch when the existing records have no passport image.
             const isBatchSubmission = !!(alpineData && alpineData.batchMode);
-            const requiresPassport = !!passportInput && !isBatchSubmission && customerTypeValue === 'Individual';
+            const asksPassport = !!passportInput && !isBatchSubmission && customerTypeValue === 'Individual';
+            const passportAvailable = (alpineData && alpineData.passportAvailable) || '';
+            const requiresPassport = asksPassport && passportAvailable === 'yes';
             const hasPassport = !!(passportInput && passportInput.files && passportInput.files.length > 0);
+
+            if (asksPassport && passportAvailable === '') {
+                Swal.fire({
+                    icon: 'warning',
+                    title: 'Has Passport?',
+                    text: 'Please answer "Has Passport?" (Yes or No) before generating the file number.',
+                    confirmButtonColor: '#f59e0b'
+                }).then(() => {
+                    document.querySelector('#passportAvailableGroup input')?.focus();
+                });
+                return;
+            }
+
+            // The face check is still running on the chosen photo (CR 30102026 item 36).
+            if (passportInput && passportInput.dataset.faceCheck === 'pending') {
+                Swal.fire({ icon: 'info', title: 'Checking the passport', text: 'The passport photograph is still being checked. Try again in a moment.', confirmButtonColor: '#3b82f6' });
+                return;
+            }
 
             if (requiresPassport && !hasPassport) {
                 Swal.fire({
@@ -3737,7 +4124,7 @@
             const customerTypeValue = (alpineData && alpineData.customerType
                 ? alpineData.customerType
                 : (document.getElementById('customerType')?.value || '')).toString().trim();
-            if (customerTypeValue !== 'Individual') {
+            if (customerTypeValue !== 'Individual' || (alpineData && alpineData.passportAvailable === 'no')) {
                 formData.delete('passport');
             }
         }
@@ -3786,7 +4173,10 @@
         if (fileOption) {
             formData.set('file_option', fileOption);
         }
-        if (prefix && (fileOption === 'normal' || fileOption === 'regrant' || fileOption === 'resettlement')) {
+        // Merger / Subdivision / Separation / Reissuance too (2026-12-04): their preview is built from
+        // the prefix (CON-IND-2026-…), but the plain land use was posted, so a merger of Conversion
+        // files was commissioned as IND-2026-274 on the IND counter.
+        if (prefix && ['normal', 'regrant', 'resettlement', 'reissuance', 'subdivision', 'merger', 'separation'].includes(fileOption)) {
             formData.set('land_use', prefix);
         }
 
@@ -3829,7 +4219,6 @@
             formData.delete('old_fileno');
             formData.delete('old_fileno_title');
         }
-
         // Handle Direct Allocation (is_allocated check)
         if (alpineData && alpineData.applicationType === 'new' && alpineData.allocationId) {
             formData.set('allocation_id', alpineData.allocationId);
@@ -4064,6 +4453,10 @@
                     if (typeof window.autoCommissioningChecklist === 'function') {
                         window.autoCommissioningChecklist([generatedFileNumberValue]);
                     }
+                    // Draft mode (MLS FC page only): the card's draft is now generated.
+                    if (typeof window.mlsfDraftCommitted === 'function') {
+                        window.mlsfDraftCommitted([generatedFileNumberValue]);
+                    }
 
                     Swal.fire({
                         width: '650px',
@@ -4265,6 +4658,9 @@
                             hideGlobalLoading();
                             if (submitBtn) hideLoadingButton(submitBtn, originalText);
                             if (retryData.success) {
+                                if (typeof window.mlsfDraftCommitted === 'function') {
+                                    window.mlsfDraftCommitted([retryData.data?.file_number || suggestedNo]);
+                                }
                                 getNextSerialNumber();
                                 fetch('{{ route("file-numbers.clear-cache") }}', {
                                     method: 'POST',
@@ -4871,9 +5267,44 @@
         if (typeof lucide !== 'undefined') lucide.createIcons();
     }
 
+    // A multi-plot Change of Purpose, held while the summary card collects the destination.
+    let pendingCopPlotsAlpine = null;
+
+    function showCopPlotsSummaryModal(alpineData) {
+        summaryModalMode = 'cop_plots';
+        pendingSingleSubmitEvent = null;
+        pendingCopPlotsAlpine = alpineData;
+        setSummaryModalHeader('Change of Purpose Commissioning Summary', 'Choose where the files go, then confirm');
+
+        const plots = Number(alpineData.copPlotCount) || 0;
+        const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+
+        set('summaryBatchSize', `${plots} files`);
+        set('summaryTotalFiles', plots);
+        set('summarySerialRange', '-');
+        set('summaryFileNumbers', `${plots} new numbers, one per plot of ${alpineData.originalFileNo || ''}`);
+        set('summaryLandUse', alpineData.landUse || alpineData.newPurpose || '-');
+        set('summaryFileName', alpineData.fileName || alpineData.copApplicantName || '-');
+
+        const now = new Date();
+        const timeInput = document.getElementById('commissionTime');
+        if (timeInput) timeInput.value = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+        const list = document.getElementById('summaryLocationList');
+        if (list) {
+            list.innerHTML = `<p class="text-xs text-gray-700"><b>${alpineData.originalFileNo || ''}</b> will be retired; `
+                + `each of its ${plots} plots gets its own file number.</p>`;
+        }
+
+        document.getElementById('batchSummaryModal').classList.remove('hidden');
+        loadSummaryDestinationOffices();
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+
     function closeBatchSummaryModal() {
         document.getElementById('batchSummaryModal').classList.add('hidden');
         pendingSingleSubmitEvent = null;
+        pendingCopPlotsAlpine = null;
         summaryModalMode = 'batch';
     }
 
@@ -4894,6 +5325,18 @@
             const alpineData = pendingDuplexAlpine;
             pendingDuplexAlpine = null;
             if (alpineData) window.commissionDuplexFromModal(alpineData, pendingSummaryDestination);
+            return;
+        }
+
+        // Multi-plot Change of Purpose: same hand-off as a duplex.
+        if (summaryModalMode === 'cop_plots') {
+            document.getElementById('batchSummaryModal').classList.add('hidden');
+            summaryModalMode = 'batch';
+            const alpineData = pendingCopPlotsAlpine;
+            const destination = pendingSummaryDestination;
+            pendingCopPlotsAlpine = null;
+            pendingSummaryDestination = null;
+            if (alpineData) window.commissionCopPlotsFromModal(alpineData, destination);
             return;
         }
 
@@ -4930,16 +5373,24 @@
         }
         const alpineData = modalContainer._x_dataStack[0];
 
-        // When supplied, the shared passport is sent as multipart data and filed
-        // against every child. It is optional for an existing subdivision batch.
+        // Passports are sent as multipart data, each filed against its own entry's
+        // file. They are optional for a batch.
         const batchPassportInput = document.getElementById('generatePassport');
-        const batchPassportFile = batchPassportInput && batchPassportInput.files
-            ? batchPassportInput.files[0]
-            : null;
+        // Wait for the passport face check (CR 30102026 item 36).
+        if (batchPassportInput && batchPassportInput.dataset.faceCheck === 'pending') {
+            batchProgress.stop();
+            hideGlobalLoading();
+            hideLoadingButton(confirmBtn, originalText);
+            Swal.fire({ icon: 'info', title: 'Checking the passport', text: 'The passport photograph is still being checked. Try again in a moment.', confirmButtonColor: '#3b82f6' });
+            return;
+        }
 
         // Save current applicant data to the current entry before submitting
         if (typeof alpineData.saveCurrentApplicantToEntry === 'function') {
             alpineData.saveCurrentApplicantToEntry();
+        }
+        if (typeof alpineData.carryEntryPurposesForward === 'function') {
+            alpineData.carryEntryPurposesForward();
         }
 
         // Ensure location entries are synced if "Apply to All" is checked but not triggered
@@ -4962,15 +5413,20 @@
         }
 
         // Same safety net for the applicant fields when "Apply Applicant Details to All"
-        // is checked but the button was never pressed.
-        if (alpineData.applyApplicantToAll && alpineData.locationEntries.length > 0) {
+        // is checked but the button was never pressed. Once it has been, the picker has
+        // already copied what the officer chose, and re-copying here would overwrite the
+        // files edited one by one afterwards.
+        if (alpineData.applyApplicantToAll && !alpineData.applicantAppliedOnce && alpineData.locationEntries.length > 0) {
             const currentApplicant = alpineData.locationEntries[alpineData.currentEntryIndex] || alpineData.locationEntries[0];
+            const applyKeys = typeof alpineData.applyFieldKeys === 'function'
+                ? alpineData.applyFieldKeys()
+                : ['file_name', 'phone_no', 'address'];
             if (currentApplicant) {
                 for (let i = 0; i < alpineData.batchQuantity; i++) {
                     if (alpineData.locationEntries[i]) {
-                        alpineData.locationEntries[i].file_name = currentApplicant.file_name;
-                        alpineData.locationEntries[i].phone_no = currentApplicant.phone_no;
-                        alpineData.locationEntries[i].address = currentApplicant.address;
+                        applyKeys.forEach(key => {
+                            alpineData.locationEntries[i][key] = currentApplicant[key];
+                        });
                     }
                 }
             }
@@ -5044,6 +5500,12 @@
             }
         }
 
+        // One passport per file, in entry order (see batchEntryPassportFiles).
+        const batchEntryPassports = typeof alpineData.batchEntryPassportFiles === 'function'
+            ? alpineData.batchEntryPassportFiles()
+            : [];
+        const hasBatchPassports = batchEntryPassports.some(Boolean);
+
         // Prepare batch data
         const normalizeApplicationId = (value) => {
             const numericValue = Number(value);
@@ -5097,6 +5559,7 @@
             subdivision_app_id: normalizeApplicationId(alpineData.subdivisionAppId),
             merger_app_id: normalizeApplicationId(alpineData.mergerAppId),
             separation_app_id: normalizeApplicationId(alpineData.separationAppId),
+            extension_app_id: normalizeApplicationId(alpineData.extensionAppId),
             // Contact fields
             phone_no: document.getElementById('generatePhoneNo')?.value || '',
             // Optional; the applicant's LAAS Portal email (see the single-file form).
@@ -5109,8 +5572,12 @@
             // Every file in the batch is dispatched to the same next destination.
             ...(pendingSummaryDestination || {}),
             // Lets the dialog show "X of Y files" while the batch runs.
-            progress_token: batchProgress.token
+            progress_token: batchProgress.token,
+            // The shared-number check (2026-12-04): set by the confirm dialog below, used once.
+            phone_confirm_reviewed: window.batchPhoneConfirm ? 1 : 0,
+            phone_confirmed_numbers: window.batchPhoneConfirm ? window.batchPhoneConfirm.numbers : []
         };
+        window.batchPhoneConfirm = null;
         pendingSummaryDestination = null;
 
         // Send multipart only when a passport is present. This preserves the
@@ -5121,7 +5588,7 @@
             'Content-Type': 'application/json',
             'Accept': 'application/json'
         };
-        if (batchPassportFile) {
+        if (hasBatchPassports) {
             const formData = new FormData();
             Object.entries(batchData).forEach(([key, value]) => {
                 const formValue = typeof value === 'object'
@@ -5131,7 +5598,9 @@
                         : (value ?? '');
                 formData.append(key, formValue);
             });
-            formData.append('passport', batchPassportFile);
+            batchEntryPassports.forEach((file, i) => {
+                if (file) formData.append('entry_passports[' + i + ']', file);
+            });
             batchRequestBody = formData;
             batchRequestHeaders = {
                 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content'),
@@ -5197,6 +5666,9 @@
                     // Confirm every file in the batch got all its rows.
                     if (typeof window.autoCommissioningChecklist === 'function' && Array.isArray(data.files)) {
                         window.autoCommissioningChecklist(data.files);
+                    }
+                    if (typeof window.mlsfDraftCommitted === 'function') {
+                        window.mlsfDraftCommitted(Array.isArray(data.files) ? data.files : []);
                     }
 
                     let batchSuccessTitle = 'Batch Generated!';
@@ -5383,6 +5855,37 @@
                         confirmButtonText: 'Review file title',
                         confirmButtonColor: '#f59e0b'
                     });
+                } else if (data.error_type === 'batch_phone_confirm') {
+                    // Nothing was committed. A number on several files of the batch (or on many
+                    // files elsewhere) is texted only once the officer confirms it is the
+                    // applicant's; otherwise they go back and correct it (Auwal, OSS, 2026-12-04).
+                    batchProgress.stop();
+                    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+                    const nums = Array.isArray(data.numbers) ? data.numbers : [];
+                    const rows = nums.map((n, i) => {
+                        const why = [n.in_batch > 1 ? `on ${n.in_batch} files in this batch (entries ${n.entries.join(', ')})` : `entry ${n.entries.join(', ')}`,
+                            n.on_file > 0 ? `already on ${n.on_file} other file${n.on_file === 1 ? '' : 's'}` : ''].filter(Boolean).join('; ');
+                        return `<label class="flex items-start gap-2 py-2 border-b border-gray-100 text-left">
+                            <input type="checkbox" class="mt-1 bpc-box" data-i="${i}">
+                            <span><b class="font-mono">${esc(n.phone)}</b><br><span class="text-xs text-gray-600">${esc(why)}</span></span></label>`;
+                    }).join('');
+                    Swal.fire({
+                        icon: 'warning',
+                        title: "Confirm the applicants' phone numbers",
+                        html: `<p class="text-sm text-gray-700 text-left mb-2">These numbers are on several files, so they may be an agent's or an office number. Tick each one that <b>belongs to the applicant</b>: its file number is texted to it. An unticked number is not texted. To use each applicant's own number, go back and correct it.</p>
+                               <div class="max-h-64 overflow-y-auto">${rows}</div>`,
+                        showCancelButton: true,
+                        confirmButtonText: 'Commission',
+                        cancelButtonText: 'Go back and correct',
+                        confirmButtonColor: '#2563eb',
+                        reverseButtons: true,
+                        allowOutsideClick: false,
+                        preConfirm: () => [...document.querySelectorAll('.bpc-box')].filter(b => b.checked).map(b => nums[+b.dataset.i].phone),
+                    }).then(r => {
+                        if (!r.isConfirmed) return;
+                        window.batchPhoneConfirm = { numbers: r.value || [] };
+                        confirmBatchGeneration();
+                    });
                 } else if (data.error_type === 'batch_phone_required') {
                     // Something to fill in, not a failure: nothing was committed and the
                     // form is still open, so this reads as a prompt rather than an error.
@@ -5479,6 +5982,140 @@
         editRecord(id, type);
     }
 
+    // The sheet's related line without entries already printed, on the Old FileNo line
+    // or earlier on the related line. An entry is a number plus its paired alias,
+    // "CON-IND-2026-4 (KN5358)"; it repeats when its leading number is already printed.
+    // Mirrors CommissioningSheetController::dropRepeatedFileNumbers().
+    function dropRepeatedFileNumbers(related, old) {
+        const entries = line => String(line || '').split(/\s*,\s*(?![^()]*\))/).map(e => e.trim()).filter(Boolean);
+        const numbers = entry => entry.split(/[()]+/).map(t => t.trim().toUpperCase()).filter(Boolean);
+        const printed = new Set();
+        entries(old).forEach(e => numbers(e).forEach(n => printed.add(n)));
+        const kept = [];
+        entries(related).forEach(e => {
+            const own = numbers(e);
+            if (own.length && printed.has(own[0])) return;
+            own.forEach(n => printed.add(n));
+            kept.push(e);
+        });
+        return kept.join(', ');
+    }
+
+    // "Move Commissioned File" (Supper Admin). This file's number is also on another
+    // PHYSICAL folder, so this record moves to the next available number of its own
+    // prefix (CON-RES stays CON-RES). The file number changes everywhere it is stored,
+    // and the tracking ID changes to the one the new number has in the grouping
+    // register. The old number is archived in deprecated_records.
+    // See App\Services\FileNumber\CommissionedFileMoveService.
+    function moveCommissionedFile(event, id, type) {
+        if (event) {
+            event.preventDefault();
+            event.stopPropagation();
+        }
+
+        document.querySelectorAll('.action-dropdown-menu').forEach(d => {
+            d.classList.add('hidden');
+            d.classList.remove('show');
+        });
+
+        const row = $('#mlsfTable').DataTable().rows().data().toArray()
+            .find(r => String(r.id) === String(id) && String(r.type || '') === String(type || ''));
+        const fileNo = row ? (row.mlsfNo || '').toString().trim() : '';
+        if (!fileNo) {
+            Swal.fire('File not found', 'Refresh the list and try again.', 'warning');
+            return;
+        }
+
+        const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+        const confirmMove = (preview, notice) => Swal.fire({
+            icon: 'question',
+            title: 'Move File Commissioning Record?',
+            html:
+                (notice ? '<p style="font-size:12px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:6px 8px;margin-bottom:10px;">' + esc(notice) + '</p>' : '')
+                + '<div style="display:flex;align-items:center;justify-content:center;gap:12px;margin:6px 0 14px;">'
+                + '<span style="font-family:monospace;font-weight:700;color:#64748b;text-decoration:line-through;">' + esc(preview.old_file_number) + '</span>'
+                + '<span style="color:#94a3b8;">&rarr;</span>'
+                + '<span style="font-family:monospace;font-weight:800;font-size:16px;color:#e11d48;background:#fff1f2;border:1px solid #fecdd3;border-radius:6px;padding:4px 10px;">' + esc(preview.new_file_number) + '</span>'
+                + '</div>'
+                + '<p style="font-size:12px;color:#475569;text-align:left;margin-bottom:6px;">'
+                + 'Use this when <strong>' + esc(preview.old_file_number) + '</strong> is also on another <strong>physical</strong> folder. '
+                + 'This file moves to the next available number above. <strong>Only the file number and its tracking ID change</strong>, in every record that holds them '
+                + '(file number, indexing, customer, entity, transactions, property ID, tracking, OSS, LAAS and history).'
+                + '</p>'
+                + '<p style="font-size:12px;color:#475569;text-align:left;margin-bottom:6px;">'
+                + 'Tracking ID: <span style="font-family:monospace;color:#64748b;text-decoration:line-through;">' + esc(preview.tracking_id || '—') + '</span> &rarr; '
+                + '<strong style="font-family:monospace;color:#e11d48;">' + esc(preview.new_tracking_id || 'new ID') + '</strong>'
+                + ' <span style="color:#94a3b8;">(from the grouping register for ' + esc(preview.new_file_number) + ')</span>'
+                + '</p>'
+                + '<p style="font-size:12px;color:#64748b;text-align:left;">'
+                + 'The old number is recorded in the deprecated records and will not be issued again.'
+                + '</p>',
+            width: 560,
+            showCancelButton: true,
+            confirmButtonText: 'Move to ' + preview.new_file_number,
+            cancelButtonText: 'Cancel',
+            confirmButtonColor: '#e11d48',
+            cancelButtonColor: '#64748b',
+            reverseButtons: true,
+            showLoaderOnConfirm: true,
+            allowOutsideClick: () => !Swal.isLoading(),
+            preConfirm: () => fetch('{{ route("mls-fileno.commissioned-file-move", [], false) }}', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content')
+                },
+                body: JSON.stringify({ file_number: preview.old_file_number, new_file_number: preview.new_file_number })
+            }).then(r => r.json().then(data => ({ status: r.status, data })))
+              .catch(() => ({ status: 0, data: { message: 'Network error. Nothing was changed.' } }))
+        }).then(result => {
+            if (!result.isConfirmed || !result.value) return;
+            const { status, data } = result.value;
+
+            // Someone took the number while the card was open: show the new one and ask again.
+            if (status === 409 && data.stale && data.new_file_number) {
+                confirmMove(Object.assign({}, preview, { new_file_number: data.new_file_number }),
+                    preview.new_file_number + ' was just taken. The next available number is now ' + data.new_file_number + '.');
+                return;
+            }
+            if (!data.success) {
+                Swal.fire('Not moved', data.message || 'Could not move the file. Nothing was changed.', 'error');
+                return;
+            }
+
+            const r = data.data || {};
+            Swal.fire({
+                icon: 'success',
+                title: 'File moved',
+                html: '<span style="font-family:monospace;">' + esc(r.old_file_number) + '</span> &rarr; '
+                    + '<strong style="font-family:monospace;">' + esc(r.new_file_number) + '</strong>'
+                    + '<p style="font-size:12px;color:#64748b;margin-top:6px;">Tracking ID <strong style="font-family:monospace;">' + esc(r.new_tracking_id) + '</strong></p>'
+                    + '<p style="font-size:12px;color:#64748b;margin-top:8px;">' + esc(r.rows) + ' record(s) updated. Print a new label for the folder.</p>',
+            });
+            $('#mlsfTable').DataTable().ajax.reload(null, false);
+        });
+
+        Swal.fire({ title: 'Preparing move…', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+        fetch('{{ route("mls-fileno.commissioned-file-move.preview", [], false) }}?file_number=' + encodeURIComponent(fileNo), {
+            headers: { 'Accept': 'application/json' }
+        })
+            .then(r => r.json())
+            .then(data => {
+                if (!data.success) {
+                    Swal.fire('Cannot move', data.message || 'This file cannot be moved.', 'warning');
+                    return;
+                }
+                if (data.data.grouping_problem) {
+                    Swal.fire('Cannot move', data.data.grouping_problem, 'warning');
+                    return;
+                }
+                confirmMove(data.data);
+            })
+            .catch(() => Swal.fire('Cannot move', 'Could not reach the server. Try again.', 'error'));
+    }
+
     function editRecord(id, type) {
         // A batch row in the Group modal can carry a null filenumber_id; firing the
         // request anyway produced an int-conversion 500 and left a blank form open.
@@ -5531,17 +6168,16 @@
                 document.getElementById('editFileName').value = data.FileName || '';
                 document.getElementById('editPlotNo').value = data.plot_no || '';
                 setEditTpField(data.tp_no || '');
-                // A stored location is hand-authored data by definition — protect it from
-                // the auto-composer until the user clears the field themselves.
-                const editLocationEl = document.getElementById('editLocation');
-                editLocationEl.value = data.location || '';
-                editLocationEl.dataset.userEdited = (data.location || '').trim() === '' ? '0' : '1';
+                // Location is read-only and follows District + LGA. The stored value is
+                // shown first and only kept when the record has neither to build from.
+                document.getElementById('editLocation').value = data.location || '';
                 document.getElementById('editLga').value = data.lga || '';
-                
+
                 // Populate District if element exists
                 if (document.getElementById('editDistrict')) {
                     setDistrictField('editDistrict', 'editDistrictOther', 'editDistrictValue', data.district || '');
                 }
+                updateEditLocation();
 
                 const customerTypeSelect = document.getElementById('editCustomerType');
                 if (customerTypeSelect) {
@@ -5599,7 +6235,13 @@
                 const relatedInput = document.getElementById('editRelatedFileNo');
                 if (relatedInput) {
                     const oldFileNo = (data.old_fileno || '').toString().trim();
-                    relatedInput.value = oldFileNo || parseRelatedFileNo(data.related_fileno);
+                    // related_primary is the first number; the rest go in the rows beneath.
+                    // Absent on a temporary file or plot extension, which keep one number.
+                    const primaryRelated = data.related_primary !== undefined
+                        ? data.related_primary
+                        : parseRelatedFileNo(data.related_fileno);
+                    relatedInput.value = oldFileNo || primaryRelated;
+                    setEditRelatedExtras(Array.isArray(data.related_extras) ? data.related_extras : null);
                     const oldCheckbox = document.getElementById('editIsOldFileNo');
                     if (oldCheckbox) oldCheckbox.checked = oldFileNo !== '';
                     // No stored title for the linked file — it only appears after a pick.
@@ -5614,6 +6256,10 @@
                                 if (title && relatedTitleEl) relatedTitleEl.textContent = title;
                             }).catch(() => {});
                     }
+                    // Re-Issuance of FileNo (set at commissioning or through Update File
+                    // Source): the number is the duplicate the file replaces, so the field
+                    // reads Old File (Duplicate FileNo), as on the commissioning card.
+                    editFileIsReissuance = String(data.file_option || '').trim().toLowerCase() === 'reissuance';
                     onEditIsOldFileNoChange(oldFileNo !== '');
                 }
 
@@ -5855,9 +6501,122 @@
         syncEditRelatedFileNoUi();
     }
 
+    // Additional related numbers on the Edit modal, under the main field. Each comes
+    // from the global selector, so only real file numbers can be linked. A `locked` one
+    // belongs to a workflow (Merger, Subdivision, ...) and is shown but not removable.
+    let editRelatedExtras = [];
+
+    function setEditRelatedExtras(list) {
+        const supported = Array.isArray(list);
+        editRelatedExtras = supported ? list.map(e => ({ ...e })) : [];
+
+        const button = document.getElementById('editAddRelatedBtn');
+        if (button) {
+            button.classList.toggle('hidden', !supported);
+            button.classList.toggle('inline-flex', supported);
+        }
+        const hidden = document.getElementById('editRelatedFilesExtra');
+        if (hidden) hidden.disabled = !supported;
+
+        renderEditRelatedExtras();
+    }
+
+    function renderEditRelatedExtras() {
+        const box = document.getElementById('editRelatedExtras');
+        if (!box) return;
+
+        const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+        box.innerHTML = editRelatedExtras.map((entry, i) => `
+            <div class="flex items-center gap-2 px-3 py-2 bg-gray-50 border border-gray-200 rounded-md">
+                <div class="flex-1 min-w-0">
+                    <div class="text-sm font-medium text-gray-800 uppercase">${esc(entry.file_no)}</div>
+                    ${entry.title ? `<div class="text-xs font-medium text-blue-700 truncate">${esc(entry.title)}</div>` : ''}
+                </div>
+                ${entry.locked
+                    ? `<span class="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-gray-200 text-gray-600 text-xs font-medium"
+                             title="Set by its own workflow, so it cannot be removed here">
+                           <i data-lucide="lock" class="w-3 h-3"></i>${esc(entry.type || 'Linked')}
+                       </span>`
+                    : `<button type="button" onclick="removeEditRelatedFile(${i})" aria-label="Remove ${esc(entry.file_no)}"
+                               class="shrink-0 inline-flex items-center px-1 py-1 text-gray-400 hover:text-red-600" title="Remove">
+                           <i data-lucide="x" class="w-4 h-4"></i>
+                       </button>`}
+            </div>`).join('');
+
+        // Locked links stay with their workflow: only what can change is posted.
+        const hidden = document.getElementById('editRelatedFilesExtra');
+        if (hidden) {
+            hidden.value = JSON.stringify(editRelatedExtras.filter(e => !e.locked).map(e => e.file_no));
+        }
+
+        if (window.lucide && typeof lucide.createIcons === 'function') {
+            lucide.createIcons();
+        }
+    }
+
+    function removeEditRelatedFile(index) {
+        editRelatedExtras.splice(index, 1);
+        renderEditRelatedExtras();
+    }
+
+    function addEditRelatedFile() {
+        if (typeof GlobalFileNoModal === 'undefined' || typeof GlobalFileNoModal.open !== 'function') {
+            Swal.fire('Error', 'File number selector is not available. Please refresh the page.', 'error');
+            return;
+        }
+
+        GlobalFileNoModal.open({
+            callback: function (data) {
+                if (!data || !data.fileNumber) return;
+
+                // Legacy KN/KANGIS records store a trailing dash (e.g. "KN 3456-").
+                const number = (data.fileNumber || '').toString().replace(/[\s-]+$/, '').trim();
+                if (!number) return;
+
+                const key = v => String(v || '').trim().replace(/\s+/g, ' ').toUpperCase();
+                const main = document.getElementById('editRelatedFileNo');
+                const own = document.getElementById('editMlsfNo');
+                const taken = [main && main.value, ...editRelatedExtras.map(e => e.file_no)].map(key);
+
+                if (own && key(own.value) === key(number)) {
+                    Swal.fire({ icon: 'warning', title: 'Same file', text: 'A file cannot be related to itself.', confirmButtonColor: '#f59e0b' });
+                    return;
+                }
+                if (taken.includes(key(number))) {
+                    Swal.fire({ icon: 'warning', title: 'Already listed', text: number + ' is already on this file.', confirmButtonColor: '#f59e0b' });
+                    return;
+                }
+
+                const title = (
+                    data.file_name
+                    || data.file_title
+                    || (data.record && (data.record.file_name || data.record.FileName || data.record.file_title))
+                    || ''
+                ).toString().trim();
+
+                // An empty main field takes the number, as its own Select would.
+                if (main && !main.value.trim()) {
+                    main.value = number;
+                    const titleEl = document.getElementById('editRelatedFileTitle');
+                    if (titleEl) titleEl.textContent = title;
+                    syncEditRelatedFileNoUi();
+                    return;
+                }
+
+                editRelatedExtras.push({ file_no: number, title: title, type: 'Related File', locked: false });
+                renderEditRelatedExtras();
+            }
+        });
+    }
+
+    // True while the Edit modal shows a Re-Issuance of FileNo file.
+    let editFileIsReissuance = false;
+
     // The Edit modal carries one file-number field. Ticking "Old File Number" relabels
     // it and flips the hidden flag so the backend saves it as the old file number
-    // (mls_file_no.old_fileno) instead of a related file number.
+    // (mls_file_no.old_fileno) instead of a related file number. On a Re-Issuance of
+    // FileNo the field is the duplicated number whichever column holds it.
     function onEditIsOldFileNoChange(checked) {
         const isOld = !!checked;
         const label = document.getElementById('editRelatedFileNoLabel');
@@ -5867,16 +6626,22 @@
 
         if (hidden) hidden.value = isOld ? '1' : '0';
         if (label) {
-            label.innerHTML = '<i data-lucide="link" class="w-4 h-4 inline mr-1"></i>'
-                + (isOld ? 'Old File Number' : 'Related File Number');
+            label.innerHTML = editFileIsReissuance
+                ? '<i data-lucide="copy" class="w-4 h-4 inline mr-1"></i><span style="color:#be123c">Old File (Duplicate FileNo)</span>'
+                : '<i data-lucide="link" class="w-4 h-4 inline mr-1"></i>'
+                    + (isOld ? 'Old File Number' : 'Related File Number');
         }
         if (hint) {
-            hint.textContent = isOld
-                ? "Saved as this file's previous (old) file number."
-                : 'Pick the file this one relates to.';
+            hint.textContent = editFileIsReissuance
+                ? 'Re-Issuance of FileNo: the duplicated number this file replaces.'
+                : (isOld
+                    ? "Saved as this file's previous (old) file number."
+                    : 'Pick the file this one relates to.');
         }
         if (input) {
-            input.placeholder = isOld ? 'Select old file number' : 'Select related file number';
+            input.placeholder = editFileIsReissuance
+                ? 'Select old file (duplicate FileNo)'
+                : (isOld ? 'Select old file number' : 'Select related file number');
         }
         syncEditRelatedFileNoUi();
         if (window.lucide && typeof lucide.createIcons === 'function') {
@@ -6141,24 +6906,17 @@
         const locationInput = document.getElementById('editLocation');
         if (!locationInput) return;
 
-        // A location the user typed themselves is real data — "NO 5 AHMADU BELLO WAY,
-        // NASSARAWA" is not something this function can reconstruct. Auto-composition is
-        // a convenience for a blank field, so once the field has been edited by hand it
-        // is left alone. The save propagates Location to three tables, so clobbering it
-        // here was not a cosmetic bug.
-        if (locationInput.dataset.userEdited === '1') return;
-
+        // Location is no longer typed: it is always "DISTRICT, LGA", the form the
+        // generator writes, so the two screens cannot disagree. The plot number is a
+        // separate field and is never part of it.
         const district = document.getElementById('editDistrictValue')?.value.trim() || '';
         const lga = document.getElementById('editLga')?.value.trim() || '';
 
-        // Location is composed from district/LGA only — the plot number is a
-        // separate field and must not be echoed into the location string.
-        let locationDetails = [];
-        if (district) locationDetails.push(district);
-        if (lga) locationDetails.push(lga);
-        locationDetails.push('KANO');
+        // With neither to build from, keep whatever the record already holds rather
+        // than blank it — the save propagates Location to three tables.
+        if (!district && !lga) return;
 
-        locationInput.value = locationDetails.join(', ').toUpperCase();
+        locationInput.value = [district, lga].filter(Boolean).join(', ').toUpperCase();
     }
 
     // Attach listeners for Edit Modal fields
@@ -6168,11 +6926,6 @@
         // Location held — so correcting a plot number silently destroyed the address.
         $(document).on('input change', '#editLga, #editDistrict', function() {
             updateEditLocation();
-        });
-
-        // Typing in Location marks it as hand-authored; clearing it hands control back.
-        $(document).on('input', '#editLocation', function () {
-            this.dataset.userEdited = this.value.trim() === '' ? '0' : '1';
         });
         // Make the Edit / Direct Allocation District dropdowns searchable
         initEditDistrictSelect2();
@@ -6301,6 +7054,70 @@
                     confirmButtonColor: '#ef4444'
                 });
             });
+    }
+
+    // Land FC > Update File Source: a card with the File Type list. Saving sets the
+    // file's file_option + source, which the Source column and the commissioning sheet read.
+    function openUpdateFileSource(event, id, fileNo, currentOption) {
+        if (event) { event.preventDefault(); event.stopPropagation(); }
+        const modal = document.getElementById('updateFileSourceModal');
+        if (!modal) { Swal.fire('Error', 'Update File Source card is missing. Refresh the page.', 'error'); return; }
+        if (modal.parentNode !== document.body) document.body.appendChild(modal);
+        document.getElementById('ufsId').value = id;
+        document.getElementById('ufsFileNo').textContent = fileNo || '-';
+        const select = document.getElementById('ufsFileOption');
+        select.value = Array.from(select.options).some(o => o.value === currentOption) ? currentOption : '';
+        document.getElementById('ufsError').classList.add('hidden');
+        modal.classList.remove('hidden');
+        modal.style.setProperty('display', 'block', 'important');
+        modal.style.setProperty('z-index', '1000005', 'important');
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+
+    function closeUpdateFileSource() {
+        const modal = document.getElementById('updateFileSourceModal');
+        if (!modal) return;
+        modal.classList.add('hidden');
+        modal.style.removeProperty('display');
+    }
+
+    async function submitUpdateFileSource(event) {
+        event.preventDefault();
+        const id = document.getElementById('ufsId').value;
+        const option = document.getElementById('ufsFileOption').value;
+        const errorEl = document.getElementById('ufsError');
+        if (!option) {
+            errorEl.textContent = 'Select a file type.';
+            errorEl.classList.remove('hidden');
+            return;
+        }
+        const btn = document.getElementById('ufsSaveBtn');
+        btn.disabled = true;
+        try {
+            const response = await fetch(`{{ route("file-numbers.update-file-source", ":id") }}`.replace(':id', id), {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content'),
+                },
+                body: JSON.stringify({ file_option: option }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data.success) {
+                errorEl.textContent = data.message || 'Could not update the file source.';
+                errorEl.classList.remove('hidden');
+                return;
+            }
+            closeUpdateFileSource();
+            Swal.fire({ icon: 'success', title: 'File Source Updated', text: data.message, timer: 2200, showConfirmButton: false });
+            try { table.ajax.reload(null, false); } catch (e) { /* server-rendered table */ }
+        } catch (e) {
+            errorEl.textContent = 'Network error. Please try again.';
+            errorEl.classList.remove('hidden');
+        } finally {
+            btn.disabled = false;
+        }
     }
 
     function directAllocation(id, rowType) {
@@ -6527,7 +7344,15 @@
                 </div>`;
     }
 
-    function deleteRecord(id, rowType, batchNo, batchCount) {
+    // "COM-2026-420 – COM-2026-421": a batch's first and last file numbers, as the list shows a batch.
+    function mlsfBatchRangeLabel(firstFile, lastFile) {
+        const first = String(firstFile || '').trim();
+        const last = String(lastFile || '').trim();
+        if (!first || !last || first.toUpperCase() === last.toUpperCase()) return last || first;
+        return `${first} – ${last}`;
+    }
+
+    function deleteRecord(id, rowType, batchNo, batchCount, fileNo, batchFirstFile) {
         // Belt and braces: these rows no longer render a Delete button, but a stale page
         // might. The server refuses them as well.
         const entity = mlsfRowEntity(rowType);
@@ -6564,6 +7389,7 @@
             title: 'Are you sure?',
             html: `
                 <div class="text-center">
+                    ${fileNo ? `<p class="mb-3"><span id="mlsfDeleteFileNo" class="inline-block font-mono text-lg font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-1">${String(fileNo).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</span></p>` : ''}
                     <p class="mb-4 text-slate-500 text-sm">You won't be able to revert this! This action will execute a <strong>Master Cascade Delete</strong> and permanently purge this record from the following ${MLSF_CASCADE_TABLES.length} tables:</p>
                     ${mlsfCascadeTableList()}
                     ${scopeChoice}
@@ -6574,6 +7400,15 @@
             confirmButtonColor: '#ef4444',
             cancelButtonColor: '#6b7280',
             confirmButtonText: 'Yes, delete it!',
+            // Deleting the whole batch names the whole range, not just this row's number.
+            didOpen: () => {
+                const chip = document.getElementById('mlsfDeleteFileNo');
+                if (!chip || !isBatch) return;
+                const rangeLabel = mlsfBatchRangeLabel(batchFirstFile, fileNo);
+                document.querySelectorAll('input[name="mlsfDeleteScope"]').forEach(r => r.addEventListener('change', () => {
+                    if (r.checked) chip.textContent = r.value === '1' ? rangeLabel : fileNo;
+                }));
+            },
             showLoaderOnConfirm: true,
             preConfirm: () => {
                 const scopeEl = document.querySelector('input[name="mlsfDeleteScope"]:checked');
@@ -6637,6 +7472,10 @@
     // covers N files, so the selection count alone understates what a bulk delete reaches
     // — three ticked 100-file batches once read as "3 records".
     window.mlsfSelectedBatchCounts = new Map();
+    // The file number of each selected row, so the bulk-delete card can name what it deletes.
+    window.mlsfSelectedFileNos = new Map();
+    // And the first file of its batch (a batch row's own number is the batch's last file).
+    window.mlsfSelectedBatchFirst = new Map();
 
     function mlsfSelectedFileCount() {
         let total = 0;
@@ -6674,6 +7513,8 @@
     function clearMlsfSelection() {
         window.mlsfSelectedIds.clear();
         window.mlsfSelectedBatchCounts.clear();
+        window.mlsfSelectedFileNos.clear();
+        window.mlsfSelectedBatchFirst.clear();
         document.querySelectorAll('#mlsfTable tbody .mlsf-row-check').forEach(cb => { cb.checked = false; });
         const selectAll = document.getElementById('mlsfSelectAll');
         if (selectAll) { selectAll.checked = false; selectAll.indeterminate = false; }
@@ -6701,9 +7542,13 @@
         if (this.checked) {
             window.mlsfSelectedIds.add(id);
             window.mlsfSelectedBatchCounts.set(id, parseInt(this.dataset.batchCount, 10) || 1);
+            window.mlsfSelectedFileNos.set(id, this.dataset.fileNo || '');
+            window.mlsfSelectedBatchFirst.set(id, this.dataset.batchFirst || '');
         } else {
             window.mlsfSelectedIds.delete(id);
             window.mlsfSelectedBatchCounts.delete(id);
+            window.mlsfSelectedFileNos.delete(id);
+            window.mlsfSelectedBatchFirst.delete(id);
         }
         updateBulkDeleteUI();
         refreshSelectAllState();
@@ -6718,9 +7563,13 @@
             if (checked) {
                 window.mlsfSelectedIds.add(id);
                 window.mlsfSelectedBatchCounts.set(id, parseInt(cb.dataset.batchCount, 10) || 1);
+                window.mlsfSelectedFileNos.set(id, cb.dataset.fileNo || '');
+                window.mlsfSelectedBatchFirst.set(id, cb.dataset.batchFirst || '');
             } else {
                 window.mlsfSelectedIds.delete(id);
                 window.mlsfSelectedBatchCounts.delete(id);
+                window.mlsfSelectedFileNos.delete(id);
+                window.mlsfSelectedBatchFirst.delete(id);
             }
         });
         updateBulkDeleteUI();
@@ -6757,10 +7606,26 @@
                 </label>
             </div>` : '';
 
+        // One chip per selected row; with "every file in each batch" a batch row's chip shows its range.
+        const fileNoChipsHtml = (wholeBatches) => ids
+            .map(id => {
+                const f = window.mlsfSelectedFileNos.get(id) || '';
+                return wholeBatches && (window.mlsfSelectedBatchCounts.get(id) || 1) > 1
+                    ? mlsfBatchRangeLabel(window.mlsfSelectedBatchFirst.get(id), f) : f;
+            })
+            .filter(Boolean)
+            .map(f => `<span class="inline-block font-mono text-sm font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-0.5">${String(f).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</span>`)
+            .join('');
+        const fileNoChips = ids.some(id => window.mlsfSelectedFileNos.get(id)) ? `
+            <div id="mlsfBulkFileNos" class="mb-3 flex flex-wrap justify-center gap-1.5 max-h-32 overflow-y-auto">
+                ${fileNoChipsHtml(false)}
+            </div>` : '';
+
         Swal.fire({
             title: `Delete ${ids.length} row(s)?`,
             html: `
                 <div class="text-center">
+                    ${fileNoChips}
                     <p class="mb-3 text-slate-600 text-sm">This will execute a <strong>Master Cascade Delete</strong> for the selected row(s), purging them from <strong>${MLSF_CASCADE_TABLES.length} tables</strong>:</p>
                     ${mlsfCascadeTableList()}
                     ${scopeChoice}
@@ -6772,6 +7637,13 @@
             confirmButtonColor: '#ef4444',
             cancelButtonColor: '#6b7280',
             confirmButtonText: `Yes, delete!`,
+            didOpen: () => {
+                const box = document.getElementById('mlsfBulkFileNos');
+                if (!box || !hasBatches) return;
+                document.querySelectorAll('input[name="mlsfBulkScope"]').forEach(r => r.addEventListener('change', () => {
+                    if (r.checked) box.innerHTML = fileNoChipsHtml(r.value === '1');
+                }));
+            },
             showLoaderOnConfirm: true,
             preConfirm: () => {
                 const scopeEl = document.querySelector('input[name="mlsfBulkScope"]:checked');
@@ -6821,6 +7693,8 @@
                 });
                 window.mlsfSelectedIds.clear();
                 window.mlsfSelectedBatchCounts.clear();
+                window.mlsfSelectedFileNos.clear();
+                window.mlsfSelectedBatchFirst.clear();
                 updateBulkDeleteUI();
                 table.ajax.reload(null, false);
                 updateStats();
@@ -7083,6 +7957,11 @@
 
     function fileNumberGenerator() {
         console.log('fileNumberGenerator() function is being defined/called');
+        // Each file of a batch keeps its OWN passport (user, 2026-11-21): one shared input
+        // filed the last photo chosen against every file. Kept outside Alpine, keyed by the
+        // raw entry object, so the File never rides in the location_entries JSON.
+        const entryPassports = new WeakMap();
+        const rawEntry = e => (window.Alpine && typeof window.Alpine.raw === 'function') ? window.Alpine.raw(e) : e;
         return {
             // Data properties
             applicationType: 'new',
@@ -7116,6 +7995,13 @@
             // URL behind the thumbnail.
             passport: '',
             passportPreview: '',
+            // "Has Passport?" (user, 2026-11-18): 'yes' asks for the photo as before; 'no' (a VIP
+            // or other file with no photo) hides the upload and commissions without one.
+            passportAvailable: '',
+            setPassportAvailable(value) {
+                this.passportAvailable = value;
+                if (value !== 'yes') this.clearPassport();
+            },
             handlePassportChange(event) {
                 const input = event.target;
                 const file = input.files && input.files[0];
@@ -7131,6 +8017,34 @@
                     return;
                 }
 
+                // Face check (CR 30102026 item 36): no face / several faces / unclear / a drawing
+                // is refused; a whole-cover scan is cropped to the face and that file replaces the
+                // chosen one. js/passport-face-check.js; skipped if the detector cannot load.
+                // The original may be large (a whole cover); the 2MB rule is applied to what is kept.
+                if (!window.PassportFaceCheck) {
+                    this.acceptPassport(input, file, false);
+                    return;
+                }
+                input.dataset.faceCheck = 'pending';
+                this.passport = 'Checking the photo…';
+                window.PassportFaceCheck.check(file).then((res) => {
+                    if (input.files[0] !== file) return;   // another file was chosen meanwhile
+                    if (!res.ok) {
+                        delete input.dataset.faceCheck;
+                        Swal.fire({ icon: 'error', title: 'Not a passport photograph', text: res.message, confirmButtonColor: '#dc2626' });
+                        this.clearPassport();
+                        return;
+                    }
+                    input.dataset.faceCheck = res.skipped ? 'skipped' : 'ok';
+                    this.acceptPassport(input, res.file, res.cropped);
+                }).catch((error) => {
+                    delete input.dataset.faceCheck;
+                    Swal.fire({ icon: 'error', title: 'Passport', text: 'The photo could not be checked: ' + ((error && error.message) || 'unknown error') + '. Please choose it again.', confirmButtonColor: '#dc2626' });
+                    this.clearPassport();
+                });
+            },
+            // Keep the (possibly cropped) passport on the input so FormData posts it as-is.
+            acceptPassport(input, file, cropped) {
                 // Matches the server rule (max:2048), so an oversized image is refused here
                 // instead of coming back as a 422 after the operator filled the whole form.
                 if (file.size > 2 * 1024 * 1024) {
@@ -7138,13 +8052,27 @@
                     this.clearPassport();
                     return;
                 }
+                if (cropped) {
+                    try {
+                        const dt = new DataTransfer();
+                        dt.items.add(file);
+                        input.files = dt.files;
+                    } catch (e) {
+                        Swal.fire({ icon: 'warning', title: 'Passport', text: 'This browser could not keep the cropped photo. Please crop the passport photograph and upload it again.', confirmButtonColor: '#f59e0b' });
+                        this.clearPassport();
+                        return;
+                    }
+                }
 
                 if (this.passportPreview) {
                     URL.revokeObjectURL(this.passportPreview);
                 }
 
-                this.passport = file.name;
+                this.passport = file.name + (cropped ? ' (cropped to the face)' : '');
                 this.passportPreview = URL.createObjectURL(file);
+                if (cropped) {
+                    Swal.fire({ icon: 'info', title: 'Cropped to the face', text: 'The scan showed more than the passport photograph, so it was cropped around the applicant\'s face. Check the preview; choose the file again to redo it.', timer: 4500, showConfirmButton: false });
+                }
             },
             clearPassport() {
                 if (this.passportPreview) {
@@ -7153,7 +8081,10 @@
                 this.passport = '';
                 this.passportPreview = '';
                 const input = document.getElementById('generatePassport');
-                if (input) input.value = '';
+                if (input) {
+                    input.value = '';
+                    delete input.dataset.faceCheck;
+                }
             },
             // Default to normal file
             fileOption: 'normal',
@@ -7161,6 +8092,9 @@
             // select also expresses workflows (e.g. change_of_purpose) which map to an
             // applicationType rather than a fileOption. Must be reset with fileOption.
             fileTypeWorkflow: '',
+            // Loss of Document numbers like a normal file (see applyFileTypeWorkflow) and is
+            // tagged as a file type by the backend from this flag.
+            lossOfDocument: false,
             // Reason captured for SIT files
             sitReason: '',
             // Extension has a single form: a new file number suffixed " AND EXTENSION".
@@ -7208,6 +8142,8 @@
             address: '',
             rep_phone_no: '',
             rep_address: '',
+            // Bound to the Email of Applicant input so a batch can keep one per file.
+            email: '',
             isInherited: false, // Flag to track if fields were auto-populated from existing file
             sourceInstrumentCaptureId: '',
             sourcePropId: '',
@@ -7284,6 +8220,8 @@
             subdivisionRemaining: 0,
             mergerAppId: '',
             separationAppId: '',
+            // Extension File: the approved Plot Extension application for the file picked.
+            extensionAppId: '',
             subdivisionFileNo: '',
             mergerFileNo: '',
             separationFileNo: '',
@@ -7300,6 +8238,9 @@
             copCurrentLandUse: '',
             copNewPurpose: '',
             newPurpose: '', // Added missing property to fix ReferenceError
+            // A Purpose to select by name once the land use's purposes load (Change of
+            // Purpose backfill). { name, until } — see setPrefillPurpose / applyPrefillPurpose.
+            prefillPurpose: null,
 
             // Batch Mode Properties
             hideBatchMode: window.commissionModalHideBatchMode === true,
@@ -7313,6 +8254,14 @@
             serialRangePreview: '-',
             applyLocationToAll: false, // Toggle for batch location sync
             applyApplicantToAll: false, // Toggle for batch applicant sync (File Options card)
+            // The fields "Apply to All" copies, as last chosen on its picker card. null until
+            // the picker is used: the toggle then keeps its old meaning (title, phone, address).
+            applyApplicantFields: null,
+            // Set once the picker has been applied, so Generate no longer re-copies the
+            // fields over values edited per file afterwards.
+            applicantAppliedOnce: false,
+            // The "Apply to All Files" picker card.
+            applyPicker: { open: false, scope: 'stage', fields: [] },
             // Allottees (each OP's Party 2) by batch sequence, set by the Batch Capture OP
             // hand-off (copReopenCommissionForBatch). Index i pairs with applicant i, and
             // becomes the ToT's Party 1 at link time. Empty outside that flow.
@@ -8899,9 +9848,12 @@
                     .then(data => {
                         this.purposes = data.purposes || [];
                         // this.prefixes = data.prefixes || []; // We use the global list now
-                        
-                        // Reset purpose
+
+                        // Reset purpose — except a duplex file that already has its own,
+                        // which is put back (see restoreEntryPurpose).
                         this.purpose = '';
+                        this.restoreEntryPurpose();
+                        this.applyPrefillPurpose();
                     })
                     .catch(error => {
                         console.error('Error fetching dependent data:', error);
@@ -8911,6 +9863,32 @@
                     .finally(() => {
                          hideGlobalLoading();
                     });
+            },
+
+            // Change of Purpose backfill: the purpose chosen on the CoP card is selected
+            // here once its land use's purposes have loaded (they load after the land use
+            // is set, and loading clears the selection). Short-lived, so an abandoned
+            // prefill cannot land on a later, unrelated commissioning.
+            setPrefillPurpose(name) {
+                const n = String(name || '').trim();
+                this.prefillPurpose = n ? { name: n, until: Date.now() + 15000 } : null;
+                this.$nextTick(() => this.applyPrefillPurpose());
+            },
+
+            applyPrefillPurpose() {
+                const p = this.prefillPurpose;
+                if (!p) return;
+                if (Date.now() > p.until) { this.prefillPurpose = null; return; }
+                const norm = v => String(v || '').trim().replace(/\s+/g, ' ').toUpperCase();
+                const match = (this.purposes || []).find(x => norm(x.name) === norm(p.name));
+                if (!match) return; // the right land use's list may not have loaded yet
+                this.purpose = String(match.id);
+                this.prefillPurpose = null;
+                this.$nextTick(() => {
+                    const sel = document.getElementById('purpose');
+                    if (sel) sel.value = String(match.id);
+                    this.updatePreview();
+                });
             },
 
             fetchAllPurposes() {
@@ -8936,7 +9914,11 @@
                 // must stay 'change_of_purpose' so the CoP application picker
                 // stays visible and the file still commissions through the CoP
                 // branch instead of falling into generic Conversion handling.
-                if (this.fileTypeWorkflow === 'change_of_purpose') {
+                // The shared commission pop-up (Change of Purpose page) has no File Type: it opens in Change
+                // of Purpose mode with the application already linked (copOpenCommission). Keep it there;
+                // until 2026-12-03 this fell back to appTypeRadio ('new') and the file was not linked.
+                if (this.fileTypeWorkflow === 'change_of_purpose'
+                    || (this.applicationType === 'change_of_purpose' && this.changeOfPurposeAppId)) {
                     this.applicationType = 'change_of_purpose';
                     this.updatePreview();
                     return;
@@ -8944,8 +9926,20 @@
 
                 this.applicationType = this.appTypeRadio;
 
-                this.landUse = '';
-                this.prefix = ''; // Reset prefix when application type changes
+                // A file picked for an Extension keeps the details backfilled from it when the
+                // type changes (user, 2026-11-11: ticking Conversion wiped them); only its prefix
+                // is worked out again for the new type's prefix list (once per type).
+                const extendedFile = this.fileOption === 'extension' ? String(this.existingFileNo || '').trim() : '';
+                if (extendedFile) {
+                    if (this._extPrefixType !== this.applicationType && typeof window.applyFilePrefixAndLandUse === 'function') {
+                        const keepPurpose = (this.purposes || []).find(x => String(x.id) === String(this.purpose));
+                        window.applyFilePrefixAndLandUse(this, extendedFile, this.extendedFileLandUse,
+                            this.extendedFilePurpose || (keepPurpose ? keepPurpose.name : ''));
+                    }
+                } else {
+                    this.landUse = '';
+                    this.prefix = ''; // Reset prefix when application type changes
+                }
 
                 if (this.applicationType === 'new') {
                     this.allocatedByFilter = '';
@@ -8981,15 +9975,28 @@
             },
 
             openSubdivisionFileModal() {
+                const self = this;
+                // Land FC: the mother file dropdown (user, 2026-12-02); a page without it keeps the
+                // global selector, and the subdivision check below refuses any other file either way.
+                if (typeof window.openSubdivisionMotherSelect === 'function' && window.openSubdivisionMotherSelect()) return;
                 if (typeof GlobalFileNoModal === 'undefined' || typeof GlobalFileNoModal.open !== 'function') {
                     alert('File number selector is not available. Please refresh the page.');
                     return;
                 }
-                const self = this;
                 GlobalFileNoModal.open({
                     callback: function(data) {
-                        if (!data || !data.fileNumber) return;
-                        
+                        if (data && data.fileNumber) self.applySubdivisionMother(data.fileNumber);
+                    }
+                });
+            },
+
+            // The mother file picked (dropdown or selector): its approved Subdivision is looked up and
+            // its details fill the form.
+            applySubdivisionMother(fileNumber) {
+                const self = this;
+                const data = { fileNumber: fileNumber };
+                {
+                    {
                         showGlobalLoading('Verifying subdivision...');
                         fetch(`{{ route('plot-subdivision.find-by-file', '') }}/${encodeURIComponent(data.fileNumber)}`)
                             .then(response => response.json())
@@ -9139,6 +10146,7 @@
                                         });
                                     }
                                 } else {
+                                    if (window.jQuery) jQuery('#subdivisionMotherSelect').val(null).trigger('change.select2');
                                     Swal.fire('Not Found', res.message, 'warning');
                                 }
                             })
@@ -9148,27 +10156,53 @@
                                 Swal.fire('Error', 'Failed to lookup subdivision application.', 'error');
                             });
                     }
-                });
+                }
             },
 
-            openMergerFileModal() {
+            // The mother file cleared from the dropdown: the last file's details go with it (standard 5).
+            clearSubdivisionMother() {
+                this.subdivisionFileNo = '';
+                this.subdivisionAppId = '';
+                this.relatedFileNo = '';
+                this.subdivisionPlanned = 0;
+                this.subdivisionCommissioned = 0;
+                this.subdivisionRemaining = 0;
+                this.batchMode = false;
+                this.batchQuantity = 1;
+                this.locationEntries = [];
+                this.isInherited = false;
+                this.fileName = '';
+                this.houseNo = '';
+                this.streetName = '';
+                this.plotNo = '';
+                this.lga = '';
+                this.district = '';
+                this.location = '';
+                this.$nextTick(() => { if (typeof this.syncLocationSelects === 'function') this.syncLocationSelects(); });
+                if (typeof this.updatePreview === 'function') this.updatePreview();
+            },
+
+            // silent: only registers the callback, for the Merger dropdown (2026-12-02), which then calls it.
+            openMergerFileModal(silent = false) {
                 const self = this;
                 const modal = document.getElementById('mergerFileModal');
                 const searchInput = document.getElementById('mergerSearchInput');
-                
-                if (!modal) {
+
+                if (!silent && !modal) {
                     alert('Merger selection modal not found.');
                     return;
                 }
 
-                modal.classList.remove('hidden');
-                if (searchInput) {
-                    searchInput.value = '';
-                    searchInput.focus();
+                if (!silent) {
+                    modal.classList.remove('hidden');
+                    if (searchInput) {
+                        searchInput.value = '';
+                        searchInput.focus();
+                    }
+
+                    // Load initial list
+                    searchMergerFiles('');
                 }
-                
-                // Load initial list
-                searchMergerFiles('');
 
                 // Register callback
                 window._mergerCallback = (data) => {
@@ -9196,15 +10230,13 @@
                     self.lga = data.lga || '';
                     self.district = data.district || '';
 
-                    // Construct location from available components. The plot number
-                    // is deliberately absent — a location says where the property is,
-                    // as in buildLocation().
-                    let locParts = [];
-                    if (data.house_no) locParts.push(data.house_no);
-                    if (data.street_name) locParts.push(data.street_name);
-                    if (data.district) locParts.push(data.district);
-                    self.location = locParts.length > 0 ? locParts.join(', ').toUpperCase() : '';
-                    self.$nextTick(() => self.syncLocationSelects());
+                    // Location is district + LGA, composed by buildLocation() once the
+                    // selects have matched the backfilled values (the plot number is
+                    // never part of it).
+                    self.$nextTick(() => {
+                        self.syncLocationSelects();
+                        self.buildLocation();
+                    });
                     
                     // Detect full prefix from source file number (e.g. CON-IND from CON-IND-2026-1)
                     let detectedPrefix = '';
@@ -9273,15 +10305,26 @@
             },
 
             openSeparationFileModal() {
+                const self = this;
+                // Land FC: the Separation dropdown (user, 2026-12-02); a page without it keeps the selector.
+                if (typeof window.openPuSelect === 'function' && window.openPuSelect('separationMotherSelect')) return;
                 if (typeof GlobalFileNoModal === 'undefined' || typeof GlobalFileNoModal.open !== 'function') {
                     alert('File number selector is not available. Please refresh the page.');
                     return;
                 }
-                const self = this;
                 GlobalFileNoModal.open({
                     callback: function(data) {
-                        if (!data || !data.fileNumber) return;
+                        if (data && data.fileNumber) self.applySeparationMother(data.fileNumber);
+                    }
+                });
+            },
 
+            // The Separation mother file picked (dropdown or selector): its approved application fills the form.
+            applySeparationMother(fileNumber) {
+                const self = this;
+                const data = { fileNumber: fileNumber };
+                {
+                    {
                         showGlobalLoading('Verifying separation...');
                         fetch(`{{ route('plot-separation.find-by-file', '') }}/${encodeURIComponent(data.fileNumber)}`)
                             .then(response => response.json())
@@ -9389,6 +10432,7 @@
                                         showConfirmButton: false
                                     });
                                 } else {
+                                    if (window.jQuery) jQuery('#separationMotherSelect').val(null).trigger('change.select2');
                                     Swal.fire('Not Found', res.message, 'warning');
                                 }
                             })
@@ -9398,26 +10442,29 @@
                                 Swal.fire('Error', 'Failed to lookup separation application.', 'error');
                             });
                     }
-                });
+                }
             },
 
-            openCopFileSelector() {
+            // silent: only registers the callback, for the Change of Purpose dropdown (2026-12-02).
+            openCopFileSelector(silent = false) {
                 const modal = document.getElementById('copFileModal');
                 const searchInput = document.getElementById('copSearchInput');
-                
-                if (!modal) {
+
+                if (!silent && !modal) {
                     alert('Change of Purpose selection modal not found.');
                     return;
                 }
 
-                modal.classList.remove('hidden');
-                if (searchInput) {
-                    searchInput.value = '';
-                    searchInput.focus();
+                if (!silent) {
+                    modal.classList.remove('hidden');
+                    if (searchInput) {
+                        searchInput.value = '';
+                        searchInput.focus();
+                    }
+
+                    // Load initial list
+                    searchCopFiles('');
                 }
-                
-                // Load initial list
-                searchCopFiles('');
 
                 // Register callback
                 window._copCallback = (data) => {
@@ -9439,6 +10486,8 @@
                     const newLuCode = this.normalizeLandUseCode(data.purpose || data.new_purpose || '');
                     this.newPurpose = newLuCode;
                     this.landUse = newLuCode;
+                    // ...and the Purpose picked on the CoP card (e.g. LOW DENSITY).
+                    this.setPrefillPurpose(data.new_purpose || '');
 
                     const matchedPrefix = this.findPrefixForLandUseCode(newLuCode);
                     if (matchedPrefix) {
@@ -9451,6 +10500,16 @@
                         }
                     }
 
+                    // Applicant address belongs to the CoP application; property details
+                    // are enriched from the exact File Indexing record by the endpoint.
+                    this.address = data.residential_address || data.address || '';
+                    this.phone_no = data.phone || data.phone_no || '';
+                    this.tpNo = data.tp_no || data.plan_no || '';
+                    this.tpSearchQuery = this.tpNo;
+                    this.tpIsOther = false;
+                    this.tpOtherValue = '';
+                    const copTpHidden = document.getElementById('generator_tp_no_val');
+                    if (copTpHidden) copTpHidden.value = this.tpNo;
                     // Backfill details
                     this.fileName = data.applicant_name || '';
                     this.houseNo = data.house_no || '';
@@ -9590,7 +10649,107 @@
                 return !!this.duplexRecordId;
             },
 
-            openDuplexFileModal() {
+            // The dropdowns cleared (2026-12-02): the last pick's details go with it (standard 5).
+            clearPuCommon() {
+                this.relatedFileNo = '';
+                this.relatedFileTitle = '';
+                this.relatedFileTitleLocked = false;
+                this.isInherited = false;
+                this.fileName = '';
+                this.houseNo = '';
+                this.streetName = '';
+                this.plotNo = '';
+                this.lga = '';
+                this.district = '';
+                this.location = '';
+                this.$nextTick(() => { if (typeof this.syncLocationSelects === 'function') this.syncLocationSelects(); });
+                if (typeof this.updatePreview === 'function') this.updatePreview();
+            },
+            clearSeparationMother() {
+                this.separationFileNo = '';
+                this.separationAppId = '';
+                this.batchMode = false;
+                this.batchQuantity = 1;
+                this.locationEntries = [];
+                this.clearPuCommon();
+            },
+            clearMergerSelection() {
+                this.mergerFileNo = '';
+                this.mergerAppId = '';
+                this.clearPuCommon();
+            },
+            // The Change of Purpose search in the shared commission pop-up (components/partials/commission-fileno-modal-html):
+            // approved applications as you type, in #copList; picking one fills the form as the Land FC selector does.
+            // Called from the markup but never defined until 2026-12-03 (the search did nothing).
+            searchChangeOfPurposeApps(term) {
+                clearTimeout(this._copSearchT);
+                const box = document.getElementById('copDropdown'), list = document.getElementById('copList');
+                if (!box || !list) return;
+                this._copSearchT = setTimeout(() => {
+                    const q = String(term || '').trim();
+                    const row = (text, cls) => { const li = document.createElement('li'); li.className = cls; li.textContent = text; return li; };
+                    list.replaceChildren(row('Searching…', 'px-4 py-3 text-sm text-gray-500'));
+                    box.classList.remove('hidden');
+                    fetch(@json(route('change-of-purpose.search-approved')) + '?term=' + encodeURIComponent(q), { headers: { 'Accept': 'application/json' } })
+                        .then(r => r.json())
+                        .then(res => {
+                            const items = (res && res.success && Array.isArray(res.data)) ? res.data : [];
+                            if (!items.length) { list.replaceChildren(row(q ? `No approved application found for "${q}".` : 'No approved applications.', 'px-4 py-3 text-sm text-gray-500')); return; }
+                            list.replaceChildren(...items.map(item => {
+                                const li = document.createElement('li');
+                                li.className = 'px-4 py-3 cursor-pointer hover:bg-blue-50';
+                                const no = document.createElement('div'); no.className = 'font-mono font-bold text-gray-900'; no.textContent = item.file_no || '';
+                                const who = document.createElement('div'); who.className = 'text-sm text-gray-600'; who.textContent = [item.applicant_name, item.purpose].filter(Boolean).join(' · ');
+                                const where = document.createElement('div'); where.className = 'text-xs text-gray-400'; where.textContent = item.location || '';
+                                li.append(no, who, where);
+                                li.addEventListener('click', () => {
+                                    this.openCopFileSelector(true);   // registers window._copCallback
+                                    if (window._copCallback) window._copCallback(item);
+                                    box.classList.add('hidden');
+                                    const input = document.getElementById('copSearch'); if (input) input.value = item.file_no || '';
+                                });
+                                return li;
+                            }));
+                        })
+                        .catch(() => list.replaceChildren(row('The applications could not be loaded. Try again.', 'px-4 py-3 text-sm text-red-600')));
+                }, 300);
+            },
+            // The Clear Selection buttons call this name (shared pop-up and Land FC); it was never defined.
+            clearChangeOfPurposeSelection() {
+                this.clearCopSelection();
+                // Land FC: the Change of Purpose dropdown (PU_SELECTS) shows the pick until it is emptied too.
+                if (window.jQuery && jQuery('#copApplicationSelect').length) jQuery('#copApplicationSelect').val(null).trigger('change');
+                const input = document.getElementById('copSearch'); if (input) input.value = '';
+                const box = document.getElementById('copDropdown'); if (box) box.classList.add('hidden');
+            },
+            clearCopSelection() {
+                this.originalFileNo = '';
+                this.changeOfPurposeAppId = '';
+                this.copApplicantName = '';
+                this.copAppId = '';
+                this.copPlotCount = 0;
+                this.copCurrentLandUse = '';
+                this.copNewPurpose = '';
+                this.address = '';
+                this.phone_no = '';
+                this.clearPuCommon();
+            },
+            clearDuplexSelection() {
+                this.duplexRecordId = '';
+                this.duplexRef = '';
+                this.duplexFileCount = 0;
+                this.duplexSources = '';
+                this.duplexStages = [];
+                this.duplexStageIndex = 0;
+                this.batchMode = false;
+                const box = document.getElementById('duplexPlanReview');
+                if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+                this.fileName = '';
+                if (typeof this.updatePreview === 'function') this.updatePreview();
+            },
+
+            // silent: only registers the callback, for the Duplex dropdown (2026-12-02).
+            openDuplexFileModal(silent = false) {
                 window._duplexCallback = (item) => {
                     this.duplexRecordId = item.id;
                     this.duplexRef = item.duplex_id;
@@ -9609,6 +10768,7 @@
 
                     window.renderDuplexPlan(item.id);
                 };
+                if (silent) return;
 
                 document.getElementById('duplexFileModal').classList.remove('hidden');
                 window.searchDuplexFiles('');
@@ -9630,6 +10790,32 @@
                     if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
                     const bd = document.getElementById('duplexBatchBreakdown');
                     if (bd) bd.innerHTML = '';
+                }
+
+                // Loss of Document is always an OP: a lost OP has no file number, so one is
+                // commissioned for it. OP is selected for the officer, who then picks the OP
+                // type and captures the details. One file at a time, so Batch Mode goes off.
+                this.lossOfDocument = val === 'loss_of_document';
+                if (this.lossOfDocument) {
+                    this.applicationType = 'new';
+                    this.appTypeRadio = 'new';
+                    this.recertificationWorkflow = false;
+                    this.batchMode = false;
+                    this.fileOption = 'normal';
+                    this._currentAllocationSourceType = 'op';
+                    this.allocatedByFilter = '';
+                    this.requireOpSource = true;
+                    const opRadio = document.querySelector('input[name="allocation_source_type"][value="op"]');
+                    if (opRadio) opRadio.checked = true;
+                    // The OSS modal's OP radio. Its page leaves it unticked for every other file
+                    // type, and x-model does not tick it here, so it has to be set directly.
+                    this.$nextTick(() => {
+                        const ossOpRadio = document.querySelector('#generateModal input[name="allocated_by_filter"][value=""]');
+                        if (ossOpRadio && this.lossOfDocument) ossOpRadio.checked = true;
+                    });
+                    this.handleAllocationFilterChange();
+                    this.updateFileOption();
+                    return;
                 }
 
                 if (val === 'change_of_purpose') {
@@ -9666,6 +10852,9 @@
             },
 
             updateFileOption() {
+                // Anything that moves fileOption off normal ends Loss of Document.
+                if (this.fileOption !== 'normal') this.lossOfDocument = false;
+
                 // Detect a fresh transition INTO the extension file type, so the existing-file
                 // selector opens exactly once rather than on every re-render.
                 const switchingToExtension = this.fileOption === 'extension' && this._lastFileOption !== 'extension';
@@ -9771,6 +10960,16 @@
             },
 
             updatePreview() {
+                // Ticking "Use a missing serial number" before a prefix was chosen left the
+                // list on "Pick a land use / prefix first" for good: nothing reloaded it once
+                // the prefix arrived (a Change of Purpose sets it from the application).
+                if (this.useReclaimedSerial && !this.reclaimedLoading) {
+                    const reclaimFor = (this.prefix || this.landUse || '').toString().trim();
+                    if (reclaimFor && `${reclaimFor}-${this.year}` !== this.reclaimedLoadedFor) {
+                        this.loadReclaimedSerials();
+                    }
+                }
+
                 // A reclaimed serial is an explicit choice, so the auto-fill below must not
                 // overwrite it. Without this guard the field and the preview both snapped
                 // straight back to the counter's next number the instant one was picked —
@@ -10012,7 +11211,7 @@
                         }
                     }
 
-                    if (this.applyApplicantToAll && ['file_name', 'phone_no', 'address'].includes(field)) {
+                    if (this.applyApplicantToAll && this.applyFieldKeys().includes(field)) {
                         for (let i = 0; i < this.batchQuantity; i++) {
                             if (this.locationEntries[i]) {
                                 this.locationEntries[i][field] = value;
@@ -10022,7 +11221,18 @@
                 }
             },
 
+            // The photo still being face-checked would not travel with its entry.
+            passportCheckPending() {
+                const input = document.getElementById('generatePassport');
+                if (input && input.dataset.faceCheck === 'pending') {
+                    Swal.fire({ icon: 'info', title: 'Checking the passport', text: 'The passport photograph is still being checked. Try again in a moment.', confirmButtonColor: '#3b82f6' });
+                    return true;
+                }
+                return false;
+            },
+
             previousEntry() {
+                if (this.passportCheckPending()) return;
                 if (this.currentEntryIndex > 0) {
                     this.saveCurrentApplicantToEntry();
                     this.currentEntryIndex--;
@@ -10035,6 +11245,7 @@
             },
 
             nextEntry() {
+                if (this.passportCheckPending()) return;
                 if (this.currentEntryIndex < this.batchQuantity - 1) {
                     this.saveCurrentApplicantToEntry();
                     this.currentEntryIndex++;
@@ -10054,6 +11265,7 @@
                             phone_no: this.phone_no || '',
                             address: this.address || ''
                         };
+                        this.loadEntryPassport(this.locationEntries[this.currentEntryIndex]);
                     } else {
                         this.loadApplicantFromEntry();
                     }
@@ -10064,21 +11276,198 @@
                 }
             },
 
+            // The applicant details each file of a batch keeps for itself: entry key -> card
+            // field. Each applicant on the File Options card can be a different person, so
+            // gender, customer type, email and the Local Rep travel with the file too; the
+            // server falls back to the batch-wide value for a file that carries none.
+            applicantEntryFields() {
+                return {
+                    file_name: 'fileName',
+                    phone_no: 'phone_no',
+                    address: 'address',
+                    email: 'email',
+                    gender: 'gender',
+                    customer_type: 'customerType',
+                    rep_phone_no: 'rep_phone_no',
+                    rep_address: 'rep_address',
+                };
+            },
+
             saveCurrentApplicantToEntry() {
-                if (this.locationEntries[this.currentEntryIndex]) {
-                    this.locationEntries[this.currentEntryIndex].file_name = this.fileName;
-                    this.locationEntries[this.currentEntryIndex].phone_no = this.phone_no;
-                    this.locationEntries[this.currentEntryIndex].address = this.address;
+                const entry = this.locationEntries[this.currentEntryIndex];
+                if (entry) {
+                    Object.entries(this.applicantEntryFields()).forEach(([key, prop]) => {
+                        entry[key] = this[prop] ?? '';
+                    });
+                    this.rememberEntryPurpose();
+                    this.saveEntryPassport(entry);
                 }
+            },
+
+            saveEntryPassport(entry) {
+                const input = document.getElementById('generatePassport');
+                if (!input || !entry) return;
+                const file = input.files && input.files[0];
+                const accepted = file && this.passportPreview && input.dataset.faceCheck !== 'pending';
+                entryPassports.set(rawEntry(entry), {
+                    file: accepted ? file : null,
+                    name: accepted ? this.passport : '',
+                    available: this.passportAvailable,
+                });
+            },
+
+            // Shows the entry's own passport, or none: never the previous entry's.
+            loadEntryPassport(entry) {
+                const input = document.getElementById('generatePassport');
+                if (!input || !entry) return;
+                const saved = entryPassports.get(rawEntry(entry));
+                this.clearPassport();
+                if (saved && saved.available) this.passportAvailable = saved.available;
+                if (!saved || !saved.file) return;
+                try {
+                    const dt = new DataTransfer();
+                    dt.items.add(saved.file);
+                    input.files = dt.files;
+                } catch (e) {
+                    return;
+                }
+                input.dataset.faceCheck = 'ok';
+                this.passport = saved.name;
+                this.passportPreview = URL.createObjectURL(saved.file);
+            },
+
+            /*
+             | The passport each entry is filed with, in entry order. An entry with none of
+             | its own takes the photo of another entry with the SAME file title (one
+             | applicant on several files, e.g. a subdivision), never a different person's.
+             */
+            batchEntryPassportFiles() {
+                const titleOf = e => ((e && e.file_name) || this.fileName || '').toString().trim().replace(/\s+/g, ' ').toUpperCase();
+                const own = this.locationEntries.map(e => {
+                    const saved = e ? entryPassports.get(rawEntry(e)) : null;
+                    const type = (e && e.customer_type) || this.customerType;
+                    return saved && saved.file && saved.available !== 'no' && type === 'Individual' ? saved.file : null;
+                });
+                const byTitle = {};
+                this.locationEntries.forEach((e, i) => {
+                    if (own[i] && !byTitle[titleOf(e)]) byTitle[titleOf(e)] = own[i];
+                });
+                return this.locationEntries.map((e, i) => {
+                    if (own[i]) return own[i];
+                    const saved = e ? entryPassports.get(rawEntry(e)) : null;
+                    const type = (e && e.customer_type) || this.customerType;
+                    if ((saved && saved.available === 'no') || type !== 'Individual') return null;
+                    return byTitle[titleOf(e)] || null;
+                });
             },
 
             loadApplicantFromEntry() {
                 const entry = this.locationEntries[this.currentEntryIndex];
                 if (entry) {
+                    this.loadEntryPassport(entry);
                     this.fileName = entry.file_name || '';
                     this.phone_no = entry.phone_no || '';
                     this.address = entry.address || '';
+
+                    // A file not yet given its own keeps what is on the card, as these
+                    // were batch-wide before.
+                    const has = key => Object.prototype.hasOwnProperty.call(entry, key);
+                    if (has('email')) this.email = entry.email || '';
+                    if (has('gender')) this.gender = entry.gender || '';
+                    if (has('rep_phone_no')) this.rep_phone_no = entry.rep_phone_no || '';
+                    if (has('rep_address')) this.rep_address = entry.rep_address || '';
+                    if (entry.customer_type) {
+                        this.customerType = entry.customer_type;
+                        // Crossing a duplex stage changes the prefix, whose watcher re-derives
+                        // the customer type from the land use; this file's own one wins.
+                        this.$nextTick(() => {
+                            if (this.locationEntries[this.currentEntryIndex] === entry) {
+                                this.customerType = entry.customer_type;
+                            }
+                        });
+                    }
+                    this.restoreEntryPurpose(false);
                 }
+            },
+
+            /*
+             | A duplex commissions files of different land uses (a Merger's RES, then a
+             | Change of Purpose's COM), so each file keeps its OWN Purpose. Without this
+             | the one shared box was cleared every time the next file's land use loaded
+             | its purpose list, wiping the choice already made for the first file.
+             | A Plot Subdivision batch does the same: the plots cut from one mother can
+             | be put to different purposes, so moving to the next plot must not rewrite
+             | the Purpose already chosen for the previous one (user, 2026-11-02).
+             | Ordinary batches keep one Purpose for the whole batch, as before.
+             */
+            purposeIsPerFile() {
+                return !!this.duplexRecordId || (this.batchMode && this.fileOption === 'subdivision');
+            },
+
+            rememberEntryPurpose() {
+                const entry = this.locationEntries[this.currentEntryIndex];
+                if (this.purposeIsPerFile() && entry) entry.purpose_id = this.purpose || '';
+                // Which file the Purpose on screen belongs to, so the next file of the
+                // SAME stage can take it over (see restoreEntryPurpose).
+                this._purposeFromEntry = this.currentEntryIndex;
+            },
+
+            /**
+             * Show the current file's own Purpose.
+             *
+             * `freshList` is true when the purpose list has just loaded for this file's
+             * land use: only then is a saved Purpose missing from the list known to be
+             * wrong (it belonged to another land use) and dropped. Called on a file
+             * change, the list may still be the previous stage's, so nothing is dropped.
+             *
+             * A file with no Purpose yet takes over the one on screen when it came from
+             * a file in the same stage — the next plot usually has the same purpose.
+             */
+            restoreEntryPurpose(freshList = true) {
+                const entry = this.locationEntries[this.currentEntryIndex];
+                if (!this.purposeIsPerFile() || !entry) return;
+
+                const inList = id => id && (this.purposes || []).some(p => String(p.id) === String(id));
+
+                // A subdivision has one land use for every plot, so a fresh list means the
+                // land use changed and every plot's saved Purpose is stale, not just this one.
+                if (freshList && !this.duplexRecordId) {
+                    this.locationEntries.forEach(e => {
+                        if (e && e.purpose_id && !inList(e.purpose_id)) e.purpose_id = '';
+                    });
+                }
+                const from = this._purposeFromEntry;
+                const sameStage = from !== undefined && from !== null && from !== this.currentEntryIndex
+                    && this.duplexStageFor(from) === this.duplexStageFor(this.currentEntryIndex);
+
+                if (inList(entry.purpose_id)) {
+                    this.purpose = String(entry.purpose_id);
+                } else if (!entry.purpose_id && sameStage && inList(this.purpose)) {
+                    entry.purpose_id = this.purpose;
+                } else {
+                    if (freshList && entry.purpose_id) entry.purpose_id = '';
+                    this.purpose = '';
+                }
+                this._purposeFromEntry = this.currentEntryIndex;
+                this.$nextTick(() => {
+                    const sel = document.getElementById('purpose');
+                    if (sel) sel.value = this.purpose || '';
+                });
+            },
+
+            /**
+             * At submit: a subdivision plot the officer never stepped to has no Purpose of
+             * its own, so it takes the one before it — what stepping through would have
+             * given it — rather than whichever plot happened to be on screen last.
+             */
+            carryEntryPurposesForward() {
+                if (!this.purposeIsPerFile() || this.duplexRecordId) return;
+                let last = '';
+                (this.locationEntries || []).forEach(e => {
+                    if (!e) return;
+                    if (e.purpose_id) last = e.purpose_id;
+                    else if (last) e.purpose_id = last;
+                });
             },
 
             isEntryFilled(index) {
@@ -10303,60 +11692,161 @@
                 });
             },
 
-            // Apply the current applicant's details to every file in the batch. The rest
-            // of the File Options card (file type, prefix, land use, purpose, customer
-            // type, gender) is already batch-wide, so only the per-entry fields are copied.
+            // ── Apply to All Files ─────────────────────────────────────────────────────
+            // "Apply Current Applicant to All" opens a card on which the officer picks the
+            // fields to copy (phone, address, gender, customer type, ...). Unticked fields
+            // keep each file's own value, which is what a parcel update's batch needs:
+            // a subdivision's plots, a duplex's files and an OP batch's allottees arrive
+            // with their own titles and must not be overwritten by the one on screen.
+
+            // The fields copied by the toggle's live sync and by Generate's safety net:
+            // the picker's last choice, else the original three.
+            applyFieldKeys() {
+                return Array.isArray(this.applyApplicantFields)
+                    ? this.applyApplicantFields
+                    : ['file_name', 'phone_no', 'address'];
+            },
+
+            applicantFieldDefs() {
+                const defs = [
+                    { key: 'file_name', label: 'File Name (File Title)', prop: 'fileName' },
+                    { key: 'phone_no', label: 'Phone No of Applicant', prop: 'phone_no' },
+                    { key: 'address', label: 'Address of Applicant', prop: 'address' },
+                    { key: 'email', label: 'Email of Applicant', prop: 'email' },
+                    { key: 'gender', label: 'Gender', prop: 'gender' },
+                    { key: 'customer_type', label: 'Customer Type', prop: 'customerType' },
+                ];
+                // Local Rep is captured for Conversion only.
+                if (this.applicationType === 'conversion') {
+                    defs.push(
+                        { key: 'rep_phone_no', label: 'Local Rep Phone No', prop: 'rep_phone_no' },
+                        { key: 'rep_address', label: 'Local Rep Address', prop: 'rep_address' }
+                    );
+                }
+                // Purpose is batch-wide, except where each file keeps its own.
+                if (this.purposeIsPerFile()) {
+                    defs.push({ key: 'purpose_id', label: 'Purpose', prop: 'purpose' });
+                }
+                return defs;
+            },
+
+            // 'stage' = the duplex stage on screen (the whole batch outside a duplex).
+            applyRangeFor(scope) {
+                if (scope === 'all' && this.duplexRecordId) {
+                    const total = Math.min(this.batchQuantity, this.locationEntries.length);
+                    return { start: 0, end: total, label: `all ${total} files in the duplex` };
+                }
+                return this.duplexApplyRange();
+            },
+
             applyApplicantToBatch() {
                 if (!this.batchMode || this.batchQuantity < 2) {
                     return;
                 }
 
                 // The applicant inputs bind to top-level state, not to the entry, so flush
-                // what is on screen into the current entry before broadcasting it.
+                // what is on screen into the current entry before offering to copy it.
                 this.saveCurrentApplicantToEntry();
 
-                const currentEntry = this.locationEntries[this.currentEntryIndex];
-                if (!currentEntry) {
+                if (!this.locationEntries[this.currentEntryIndex]) {
                     console.error('Apply applicant to batch failed: current entry at index ' + this.currentEntryIndex + ' is undefined');
                     return;
                 }
 
-                const applicantData = {
-                    file_name: currentEntry.file_name || '',
-                    phone_no: currentEntry.phone_no || '',
-                    address: currentEntry.address || ''
-                };
+                this.applyPicker.fields = [];
+                this.applyPicker.scope = 'stage';
+                this.refreshApplyPicker();
+                this.applyPicker.open = true;
 
-                const range = this.duplexApplyRange();
-                const count = range.end - range.start;
+                this.$nextTick(() => {
+                    if (typeof lucide !== 'undefined') {
+                        lucide.createIcons();
+                    }
+                });
+            },
+
+            // (Re)build the picker rows: the value on screen, and how many files it would change.
+            refreshApplyPicker() {
+                const range = this.applyRangeFor(this.applyPicker.scope);
+                const norm = v => String(v ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
+                const purposeName = id => ((this.purposes || []).find(p => String(p.id) === String(id)) || {}).name || '';
+                const ticked = new Map((this.applyPicker.fields || []).map(f => [f.key, f.checked]));
+                const remembered = Array.isArray(this.applyApplicantFields) ? this.applyApplicantFields : null;
+
+                this.applyPicker.fields = this.applicantFieldDefs().map(def => {
+                    const value = String(this[def.prop] ?? '').trim();
+                    const empty = value === '';
+                    let changes = 0;
+                    const otherTitles = new Set();
+
+                    for (let i = range.start; i < range.end; i++) {
+                        if (i === this.currentEntryIndex) continue;
+                        const entry = this.locationEntries[i] || {};
+                        if (norm(entry[def.key]) !== norm(value)) changes++;
+                        if (def.key === 'file_name' && norm(entry.file_name)) otherTitles.add(norm(entry.file_name));
+                    }
+
+                    // The other files already carry titles of their own (plot holders, OP
+                    // allottees): left unticked unless the officer chooses otherwise.
+                    const ownTitles = def.key === 'file_name'
+                        && otherTitles.size > 0
+                        && !(otherTitles.size === 1 && otherTitles.has(norm(value)));
+
+                    let checked;
+                    if (ticked.has(def.key)) checked = ticked.get(def.key);
+                    else if (remembered) checked = remembered.includes(def.key);
+                    else checked = !ownTitles;
+
+                    return {
+                        key: def.key,
+                        label: def.label,
+                        value,
+                        display: def.key === 'purpose_id' ? (purposeName(value) || value) : value,
+                        empty,
+                        changes,
+                        ownTitles,
+                        checked: checked && !empty,
+                    };
+                });
+            },
+
+            applyPickerSelectAll(on) {
+                this.applyPicker.fields.forEach(f => { f.checked = on && !f.empty; });
+            },
+
+            confirmApplyApplicant() {
+                const chosen = this.applyPicker.fields.filter(f => f.checked && !f.empty);
+                if (!chosen.length) {
+                    Swal.fire({ icon: 'info', title: 'Pick a field', text: 'Tick at least one field to apply.', confirmButtonColor: '#2563eb' });
+                    return;
+                }
+
+                const range = this.applyRangeFor(this.applyPicker.scope);
+                const values = {};
+                chosen.forEach(f => { values[f.key] = f.value; });
+
                 for (let i = range.start; i < range.end; i++) {
                     if (this.locationEntries[i]) {
                         this.locationEntries[i] = {
                             ...this.locationEntries[i],
-                            ...applicantData
+                            ...values
                         };
                     } else {
                         console.warn('Location entry at index ' + i + ' is missing during batch applicant apply');
                     }
                 }
 
-                // Keep the top-level bound fields in sync with what was just applied
-                this.fileName = applicantData.file_name;
-                this.phone_no = applicantData.phone_no;
-                this.address = applicantData.address;
+                this.applyApplicantFields = chosen.map(f => f.key);
+                this.applicantAppliedOnce = true;
+                this.applyPicker.open = false;
 
+                const esc = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
                 Swal.fire({
                     icon: 'success',
-                    title: 'Applicant Applied',
-                    text: `Applicant details applied to ${range.label}`,
-                    timer: 2000,
+                    title: 'Applied',
+                    html: `<b>${chosen.map(f => esc(f.label)).join(', ')}</b> applied to ${esc(range.label)}.`,
+                    timer: 2500,
                     showConfirmButton: false
-                });
-
-                this.$nextTick(() => {
-                    if (typeof lucide !== 'undefined') {
-                        lucide.createIcons();
-                    }
                 });
             }
         }
@@ -10476,67 +11966,211 @@
         }
     };
 
-    // Global function for Extension File Selector
+    // Extension: the file being extended was picked. Nothing else runs until the approved Plot
+    // Extension is found (user, 2026-11-11): the auto-fill toast used to replace the "No approved
+    // Plot Extension" warning, and its lookup put the mother's tracking ID over the extension's
+    // on-the-fly one.
+    window.applyExtensionFileSelection = function (fileNumber) {
+        const cleanedFileNumber = String(fileNumber || '').trim().replace(/-+$/, '');
+        const modalEl = document.querySelector('[x-data^="fileNumberGenerator"]');
+        if (!cleanedFileNumber || !modalEl || !window.Alpine) return;
+        const data = window.Alpine.$data(modalEl);
+        data.existingFileNo = cleanedFileNumber;
+        data.updatePreview();
+        resetTrackingIdDisplay('--');
+        linkPlotExtensionApplication(data, cleanedFileNumber).then((app) => {
+            if (app) fillFromExtendedFile(cleanedFileNumber, app);
+        });
+    };
+
+    // Land FC: the file to extend is a dropdown of land files with an approved Plot Extension
+    // (user, 2026-11-25), not the global selector, which also offered KANGIS files.
+    function initExtensionFileSelect() {
+        const el = document.getElementById('extensionFileSelect');
+        if (!el || !(window.jQuery && $.fn.select2)) return null;
+        const $select = $(el);
+        if (!$select.data('select2')) {
+            const parent = $select.closest('#generateModal');
+            $select.select2({
+                placeholder: 'Search land file by file no., applicant or plot',
+                allowClear: true,
+                width: '100%',
+                dropdownParent: parent.length ? parent : undefined,
+                minimumInputLength: 0,
+                ajax: {
+                    url: @json(route('mls-fileno.extension-land-files')),
+                    dataType: 'json',
+                    delay: 250,
+                    data: (params) => ({ q: params.term || '' }),
+                    processResults: (res) => ({ results: (res && res.results) || [] }),
+                },
+                language: {
+                    noResults: () => 'No land file with an approved Plot Extension application',
+                    searching: () => 'Searching land files…',
+                },
+            });
+            $select.on('select2:select', (e) => window.applyExtensionFileSelection(e.params.data.id));
+            $select.on('select2:clear', () => {
+                const modalEl = document.querySelector('[x-data^="fileNumberGenerator"]');
+                if (modalEl && window.Alpine) {
+                    const data = window.Alpine.$data(modalEl);
+                    data.existingFileNo = '';
+                    data.extensionAppId = '';
+                    data.updatePreview();
+                }
+                resetTrackingIdDisplay('--');
+            });
+        }
+        return $select;
+    }
+
+    // Land FC: the Subdivision mother file is a dropdown of the mother files of approved Parcel
+    // Update Subdivisions with plots left (user, 2026-12-02), not the global selector.
+    function initSubdivisionMotherSelect() {
+        const el = document.getElementById('subdivisionMotherSelect');
+        if (!el || !(window.jQuery && $.fn.select2)) return null;
+        const $select = $(el);
+        if (!$select.data('select2')) {
+            const parent = $select.closest('#generateModal');
+            const alpineData = () => {
+                const modalEl = document.querySelector('[x-data^="fileNumberGenerator"]');
+                return modalEl && window.Alpine ? window.Alpine.$data(modalEl) : null;
+            };
+            $select.select2({
+                placeholder: 'Search the mother file by file no., applicant or plot',
+                allowClear: true,
+                width: '100%',
+                dropdownParent: parent.length ? parent : undefined,
+                minimumInputLength: 0,
+                ajax: {
+                    url: @json(route('mls-fileno.subdivision-mother-files')),
+                    dataType: 'json',
+                    delay: 250,
+                    data: (params) => ({ q: params.term || '' }),
+                    processResults: (res) => ({ results: (res && res.results) || [] }),
+                },
+                language: {
+                    noResults: () => 'No approved Subdivision with plots left to commission',
+                    searching: () => 'Searching Subdivision mother files…',
+                },
+            });
+            $select.on('select2:select', (e) => { const d = alpineData(); if (d) d.applySubdivisionMother(e.params.data.id); });
+            $select.on('select2:clear', () => { const d = alpineData(); if (d) d.clearSubdivisionMother(); });
+        }
+        return $select;
+    }
+    // Opens the dropdown; false when the page has none (the caller falls back to the selector).
+    window.openSubdivisionMotherSelect = function () {
+        const $select = initSubdivisionMotherSelect();
+        if (!$select) return false;
+        setTimeout(() => $select.select2('open'), 60);
+        return true;
+    };
+    // Ready as soon as the page is, so the field is a dropdown before anyone clicks it.
+    document.addEventListener('DOMContentLoaded', () => setTimeout(initSubdivisionMotherSelect, 0));
+
+    // Land FC (user, 2026-12-02): every Parcel Update file type picks from a dropdown of its own approved
+    // applications not yet commissioned, as Subdivision does, never the global selector. Each reuses its
+    // existing list and its existing fill-in code. Land files only (Change Request 02122026 item 1):
+    // land_only=1 here, and the generator refuses a non-land mother or source.
+    const PU_SELECTS = {
+        separationMotherSelect: {
+            url: @json(route('mls-fileno.separation-mother-files')),
+            placeholder: 'Search the mother file by file no., applicant or plot',
+            none: 'No approved Separation left to commission',
+            data: (term) => ({ q: term }),
+            results: (res) => (res && res.results) || [],
+            pick: (d, it) => d.applySeparationMother(it.id),
+            clear: (d) => d.clearSeparationMother(),
+        },
+        mergerSelect: {
+            url: @json(route('plot-merger.approved-list')),
+            placeholder: 'Search the merger by file no. or applicant',
+            none: 'No approved Merger left to commission',
+            data: (term) => ({ search: term, land_only: 1 }),
+            results: (res) => ((res && res.data) || []).map(it => ({ id: String(it.id), item: it,
+                text: [it.temp_file_no, it.file_no && it.file_no !== it.temp_file_no ? it.file_no : null].filter(Boolean).join(' · ')
+                    + ' — ' + [it.applicant_name || it.file_title, ((n) => n.length ? n.length + ' files: ' + n.join(', ') : null)((it.source_file_nos || []).filter(x => String(x || '').trim() !== ''))].filter(Boolean).join(' · ') })),
+            pick: (d, it) => { d.openMergerFileModal(true); if (window._mergerCallback) window._mergerCallback(it.item); },
+            clear: (d) => d.clearMergerSelection(),
+        },
+        copApplicationSelect: {
+            url: @json(route('change-of-purpose.search-approved')),
+            placeholder: 'Search by file no., applicant or location',
+            none: 'No approved Change of Purpose left to commission',
+            data: (term) => ({ term: term, land_only: 1 }),
+            results: (res) => ((res && res.data) || []).map(it => ({ id: String(it.id), item: it,
+                text: it.file_no + ' — ' + [it.applicant_name, it.location, Number(it.plot_count) > 1 ? it.plot_count + ' plots' : null].filter(Boolean).join(' · ') })),
+            pick: (d, it) => { d.openCopFileSelector(true); if (window._copCallback) window._copCallback(it.item); },
+            clear: (d) => d.clearCopSelection(),
+        },
+        duplexSelect: {
+            url: @json(route('duplex-parcel-update.approved-list')),
+            placeholder: 'Search by duplex ID, applicant or title',
+            none: 'No approved Duplex left to commit',
+            data: (term) => ({ search: term, land_only: 1 }),
+            results: (res) => ((res && res.data) || []).map(it => ({ id: String(it.id), item: it,
+                text: it.duplex_id + ' — ' + [it.applicant || it.file_title, it.sources, it.file_count ? it.file_count + ' new files' : null].filter(Boolean).join(' · ') })),
+            pick: (d, it) => { d.openDuplexFileModal(true); if (window._duplexCallback) window._duplexCallback(it.item); },
+            clear: (d) => d.clearDuplexSelection(),
+        },
+    };
+    function initPuSelect(id) {
+        const el = document.getElementById(id), cfg = PU_SELECTS[id];
+        if (!el || !cfg || !(window.jQuery && $.fn.select2)) return null;
+        const $select = $(el);
+        if (!$select.data('select2')) {
+            const parent = $select.closest('#generateModal');
+            const alpineData = () => {
+                const modalEl = document.querySelector('[x-data^="fileNumberGenerator"]');
+                return modalEl && window.Alpine ? window.Alpine.$data(modalEl) : null;
+            };
+            $select.select2({
+                placeholder: cfg.placeholder,
+                allowClear: true,
+                width: '100%',
+                dropdownParent: parent.length ? parent : undefined,
+                minimumInputLength: 0,
+                ajax: {
+                    url: cfg.url,
+                    dataType: 'json',
+                    delay: 250,
+                    data: (params) => cfg.data(params.term || ''),
+                    processResults: (res) => ({ results: cfg.results(res) }),
+                },
+                language: { noResults: () => cfg.none, searching: () => 'Searching…' },
+            });
+            $select.on('select2:select', (e) => { const d = alpineData(); if (d) cfg.pick(d, e.params.data); });
+            $select.on('select2:clear', () => { const d = alpineData(); if (d) cfg.clear(d); });
+        }
+        return $select;
+    }
+    // Opens one of these dropdowns; false when the page has none (the caller falls back).
+    window.openPuSelect = function (id) {
+        const $select = initPuSelect(id);
+        if (!$select) return false;
+        setTimeout(() => $select.select2('open'), 60);
+        return true;
+    };
+    document.addEventListener('DOMContentLoaded', () => setTimeout(() => Object.keys(PU_SELECTS).forEach(initPuSelect), 0));
+
     window.openExtensionFileSelector = function() {
-        console.log('[FileNumberGenerator] openExtensionFileSelector called');
+        const $select = initExtensionFileSelect();
+        if ($select) {
+            // After Alpine has shown the Extension panel, so the panel opens under the field.
+            setTimeout(() => $select.select2('open'), 60);
+            return;
+        }
+        // Pages without the dropdown (shared commission modal) keep the global selector; the
+        // server refuses a non-land file either way.
         if (typeof GlobalFileNoModal !== 'undefined') {
             GlobalFileNoModal.open({
                 callback: function (fileData) {
-                    console.log('[FileNumberGenerator] Extension file selector callback:', fileData);
-                    if (fileData && fileData.fileNumber) {
-                        // Clean the file number by removing trailing hyphens
-                        let cleanedFileNumber = fileData.fileNumber.trim().replace(/-+$/, '');
-                        console.log('[FileNumberGenerator] File number received:', fileData.fileNumber, '-> cleaned:', cleanedFileNumber);
-                        // Find the Alpine controller on the generate modal
-                        const modalEl = document.querySelector('[x-data^="fileNumberGenerator"]');
-                        if (modalEl) {
-                            // Try Alpine v3 data access
-                            try {
-                                if (window.Alpine) {
-                                    const data = window.Alpine.$data(modalEl);
-                                    data.existingFileNo = cleanedFileNumber;
-                                    data.updatePreview();
-                                    console.log('[FileNumberGenerator] Alpine data updated, existing file no:', data.existingFileNo);
-                                } else {
-                                    // Fallback if Alpine not global
-                                    const displayInput = document.getElementById('displayExtensionFileNo');
-                                    if (displayInput) {
-                                        displayInput.value = cleanedFileNumber;
-                                        displayInput.dispatchEvent(new Event('input', { bubbles: true }));
-                                        displayInput.dispatchEvent(new Event('change', { bubbles: true }));
-                                    }
-                                }
-                            } catch (e) {
-                                console.error('Error updating Alpine data:', e);
-                            }
-                        }
-                        
-                        // Important: Queue grouping lookup to fetch tracking ID for this file
-                        console.log('[FileNumberGenerator] Calling queueGroupingLookup with:', cleanedFileNumber);
-                        queueGroupingLookup(cleanedFileNumber);
-
-                        // Auto-fill applicant details from the selected file
-                        fetchTrackingIdForFile(cleanedFileNumber).then(() => {
-                            if (typeof Swal !== 'undefined') {
-                                Swal.fire({
-                                    toast: true,
-                                    position: 'top-end',
-                                    icon: 'info',
-                                    title: 'Details Auto-Filled',
-                                    text: 'Details auto-filled based on selected file number. Please review before submitting.',
-                                    showConfirmButton: false,
-                                    timer: 5000,
-                                    timerProgressBar: true
-                                });
-                            }
-                        });
-                    } else {
-                        console.warn('[FileNumberGenerator] fileData.fileNumber is empty or undefined:', fileData);
-                    }
+                    if (fileData && fileData.fileNumber) window.applyExtensionFileSelection(fileData.fileNumber);
                 }
             });
         } else {
-             Swal.fire({
+            Swal.fire({
                 icon: 'error',
                 title: 'Error',
                 text: 'File selector module not loaded. Please refresh the page.',
@@ -10544,6 +12178,57 @@
             });
         }
     };
+
+    // Plot Extension register -> File Commissioning: the approved application for the
+    // file being extended is linked, and commissioning marks it commissioned. Like a
+    // Subdivision, an Extension needs one (user, 2026-10-26): with none the file is not
+    // kept, and the server refuses it too (extensionApplicationRefusal).
+    // After the Plot Extension check passes ($app = the linked application): the tracking ID
+    // (on the fly for "… AND EXTENSION") and the details auto-filled from the file being
+    // extended, then ONE toast for both (two toasts replace each other).
+    function fillFromExtendedFile(fileNumber, app) {
+        queueGroupingLookup(fileNumber);
+        fetchTrackingIdForFile(fileNumber).then(() => {
+            // Never over a warning or other dialog still open.
+            if (typeof Swal !== 'undefined' && !(Swal.isVisible() && !Swal.getPopup()?.classList.contains('swal2-toast'))) {
+                Swal.fire({
+                    toast: true, position: 'top-end', icon: 'success', showConfirmButton: false, timer: 6000, timerProgressBar: true,
+                    title: 'Plot Extension application linked',
+                    text: ((app && app.applicant_name) || fileNumber) + ' — it will be marked commissioned with this file. Details auto-filled from the file; please review before submitting.',
+                });
+            }
+        });
+    }
+
+    // Resolves to the linked application, or false when the file was refused.
+    function linkPlotExtensionApplication(data, fileNumber) {
+        if (!data) return Promise.resolve(false);
+        data.extensionAppId = '';
+        const samePick = () => String(data.existingFileNo || '').trim().toUpperCase() === String(fileNumber).trim().toUpperCase();
+        const refuse = (text) => {
+            if (!samePick()) return;
+            data.existingFileNo = '';
+            const displayInput = document.getElementById('displayExtensionFileNo');
+            if (displayInput) displayInput.value = '';
+            if (window.jQuery) jQuery('#extensionFileSelect').val(null).trigger('change.select2');
+            if (typeof data.updatePreview === 'function') data.updatePreview();
+            if (typeof Swal !== 'undefined') {
+                Swal.fire({ icon: 'warning', title: 'No approved Plot Extension', text, confirmButtonColor: '#f59e0b' });
+            }
+        };
+        return fetch(`{{ route('plot-extension.find-by-file', '') }}/${encodeURIComponent(fileNumber)}`, { headers: { 'Accept': 'application/json' } })
+            .then((r) => r.ok ? r.json() : null)
+            .then((res) => {
+                if (!res || !res.success || !res.data) {
+                    refuse(fileNumber + ' has no approved Plot Extension application. Capture and approve the extension under Parcel Update > Plot Extension first.');
+                    return false;
+                }
+                if (!samePick()) return false; // picked another file meanwhile
+                data.extensionAppId = res.data.id;
+                return res.data;   // the toast is shown once the details are filled (fillFromExtendedFile)
+            })
+            .catch(() => { refuse('Could not check the Plot Extension application for ' + fileNumber + '. Try selecting the file again.'); return false; });
+    }
 
     // ----- Extension Type (File vs Plot) helpers -----
 
@@ -10563,6 +12248,42 @@
     // cancelExtensionTypeSelection) and the Plot Extension submitter that kept the original
     // file number are gone. Existing plot_extensions records are untouched and still render
     // in the file-numbers list; only the path that CREATES new ones was removed.
+    // Land use, prefix (for the CURRENT application type) and purpose from a picked file.
+    // Land use: from the API (mother application / MLS register / indexing), else parsed from
+    // the number itself. normalizeLandUseCode strips CON- and -RC, so "CON-IND-2023-9" -> IND.
+    function applyFilePrefixAndLandUse(alpineData, fileNumber, apiLandUse, purposeName) {
+        if (!alpineData || !fileNumber) return;
+        alpineData._extPrefixType = alpineData.applicationType;
+        const prefixPart = (String(fileNumber).match(/^(CON-)?[A-Z]+(-RC)?(?=-\d)/i) || [''])[0].toUpperCase();
+        const luCode = alpineData.normalizeLandUseCode(apiLandUse || '')
+            || alpineData.normalizeLandUseCode(prefixPart);
+        if (!luCode) return;
+
+        // A prefix the Select Prefix list shows for the current application
+        // type, else the selected file's own prefix (e.g. CON-IND).
+        const matchedPrefix = alpineData.findPrefixForLandUseCode(luCode)
+            || (prefixPart && alpineData.allAllPrefixes.find(p => (p.prefix || '').toUpperCase() === prefixPart));
+
+        if (purposeName && typeof alpineData.setPrefillPurpose === 'function') {
+            alpineData.setPrefillPurpose(purposeName);
+        }
+
+        if (matchedPrefix) {
+            alpineData.prefix = matchedPrefix.prefix;
+            // Sets landUse / landUseId and loads that land use's purposes;
+            // the prefilled purpose is selected once they arrive.
+            alpineData.handlePrefixChange();
+        } else {
+            alpineData.landUse = luCode;
+            const lu = alpineData.findLandUseByCode(luCode);
+            if (lu) {
+                alpineData.landUseId = lu.id;
+                alpineData.fetchDependentData(lu.id);
+            }
+        }
+    }
+    window.applyFilePrefixAndLandUse = applyFilePrefixAndLandUse;
+
     // Support function to fetch tracking ID and auto-populate fields
     async function fetchTrackingIdForFile(fileNumber) {
         if (!fileNumber) return;
@@ -10576,8 +12297,11 @@
             if (data.success && data.data) {
                 const match = data.data;
                 
-                // 1. Update Tracking ID UI (Legacy support)
-                if (match && match.tracking_id) {
+                // 1. Update Tracking ID UI (Legacy support). Not for a File Extension: its ID
+                //    comes from queueGroupingLookup (own, on the fly; or the mother's when kept
+                //    as-is), and this lookup returned the MOTHER's, which overwrote it (2026-11-11).
+                const genState = getGeneratorAlpineData();
+                if (match && match.tracking_id && !(genState && genState.fileOption === 'extension')) {
                     const displayEl = document.getElementById('trackingIdDisplay');
                     if (displayEl) displayEl.textContent = match.tracking_id;
                     
@@ -10630,51 +12354,20 @@
                     if (match.rep_address) alpineData.rep_address = match.rep_address;
 
                     // Specialized handling for Land Use and Prefix
-                    if (match.land_use || fileNumber) {
-                        let luCode = '';
-                        let matchedPrefix = null;
+                    alpineData.extendedFileLandUse = match.land_use || '';
+                    alpineData.extendedFilePurpose = match.purpose_name || '';
+                    alpineData._extPrefixType = null;
 
-                        if (match.land_use) {
-                            // 1. Success from API/DB join
-                            const luName = match.land_use.toUpperCase();
-                            if (luName.includes('RESIDENTIAL')) luCode = 'RES';
-                            else if (luName.includes('COMMERCIAL')) luCode = 'COM';
-                            else if (luName.includes('INDUSTRIAL')) luCode = 'IND';
-                            else if (luName.includes('AGRICULTURAL')) luCode = 'AG';
-                            else luCode = luName.substring(0, 3);
-                        } else {
-                            // 2. Fallback: Parse from file number string (e.g., "AG-RC-2026-32")
-                            console.log('No land_use in data, attempting fallback from file number:', fileNumber);
-                            const parts = fileNumber.split('-');
-                            if (parts.length > 0) {
-                                const prefixFound = parts[0]; // e.g., "AG" or "RES"
-                                matchedPrefix = alpineData.allAllPrefixes.find(p => p.prefix === prefixFound || p.prefix === `CON-${prefixFound}`);
-                                if (matchedPrefix) {
-                                    luCode = prefixFound;
-                                }
-                            }
-                        }
-
-                        if (luCode) {
-                            alpineData.landUse = luCode;
-                            
-                            // Try to find a matching prefix for the dropdown
-                            if (!matchedPrefix) {
-                                if (alpineData.applicationType === 'conversion') {
-                                    matchedPrefix = alpineData.allAllPrefixes.find(p => p.prefix.includes('CON-') && p.prefix.includes(luCode));
-                                } else {
-                                    matchedPrefix = alpineData.allAllPrefixes.find(p => !p.prefix.includes('CON-') && p.prefix.includes(luCode));
-                                }
-                            }
-
-                            if (matchedPrefix) {
-                                alpineData.prefix = matchedPrefix.prefix;
-                                // Fetch purposes for this land use ID to keep UI consistent
-                                if (matchedPrefix.land_use_id) {
-                                    alpineData.fetchDependentData(matchedPrefix.land_use_id);
-                                }
-                            }
-                        }
+                    // Extending a conversion file (CON-...): tick Conversion, keeping the details
+                    // just filled, so its CON- prefix is offered (user, 2026-11-11). Switching
+                    // re-applies the prefix itself (updateApplicationType).
+                    if (alpineData.fileOption === 'extension' && /^CON-/i.test(fileNumber)
+                        && alpineData.appTypeRadio !== 'conversion' && alpineData.fileTypeWorkflow !== 'change_of_purpose') {
+                        alpineData.appTypeRadio = 'conversion';
+                        alpineData.updateApplicationType();
+                    }
+                    if (alpineData._extPrefixType !== alpineData.applicationType) {
+                        applyFilePrefixAndLandUse(alpineData, fileNumber, match.land_use, match.purpose_name);
                     }
 
                     alpineData.updatePreview();
@@ -10968,7 +12661,7 @@
     // an API row and may not carry either, so both are looked up here rather than left
     // off the sheet.
     async function fetchCommissioningFileLinks(fileNumber) {
-        const empty = { old_file_number: '', related_file_number: '', district: '', source: '' };
+        const empty = { is_duplicate: false, old_file_number: '', related_file_number: '', district: '', source: '' };
         const number = String(fileNumber || '').trim();
         if (!number) return empty;
 
@@ -10979,6 +12672,8 @@
             if (!res.ok) return empty;
             const payload = await res.json();
             return {
+                // Re-Issuance of FileNo: its old (or, failing that, related) number is the duplicate.
+                is_duplicate: !!payload.is_duplicate,
                 old_file_number: String(payload.old_file_number || '').trim(),
                 related_file_number: String(payload.related_file_number || '').trim(),
                 district: String(payload.district || '').trim(),
@@ -11024,6 +12719,16 @@
         while (size > 7 && doc.getTextWidth(label) > available) {
             size -= 0.5;
             doc.setFontSize(size);
+        }
+
+        // Still too wide at the smallest size ("... (Duplicate FileNo):"): break before
+        // the bracket and set the two halves just above and below the usual baseline.
+        const cut = label.indexOf(' (');
+        if (doc.getTextWidth(label) > available && cut > 0) {
+            doc.text(label.slice(0, cut), x, y - 1.8);
+            doc.text(label.slice(cut + 1), x, y + 1.8);
+            doc.setFontSize(10);
+            return;
         }
 
         doc.text(label, x, y);
@@ -11228,35 +12933,78 @@
         });
     }
 
-    async function appendTrackingSheetPage(doc, fileNumber) {
-        const number = (fileNumber || '').toString().trim();
-        if (!number || typeof html2canvas === 'undefined') {
-            return false;
+    // The File Tracking page loaded once in a hidden frame, for a batch to reuse across
+    // every file instead of loading it again per sheet. Close it with closeTrackingPage().
+    async function openTrackingPage() {
+        const frame = makeHiddenFrame();
+        frame.src = TRACKING_PAGE_URL;
+        const win = await waitForTrackingPage(frame);
+        return { frame, win };
+    }
+
+    function closeTrackingPage(page) {
+        if (page && page.frame && page.frame.parentNode) page.frame.parentNode.removeChild(page.frame);
+    }
+
+    // The tracker lookup, retried. It is fired while the tracking page in the hidden frame
+    // runs its own list request, and the server drops one of two such concurrent calls
+    // now and then (a 401 or a 500 on a session that is fine a second later). Taken once,
+    // that silently cost the sheet its page 2. Resolves to the payload, or null.
+    async function fetchTrackerRows(number, attempts = 4) {
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+            try {
+                const response = await fetch(
+                    `${TRACKING_LIST_URL}?per_page=25&status=all&search=${encodeURIComponent(number)}`,
+                    { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' }
+                );
+                const payload = response.ok ? await response.json() : null;
+                if (payload && payload.success) return payload;
+                console.warn(`Tracker lookup for ${number} failed (attempt ${attempt}, HTTP ${response.status}).`);
+            } catch (e) {
+                console.warn(`Tracker lookup for ${number} failed (attempt ${attempt}):`, e);
+            }
+            if (attempt < attempts) await new Promise(r => setTimeout(r, 700 * attempt));
         }
+        return null;
+    }
+
+    // sharedWin: a tracking page already open (openTrackingPage().win), so a batch does
+    // not load it once per file. Without it the page is opened and closed here.
+    //
+    // Resolves true when the page was added, false when the file has no tracker (one
+    // page is then the right answer), and null when it should have been added but could
+    // not be — the caller tells the officer, rather than handing over a one-page sheet
+    // as if it were complete.
+    async function appendTrackingSheetPage(doc, fileNumber, sharedWin = null) {
+        const number = (fileNumber || '').toString().trim();
+        if (!number) return false;
+        if (typeof html2canvas === 'undefined') return null;
 
         let pageFrame = null;
         let sheetFrame = null;
 
         try {
             // 1. The tracking page, purely as the place its own sheet code can run.
-            pageFrame = makeHiddenFrame();
-            pageFrame.src = TRACKING_PAGE_URL;
-
-            const win = await waitForTrackingPage(pageFrame);
+            let win = sharedWin;
+            if (!win) {
+                pageFrame = makeHiddenFrame();
+                pageFrame.src = TRACKING_PAGE_URL;
+                win = await waitForTrackingPage(pageFrame);
+            }
             if (!win) {
                 console.warn('Tracking sheet page skipped: the File Tracking page did not '
                     + 'initialise in its frame (check that the URL is same-origin).');
-                return false;
+                return null;
             }
 
             // 2. The tracker, from the same endpoint and the same transform the File Log
             //    Table uses, so the sheet gets exactly the object it expects.
-            const response = await fetch(
-                `${TRACKING_LIST_URL}?per_page=25&status=all&search=${encodeURIComponent(number)}`,
-                { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' }
-            );
-            const payload = await response.json();
-            const rows = (payload && payload.success && Array.isArray(payload.data)) ? payload.data : [];
+            const payload = await fetchTrackerRows(number);
+            if (!payload) {
+                console.warn('Tracking sheet page skipped: the tracker lookup kept failing.');
+                return null;
+            }
+            const rows = Array.isArray(payload.data) ? payload.data : [];
 
             if (!rows.length) {
                 // No tracking for this file — one page is the right answer.
@@ -11275,10 +13023,11 @@
                 returnHtml: true,
                 copyKinds: ['transit'],
                 transitWatermark: 'IN-TRANSIT DIIT',
+                diit: true,
             });
             if (!html) {
                 console.warn('Tracking sheet page skipped: the sheet builder returned nothing.');
-                return false;
+                return null;
             }
 
             // 4. Render it, then let its own paginator split the movement history the
@@ -11287,7 +13036,7 @@
             const sheetDoc = frameDocumentOf(sheetFrame);
             if (!sheetDoc) {
                 console.warn('Tracking sheet page skipped: the rendered sheet could not be read.');
-                return false;
+                return null;
             }
 
             applyCaptureFixes(sheetDoc);
@@ -11306,7 +13055,7 @@
             const pages = Array.from(sheetDoc.querySelectorAll('.print-container'));
             if (!pages.length) {
                 console.warn('Tracking sheet page skipped: the sheet rendered no pages.');
-                return false;
+                return null;
             }
 
             // The logos were re-pointed above, so they are loading again; capturing now
@@ -11340,7 +13089,7 @@
         } catch (error) {
             // Never cost the officer page 1.
             console.error('Could not append the tracking sheet page:', error);
-            return false;
+            return null;
         } finally {
             [sheetFrame, pageFrame].forEach(f => {
                 if (f && f.parentNode) f.parentNode.removeChild(f);
@@ -11427,15 +13176,23 @@
                 fileNumberVal
             );
             const fileNoDisplay = fileTypeLabel ? `${fileNumberVal} (${fileTypeLabel})` : fileNumberVal;
-            oldFileNoVal = oldFileNoVal || links.old_file_number;
-            relatedFileNoVal = relatedFileNoVal || links.related_file_number;
+            // The lookup's value carries the KANGIS pair ("CON-IND-2026-4 (KN5358)"), as
+            // the listing shows it; prefer it whenever it is the same number the form holds.
+            const linksOld = String(links.old_file_number || '').trim();
+            if (linksOld && (!oldFileNoVal
+                || linksOld.split(/\s*\(/)[0].trim().toUpperCase() === oldFileNoVal.split(/\s*\(/)[0].trim().toUpperCase())) {
+                oldFileNoVal = linksOld;
+            }
+            relatedFileNoVal = dropRepeatedFileNumbers(relatedFileNoVal || links.related_file_number, oldFileNoVal);
             const districtVal = String(formData.get('district') || '').trim() || links.district;
             // The Related/Old FileNo line is part of the sheet's shape, not an optional
             // extra: a file with neither number prints the label over a blank rule, the
             // same as TP No or Plot No do. A file carrying both keeps a line for each.
             const relatedOrOldRows = [
-                ...(oldFileNoVal ? [['Related FileNo/Old FileNo:', oldFileNoVal]] : []),
-                ...(relatedFileNoVal ? [['Related FileNo/Old FileNo:', relatedFileNoVal]] : []),
+                // Re-Issuance of FileNo: the duplicated number is the old one when there is
+                // one, otherwise the related one (that is where the duplicate selector puts it).
+                ...(oldFileNoVal ? [[links.is_duplicate ? 'Related FileNo/Old FileNo (Duplicate FileNo):' : 'Related FileNo/Old FileNo:', oldFileNoVal]] : []),
+                ...(relatedFileNoVal ? [[links.is_duplicate && !oldFileNoVal ? 'Related FileNo/Old FileNo (Duplicate FileNo):' : 'Related FileNo/Old FileNo:', relatedFileNoVal]] : []),
             ];
             if (!relatedOrOldRows.length) {
                 relatedOrOldRows.push(['Related FileNo/Old FileNo:', '']);
@@ -11465,8 +13222,8 @@
 
                 const text = String(value || '');
 
-                // Long values (File No, File Name, SIT reason, Location) wrap within the value column and grow over as many lines as needed.
-                if (label === 'File No/(File Type):' || label === 'File Name:' || label === 'Reason:' || label === 'Location:') {
+                // Long values (File No, Related/Old FileNo, File Name, SIT reason, Location) wrap within the value column and grow over as many lines as needed.
+                if (label === 'File No/(File Type):' || label.startsWith('Related FileNo/') || label === 'File Name:' || label === 'Reason:' || label === 'Location:') {
                     const lines = doc.splitTextToSize(text, valueMaxWidth);
                     lines.forEach((ln, i) => {
                         doc.text(ln, 72, y + i * reasonLineHeight);
@@ -11495,10 +13252,19 @@
 
             // Page 2 — the File Tracking Sheet, so it travels with the file.
             showGlobalLoading('Adding tracking sheet...');
-            await appendTrackingSheetPage(doc, formData.get('file_number'));
+            const trackingAdded = await appendTrackingSheetPage(doc, formData.get('file_number'));
 
             hideGlobalLoading();
             doc.save(`commissioning-sheet-${formData.get('file_number')}.pdf`);
+
+            if (trackingAdded === null) {
+                Swal.fire({
+                    icon: 'warning',
+                    title: 'Tracking sheet not attached',
+                    text: 'The commissioning sheet downloaded, but the DIIT tracking sheet could not be '
+                        + 'added this time. Please print it again.',
+                });
+            }
 
         } catch (error) {
             hideGlobalLoading();
@@ -11509,6 +13275,7 @@
 
 
     async function generateBatchCommissioningSheetPDF(records, batchNo, watermarkText = 'ORIGINAL') {
+        let trackingPage = null;
         try {
             const { jsPDF } = window.jspdf;
             const doc = new jsPDF();
@@ -11520,6 +13287,13 @@
             const footerLogoLeftBase64 = await getImageBase64('/assets/logo/logo.png') || await getImageBase64('/storage/upload/logo/logo.png') || await getImageBase64('http://app.klaes.ng/storage/upload/logo/logo.png');
 
             const totalPages = records.length;
+
+            // Each file's File Tracking Sheet follows its commissioning page, as on a
+            // single sheet. The tracking page is loaded once for the whole batch.
+            showGlobalLoading('Preparing tracking sheets...');
+            trackingPage = await openTrackingPage().catch(() => null);
+            let trackingSheets = 0;
+            const trackingMissed = [];
 
             for (let i = 0; i < records.length; i++) {
                 if (i > 0) doc.addPage();
@@ -11589,13 +13363,13 @@
                 const rowFileNoDisplay = rowFileTypeLabel ? `${rowFileNo} (${rowFileTypeLabel})` : rowFileNo;
                 const rowOldFileNo = rowLinks.old_file_number || String(row.old_fileno || row.old_file_number || '').trim();
                 const hasRowOldFileNo = rowOldFileNo !== '' && rowOldFileNo.toUpperCase() !== String(rowFileNo).trim().toUpperCase();
-                const rowRelatedFileNo = rowLinks.related_file_number;
+                const rowRelatedFileNo = dropRepeatedFileNumbers(rowLinks.related_file_number, hasRowOldFileNo ? rowOldFileNo : '');
                 const rowDistrict = String(row.district || '').trim() || rowLinks.district;
                 // Kept even when empty, so every sheet in the batch has the same rows
                 // in the same places -- see the single-sheet builder above.
                 const rowRelatedOrOldRows = [
-                    ...(hasRowOldFileNo ? [['Related FileNo/Old FileNo:', rowOldFileNo]] : []),
-                    ...(rowRelatedFileNo ? [['Related FileNo/Old FileNo:', rowRelatedFileNo]] : []),
+                    ...(hasRowOldFileNo ? [[rowLinks.is_duplicate ? 'Related FileNo/Old FileNo (Duplicate FileNo):' : 'Related FileNo/Old FileNo:', rowOldFileNo]] : []),
+                    ...(rowRelatedFileNo ? [[rowLinks.is_duplicate && !hasRowOldFileNo ? 'Related FileNo/Old FileNo (Duplicate FileNo):' : 'Related FileNo/Old FileNo:', rowRelatedFileNo]] : []),
                 ];
                 if (!rowRelatedOrOldRows.length) {
                     rowRelatedOrOldRows.push(['Related FileNo/Old FileNo:', '']);
@@ -11625,8 +13399,8 @@
 
                     const text = String(value || '');
 
-                    // Long values (File No, File Name, SIT reason, Location) wrap within the value column and grow over as many lines as needed.
-                    if (label === 'File No/(File Type):' || label === 'File Name:' || label === 'Reason:' || label === 'Location:') {
+                    // Long values (File No, Related/Old FileNo, File Name, SIT reason, Location) wrap within the value column and grow over as many lines as needed.
+                    if (label === 'File No/(File Type):' || label.startsWith('Related FileNo/') || label === 'File Name:' || label === 'Reason:' || label === 'Location:') {
                         const lines = doc.splitTextToSize(text, valueMaxWidth);
                         lines.forEach((ln, idx) => {
                             doc.text(ln, textStartX, y + idx * reasonLineHeight);
@@ -11653,18 +13427,38 @@
                 doc.text(`Generated on ${new Date().toLocaleString()} | Batch: ${batchNo || 'N/A'} | Page ${i + 1} of ${totalPages}`, 105, 270, { align: 'center' });
                 if (footerLogoBase64) doc.addImage(footerLogoBase64, 'PNG', 156.2, 278.5, 28.8, 11.5);
                 drawFooterLeftLogo(doc, footerLogoLeftBase64);
+
+                // This file's tracking sheet, right behind its commissioning page.
+                if (trackingPage && trackingPage.win && rowFileNo) {
+                    showGlobalLoading(`Adding tracking sheet ${i + 1} of ${totalPages}...`);
+                    const added = await appendTrackingSheetPage(doc, rowFileNo, trackingPage.win);
+                    if (added) {
+                        trackingSheets++;
+                    } else if (added === null) {
+                        trackingMissed.push(rowFileNo);
+                    }
+                } else if (rowFileNo) {
+                    trackingMissed.push(rowFileNo);
+                }
             }
+            closeTrackingPage(trackingPage);
 
             hideGlobalLoading();
             doc.save(`batch-commissioning-sheet-${batchNo}.pdf`);
 
+            const escapeHtml = (v) => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
             Swal.fire({
-                icon: 'success',
+                icon: trackingMissed.length ? 'warning' : 'success',
                 title: 'Processed',
-                html: `Batch commissioning sheet generated successfully.<br><strong>${records.length}</strong> page${records.length === 1 ? '' : 's'} for batch <strong>${batchNo}</strong>.`,
+                html: `Batch commissioning sheet generated successfully.<br><strong>${records.length}</strong> commissioning sheet${records.length === 1 ? '' : 's'}`
+                    + ` and <strong>${trackingSheets}</strong> tracking sheet${trackingSheets === 1 ? '' : 's'} for batch <strong>${batchNo}</strong>.`
+                    + (trackingMissed.length
+                        ? `<br><br>The DIIT tracking sheet could not be added for: <strong>${trackingMissed.map(escapeHtml).join(', ')}</strong>. Print those files again individually.`
+                        : ''),
                 confirmButtonColor: '#10b981'
             });
         } catch (error) {
+            closeTrackingPage(trackingPage);
             hideGlobalLoading();
             console.error('Error generating batch PDF:', error);
             Swal.fire({
@@ -11911,25 +13705,27 @@
      */
     window.switchTab = function (tabName) {
         // Update tab buttons
-        const tabs = ['generator', 'consolidation'];
-        tabs.forEach(tab => {
+        // "Batch Commissioned" is not a page of its own: it is the generator view (dashboard,
+        // buttons and the same table) with the table narrowed to batch rows (batch_only).
+        const contentFor = { generator: 'generator', batches: 'generator', consolidation: 'consolidation' };
+        const shownContent = contentFor[tabName] || tabName;
+
+        ['generator', 'batches', 'consolidation'].forEach(tab => {
             const button = document.getElementById(`tab-${tab}`);
-            const content = document.getElementById(`content-${tab}`);
-
-            if (!button || !content) return;
-
-            if (tab === tabName) {
-                button.classList.add('active');
-                button.classList.remove('border-transparent', 'text-gray-500');
-                button.classList.add('border-blue-600', 'text-blue-600');
-                content.classList.remove('hidden');
-            } else {
-                button.classList.remove('active');
-                button.classList.remove('border-blue-600', 'text-blue-600');
-                button.classList.add('border-transparent', 'text-gray-500');
-                content.classList.add('hidden');
-            }
+            if (button) button.classList.toggle('active', tab === tabName);
         });
+        ['generator', 'consolidation'].forEach(name => {
+            const content = document.getElementById(`content-${name}`);
+            if (content) content.classList.toggle('hidden', name !== shownContent);
+        });
+
+        const batchOnly = tabName === 'batches';
+        const note = document.getElementById('mlsfBatchModeNote');
+        if (note) note.classList.toggle('hidden', !batchOnly);
+        if (shownContent === 'generator' && window.MLSF_BATCH_ONLY !== batchOnly) {
+            window.MLSF_BATCH_ONLY = batchOnly;
+            try { $('#mlsfTable').DataTable().page(0).ajax.reload(); } catch (e) { /* table not initialised yet */ }
+        }
 
         // Refresh icons after DOM changes
         if (typeof lucide !== 'undefined') {
@@ -12713,6 +14509,11 @@
         // of the single-record registration dialog. Otherwise fall through to single capture.
         const alpineRoot = document.querySelector('[x-data="fileNumberGenerator()"]');
         const alpineData = (alpineRoot && alpineRoot._x_dataStack) ? alpineRoot._x_dataStack[0] : null;
+        // Loss of Document is one OP, so neither batch route below applies.
+        if (alpineData && alpineData.lossOfDocument) {
+            openSingleOpRegistrationDialog(normalized);
+            return;
+        }
         // Batch Mode already on (the OSS toggle): still offer to resume an uncommissioned batch
         // rather than always starting a fresh one. The quantity already entered is the default.
         if (alpineData && alpineData.batchMode && parseInt(alpineData.batchQuantity) > 1
@@ -13272,6 +15073,11 @@
      * the preview and the PDF. The server sends them old-number-first, so a re-issued
      * file reads as OLD rather than REL — the same precedence as the main listing.
      */
+    // Re-Issuance of FileNo: its related number is the duplicate it replaces (DUP).
+    function crIsDuplicate(row) {
+        return String(row?.file_option || '').trim().toLowerCase() === 'reissuance';
+    }
+
     function crRelatedEntries(row) {
         return (Array.isArray(row?.related_files) ? row.related_files : [])
             .map(e => {
@@ -13393,11 +15199,14 @@
                 // Related / previous numbers sit directly beneath the file number they
                 // belong to, badged the way the main listing badges them: amber OLD for a
                 // previous number, sky REL for a related one.
+                const isDup = crIsDuplicate(row);
                 const relatedHtml = crRelatedEntries(row).map(e => {
-                    const badge = e.isOld
+                    const badge = isDup
+                        ? '<span class="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold mr-1" style="background:#ffe4e6;color:#be123c;border:1px solid #fecdd3" title="Duplicate FileNo (Re-Issuance of FileNo)">DUP</span>'
+                        : e.isOld
                         ? '<span class="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-700 border border-amber-200 mr-1">OLD</span>'
                         : '<span class="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-100 text-sky-700 border border-sky-200 mr-1">REL</span>';
-                    const valueClass = e.isOld ? 'text-amber-700' : 'text-sky-700';
+                    const valueClass = isDup ? 'text-rose-700' : (e.isOld ? 'text-amber-700' : 'text-sky-700');
                     return `<div class="mt-1 text-[11px] whitespace-nowrap">${badge}<span class="font-semibold ${valueClass}">${crEscape(e.file_no)}</span></div>`;
                 }).join('');
 
@@ -13611,7 +15420,7 @@
                 // one is printed rather than the listing's "first + N more": that badge is
                 // a click target on screen and a dead end on paper.
                 const related = crRelatedEntries(row)
-                    .map(e => `${e.isOld ? 'OLD' : 'REL'}: ${e.file_no}`)
+                    .map(e => `${crIsDuplicate(row) ? 'DUP' : (e.isOld ? 'OLD' : 'REL')}: ${e.file_no}`)
                     .join('\n');
                 const fileNoCell = related
                     ? `${crCell(row.full_file_number)}\n${related}`
@@ -13702,7 +15511,7 @@
                 // One cell, newline-separated, so a merger quoting many files stays on
                 // one spreadsheet row.
                 const related = crRelatedEntries(row)
-                    .map(e => `${e.isOld ? 'OLD' : 'REL'}: ${e.file_no}`)
+                    .map(e => `${crIsDuplicate(row) ? 'DUP' : (e.isOld ? 'OLD' : 'REL')}: ${e.file_no}`)
                     .join('\n');
                 const line = [
                     i + 1,
@@ -13917,32 +15726,56 @@
     };
 
     /**
-     * Refresh the whole commissioning card in place.
+     * The header's two buttons (user, 2026-11-03: two buttons, no confirm card).
      *
-     * The serial map is read once when the modal opens and drives the next-serial and
-     * range previews for every file type, not just a duplex — so it is reloaded
-     * whoever is commissioning. A duplex's plan is refreshed on top of that, because
-     * its previews are computed from the map and would otherwise redraw stale numbers.
+     * Refresh — re-read the latest serials (someone else may have commissioned in the
+     * same series) and, for a duplex, its plan. Everything typed stays.
      */
     window.refreshCommissionCard = async function () {
         const btn = document.getElementById('duplexRefreshBtn');
         if (btn) btn.classList.add('opacity-50', 'pointer-events-none');
 
         try {
-            await getNextSerialNumber();
-
-            if (window._duplexRecordId) {
-                // refreshDuplexPlan re-reads the map itself; it is cheap and keeps the
-                // two paths identical rather than half-refreshing here.
+            if (window._duplexRecordId && typeof window.refreshDuplexPlan === 'function') {
                 await window.refreshDuplexPlan();
-                return;
+            } else if (typeof getNextSerialNumber === 'function') {
+                await getNextSerialNumber();
             }
+        } finally {
+            if (btn) btn.classList.remove('opacity-50', 'pointer-events-none');
+        }
+    };
 
-            // No duplex: the serial map has moved, so the card's own preview follows it.
-            const el = document.querySelector('[x-data="fileNumberGenerator()"]');
-            const a = el && el._x_dataStack ? el._x_dataStack[0] : null;
+    /**
+     * Clear Form — start the card over: file type, selections (subdivision, merger,
+     * CoP, duplex), applicant, location, purpose, batch entries, leaving it exactly as
+     * a freshly opened card, latest serials included. No confirm, by the user's choice.
+     */
+    window.clearCommissionCard = async function () {
+        const btn = document.getElementById('commissionClearBtn');
+        if (btn) btn.classList.add('opacity-50', 'pointer-events-none');
 
-            if (a && typeof a.refreshSerialNumber === 'function') a.refreshSerialNumber();
+        // Draft mode: what was on the card stays in My Drafts; the cleared card is a new draft.
+        if (typeof window.mlsfDraftStartFresh === 'function') window.mlsfDraftStartFresh();
+
+        try {
+            // The same fresh start opening the modal gives, without re-showing it.
+            if (typeof resetTrackingIdDisplay === 'function') resetTrackingIdDisplay('--');
+            if (typeof setActionButtonsDisabled === 'function') setActionButtonsDisabled(true);
+            if (typeof resetForm === 'function') resetForm();
+            if (typeof getNextSerialNumber === 'function') await getNextSerialNumber();
+
+            const now = new Date();
+            const timeInput = document.getElementById('commissionTime');
+            if (timeInput) {
+                timeInput.value = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+            }
+            setTimeout(() => {
+                if (typeof updateAlpineSerialNumber === 'function') updateAlpineSerialNumber();
+            }, 100);
+
+            const body = document.querySelector('#generateModal .overflow-y-auto');
+            if (body) body.scrollTop = 0;
         } finally {
             if (btn) btn.classList.remove('opacity-50', 'pointer-events-none');
             if (typeof lucide !== 'undefined') lucide.createIcons();
@@ -14390,6 +16223,9 @@
         if (typeof window.autoCommissioningChecklist === 'function') {
             window.autoCommissioningChecklist(files);
         }
+        if (typeof window.mlsfDraftCommitted === 'function') {
+            window.mlsfDraftCommitted(files);
+        }
         // A duplex can issue 2000 numbers; past a screenful, say how many and the range.
         const fileList = files.length > 20
             ? `${files.length} files: ${files[0]} … ${files[files.length - 1]}`
@@ -14421,7 +16257,7 @@
      * ChangeOfPurposeBatchCommitService runs exactly that against the same engine
      * every other commissioning uses.
      */
-    window.commissionCopPlotsFromModal = async function (alpineData) {
+    window.commissionCopPlotsFromModal = async function (alpineData, destination = null) {
         const id = alpineData.copAppId;
         if (!id) {
             Swal.fire({ icon: 'warning', title: 'No application selected', text: 'Pick the Change of Purpose to commission first.' });
@@ -14459,6 +16295,9 @@
                 gender: alpineData.gender || 'Male',
                 phone_no: document.getElementById('generatePhoneNo')?.value || '',
                 purpose_id: alpineData.purpose || null,
+                // Where the new files are dispatched (summary card); the batch engine
+                // opens their tracking, as it does for any batch.
+                ...(destination || {}),
             }),
         }).then(r => r.json()).catch(e => ({ success: false, message: e.message }));
 
@@ -14470,15 +16309,22 @@
         }
 
         const files = ((res.result || {}).files) || [];
+        const dispatched = destination && destination.destination_office_name
+            ? `<p class="text-sm text-gray-600 mt-3">Dispatched to <b>${destination.destination_office_name}</b>.</p>`
+            : '';
         if (typeof window.autoCommissioningChecklist === 'function') {
             window.autoCommissioningChecklist(files);
+        }
+        if (typeof window.mlsfDraftCommitted === 'function') {
+            window.mlsfDraftCommitted(files);
         }
         await Swal.fire({
             icon: 'success',
             title: `${files.length} file numbers issued`,
             html: '<p class="text-sm text-gray-600 mb-2">'
                 + `<b>${(res.result || {}).file_no || ''}</b> retired. New numbers:</p>`
-                + '<p class="font-mono text-sm font-bold text-emerald-700">' + files.join('<br>') + '</p>',
+                + '<p class="font-mono text-sm font-bold text-emerald-700">' + files.join('<br>') + '</p>'
+                + dispatched,
             confirmButtonColor: '#059669',
             allowOutsideClick: false,
         });

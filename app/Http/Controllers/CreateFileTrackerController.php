@@ -26,6 +26,9 @@ use Illuminate\Validation\Rule;
 
 class CreateFileTrackerController extends Controller
 {
+    /** Quick Search File Requests email the Registry Monitors only while this is true. */
+    private const FILE_REQUEST_EMAILS_ENABLED = false;
+
     /**
      * The "Submitted Request" predicate — an officer asked for this file. The
      * In-transit tab is its exact negation, so the two request-type tabs can
@@ -76,14 +79,14 @@ class CreateFileTrackerController extends Controller
         // Fetch data for dropdowns
         $registries = DB::connection('sqlsrv')->table('physical_registries')->where('is_active', 1)->get();
         $departments = DB::connection('sqlsrv')
-            ->table('offices')
+            ->table('offices')->where('is_external', 0)
             ->where('is_active', 1)
             ->whereNotNull('department')
             ->select('department')
             ->distinct()
             ->orderBy('department')
             ->get();
-        $offices = DB::connection('sqlsrv')->table('offices')->where('is_active', 1)->get();
+        $offices = DB::connection('sqlsrv')->table('offices')->where('is_external', 0)->where('is_active', 1)->get();
         $requestPurposes = RequestPurpose::active()->orderBy('name')->get();
         $receivingOfficers = DB::connection('sqlsrv')
             ->table('users')
@@ -128,7 +131,7 @@ class CreateFileTrackerController extends Controller
                     ->value('name');
                 if ($userDepartmentName) {
                     $userDepartmentOffices = DB::connection('sqlsrv')
-                        ->table('offices')
+                        ->table('offices')->where('is_external', 0)
                         ->where('department', $userDepartmentName)
                         ->where('is_active', 1)
                         ->orderBy('office_name')
@@ -153,6 +156,19 @@ class CreateFileTrackerController extends Controller
     /**
      * Store a new file tracker
      */
+    /**
+     * The block a file belongs to (Land Block / KANGIS Block) with its Block ID and files,
+     * for Log a File: the block is tracked under its Block ID and the operator ticks the
+     * files that are moving (user, 2026-11-18). success:false when it is not a block.
+     */
+    public function blockGroup(Request $request)
+    {
+        $group = app(\App\Services\FileIndexing\BlockTrackingGroup::class)
+            ->forFileNumber((string) $request->query('file_number', ''));
+
+        return response()->json(['success' => (bool) $group, 'data' => $group]);
+    }
+
     public function store(Request $request)
     {
         try {
@@ -209,8 +225,45 @@ class CreateFileTrackerController extends Controller
             // tracking purposes only, so it never collides with the parent file's tracker.
             $isTemporaryFile    = filter_var($request->input('is_temporary_file'), FILTER_VALIDATE_BOOLEAN);
 
+            // Block-indexed file (Land Block / KANGIS Block): tracked under the block's own
+            // Block ID, not the file's tracking ID, with the files the operator ticked
+            // (user, 2026-11-18). Both are checked against the file's real block.
+            $blockId = null;
+            $blockMembers = null;
+            $requestedBlockId = trim((string) $request->input('block_id', ''));
+            if ($requestedBlockId !== '') {
+                $group = app(\App\Services\FileIndexing\BlockTrackingGroup::class)->forFileNumber((string) $request->input('file_number'));
+                if (!$group || ($group['block_id'] ?? null) !== $requestedBlockId) {
+                    DB::rollBack();
+                    $message = 'This file is not in block ' . $requestedBlockId . '. Reload the file and try again.';
+                    return $request->expectsJson()
+                        ? response()->json(['success' => false, 'message' => $message], 422)
+                        : redirect()->back()->withInput()->with('error', $message);
+                }
+                $validKeys = array_column($group['files'], 'key');
+                $picked = array_values(array_intersect($validKeys, array_map('strval', (array) $request->input('block_members', []))));
+                if (!$picked) {
+                    DB::rollBack();
+                    $message = 'Tick at least one file in the block to track.';
+                    return $request->expectsJson()
+                        ? response()->json(['success' => false, 'message' => $message], 422)
+                        : redirect()->back()->withInput()->with('error', $message);
+                }
+                $blockId = $requestedBlockId;
+                // The whole block ticked is stored as null: "all of it".
+                $blockMembers = count($picked) === count($validKeys) ? null : json_encode($picked);
+            }
+
             if ($proposedTrackingId !== '' && !FileTracker::where('tracking_id', $proposedTrackingId)->exists()) {
                 $trackingId = $proposedTrackingId;
+            } elseif ($blockId !== null) {
+                // A block tracked again keeps its Block ID: BLK-...-<registry>-2, -3, ...
+                $base = $blockId . ($registryCode ? '-' . $registryCode : '');
+                $n = 2;
+                while (FileTracker::where('tracking_id', $base . '-' . $n)->exists()) {
+                    $n++;
+                }
+                $trackingId = $base . '-' . $n;
             } else {
                 $trackingId = FileTracker::generateTrackingId($registryCode);
                 if ($isTemporaryFile) {
@@ -343,6 +396,8 @@ class CreateFileTrackerController extends Controller
             // Create file tracker
             $tracker = FileTracker::create([
                 'tracking_id' => $trackingId,
+                'block_id' => $blockId,
+                'block_members' => $blockMembers,
                 'file_number' => $request->file_number,
                 'file_title' => $request->file_title,
                 'file_type' => $request->file_type,
@@ -661,6 +716,10 @@ class CreateFileTrackerController extends Controller
                 $query->whereRaw(self::SUBMITTED_REQUEST_TYPE_SQL);
             } elseif (in_array($fileRequestType, ['MANUAL', 'IN_TRANSIT', 'IN-TRANSIT'], true)) {
                 $this->applyInTransitScope($query);
+            } elseif ($fileRequestType === 'DIIT') {
+                // The DIIT tab lists only the commissioned-but-never-tracked files,
+                // which come from diitListQuery(); no real tracker belongs to it.
+                $query->whereRaw('1 = 0');
             }
 
             if ($request->has('search') && $request->search) {
@@ -668,7 +727,9 @@ class CreateFileTrackerController extends Controller
                 $query->where(function ($q) use ($search) {
                     $q->where('tracking_id', 'LIKE', "%{$search}%")
                         ->orWhere('file_number', 'LIKE', "%{$search}%")
-                        ->orWhere('file_title', 'LIKE', "%{$search}%");
+                        ->orWhere('file_title', 'LIKE', "%{$search}%")
+                        // A Master-Deleted file's request keeps its number here (2026-11-15).
+                        ->orWhere('deleted_numbers', 'LIKE', "%{$search}%");
                 });
             }
 
@@ -762,12 +823,11 @@ class CreateFileTrackerController extends Controller
             // DIIT files are active by definition (in process at the File Commissioning
             // Office), so they count towards the Active badge — otherwise the badge
             // disagrees with the "N files found" total of the list it labels. They are
-            // never Completed, and they count as In-transit, so In-transit + Submitted
-            // Request adds up to Active.
+            // never Completed, and they have their own DIIT tab (not In-transit), so
+            // In-transit + DIIT + Submitted Request adds up to Active.
             if ($moduleFilter === '') {
                 $stats['diit'] = app(FileCommissioningTrackingService::class)->untrackedQuery()->count();
                 $stats['active'] += $stats['diit'];
-                $stats['in_transit'] += $stats['diit'];
             }
 
             // Extra new_kangis dashboard metrics:
@@ -959,8 +1019,24 @@ class CreateFileTrackerController extends Controller
             // whole page rather than two per row.
             app(\App\Services\FilePassportService::class)->prime($results->pluck('file_number'));
 
-            $collection = $results->map(function ($tracker) {
-                return $this->decorateTrackerForResponse($tracker);
+            // KANGIS file(s) each land file on this page is kept inside — the same link
+            // Quick Search shows — so the log card can name it above the movement table.
+            $kangisByFile = app(FileLocationResolver::class)
+                ->kangisContainersForMany($results->pluck('file_number')->filter()->all());
+
+            $collection = $results->map(function ($tracker) use ($kangisByFile) {
+                // A Master-Deleted file's request: kept, crossed out, its number back for display
+                // only (user, 2026-11-15).
+                if (!empty($tracker->is_deleted) && trim((string) ($tracker->deleted_numbers ?? '')) !== '') {
+                    $held = json_decode((string) $tracker->deleted_numbers, true) ?: [];
+                    if (!empty($held['file_number'])) {
+                        $tracker->setAttribute('file_number', $held['file_number']);
+                    }
+                    $tracker->setAttribute('is_crossed_out', true);
+                }
+                $tracker = $this->decorateTrackerForResponse($tracker);
+                $tracker->setAttribute('kangis_files', $kangisByFile[strtoupper(trim((string) $tracker->file_number))] ?? []);
+                return $tracker;
             });
 
             return response()->json([
@@ -1070,9 +1146,9 @@ class CreateFileTrackerController extends Controller
      */
     protected function diitExportQuery(?string $dateFrom, ?string $dateTo, string $module, ?string $requestType = null): ?\Illuminate\Database\Query\Builder
     {
-        // A commissioning counts as In-transit (nobody asked for the file), so it is
-        // left out of a Submitted Request export only — the same rule the list applies.
-        if ($module !== '' || $requestType === 'Submitted Request') {
+        // A commissioning has its own DIIT request type, so it is left out of the
+        // Submitted Request and In-transit exports — the same rule the list applies.
+        if ($module !== '' || in_array($requestType, ['Submitted Request', 'In-transit'], true)) {
             return null;
         }
 
@@ -1130,8 +1206,8 @@ class CreateFileTrackerController extends Controller
      * numbers, so the KANGIS / New KANGIS / DG / DGIS views are untouched. They are
      * also skipped for the tabs they cannot belong to — Completed (a DIIT file has
      * never been logged back in), the officer tabs (no receiving officer), a
-     * priority filter (no priority) and the Submitted Request tab (nobody asked for
-     * the file). They are listed under In-transit.
+     * priority filter (no priority), the Submitted Request tab (nobody asked for
+     * the file) and the In-transit tab (they have their own DIIT tab).
      */
     protected function diitListQuery(Request $request, string $moduleFilter): ?\Illuminate\Database\Query\Builder
     {
@@ -1149,7 +1225,8 @@ class CreateFileTrackerController extends Controller
             return null;
         }
 
-        if (strtoupper(trim((string) $request->input('file_request_type', ''))) === 'SUBMITTED') {
+        $fileRequestType = strtoupper(trim((string) $request->input('file_request_type', '')));
+        if (in_array($fileRequestType, ['SUBMITTED', 'MANUAL', 'IN_TRANSIT', 'IN-TRANSIT'], true)) {
             return null;
         }
 
@@ -1273,6 +1350,9 @@ class CreateFileTrackerController extends Controller
                     ->from('file_tracker')
                     ->whereRaw('UPPER(LTRIM(RTRIM(file_tracker.file_number))) = UPPER(LTRIM(RTRIM(file_search_requests.file_number)))')
                     ->whereColumn('file_tracker.created_at', '>=', 'file_search_requests.responded_at')
+                    // The opening line indexing writes (FileRangeTrackingService, SYSTEM) is not the file being logged:
+                    // counting it made a Found request vanish once the found file was indexed (user, 2026-11-26).
+                    ->whereRaw("ISNULL(UPPER(file_tracker.file_request_type), '') <> 'SYSTEM'")
                     ->when($tracker->id, fn ($w) => $w->where('file_tracker.id', '<>', $tracker->id));
             })
             ->exists();
@@ -1315,6 +1395,12 @@ class CreateFileTrackerController extends Controller
         if (in_array($type, ['MANUAL', 'IN_TRANSIT', 'IN-TRANSIT'], true)) {
             $this->applyInTransitScope($query);
             return 'In-transit';
+        }
+
+        if ($type === 'DIIT') {
+            // Only the commissioning rows, which diitExportQuery() adds.
+            $query->whereRaw('1 = 0');
+            return 'DIIT';
         }
 
         return null;
@@ -1776,121 +1862,33 @@ HTML;
     }
 
     /**
-     * "Your File Request has been logged to your office" -- to the requester.
-     *
-     * Sent when the file is actually logged OUT to them, which is a different
-     * moment from the request being raised, and the one that starts the return
-     * clock. Everything the message quotes is tracker-level and was written a few
-     * lines earlier: the receiving office, the purpose, and the timeline.
-     *
-     * The recipient is the File Requester named on the tracker, whose user id the
-     * form supplies. When that names somebody outside the system -- the tracker
-     * allows a free-text officer -- there is no number to use and the dispatcher
-     * records a skipped row saying so.
-     *
-     * THE CLOCK: [DateTime] is rendered on the Lagos clock by the dispatcher, not
-     * on config('app.timezone'), which is UTC here. A message telling an officer
-     * their file was logged out an hour before it was is worse than none.
+     * "Your File Request has been logged to your office" -- to the requesting
+     * officer, only when this log-out answers their open request. The logic is
+     * shared with Api\FileTrackerApiController::store(), which is the path the
+     * log-out form actually uses -- see FileRequestSmsNotifier.
      */
     protected function sendFileLoggedSms(FileTracker $tracker): void
     {
-        try {
-            $key = \App\Models\SmsSetting::KEY_FILE_REQUEST_LOGGED;
-            $dispatcher = app(\App\Services\Sms\KlaesSmsDispatcher::class);
-
-            if (!$dispatcher->enabled($key)) {
-                return;
-            }
-
-            $phone = null;
-
-            if (!empty($tracker->receiving_officer_id)) {
-                $phone = DB::connection('sqlsrv')->table('users')
-                    ->where('id', $tracker->receiving_officer_id)
-                    ->value('phone_number');
-            }
-
-            $dispatcher->queue($key, $phone, [
-                'FileNo(s)' => $tracker->file_number,
-                'Requester Office' => $tracker->receiving_office_name
-                    ?: ($tracker->destination ?: $tracker->department),
-                'DateTime' => $this->smsMoment($tracker->date_requested ?? $tracker->date_created),
-                'Purpose' => $tracker->request_purpose_name ?: 'official use',
-                'Timeline' => $this->smsTimeline($tracker),
-            ], [
-                'dedupe_key' => $key . ':' . $tracker->id,
-                'file_number' => $tracker->file_number,
-                'subject_type' => 'file_tracker',
-                'subject_id' => $tracker->id,
-                'event_at' => $tracker->date_requested ?? $tracker->date_created,
-                'phone_confirmed' => true,
-            ]);
-        } catch (\Throwable $e) {
-            Log::warning('CreateFileTrackerController: file logged SMS not queued', [
-                'tracker_id' => $tracker->id ?? null,
-                'message' => $e->getMessage(),
-            ]);
-        }
-    }
-
-    /** A moment as the office clock shows it, for an SMS body. */
-    protected function smsMoment($moment): string
-    {
-        $timezone = config('klaes_sms.timezone', 'Africa/Lagos');
-        $format = config('klaes_sms.datetime_format', 'd/m/Y h:i A');
-
-        try {
-            return \Carbon\Carbon::parse($moment ?: now())
-                ->setTimezone($timezone)
-                ->format($format);
-        } catch (\Throwable $e) {
-            return \Carbon\Carbon::now($timezone)->format($format);
-        }
+        app(\App\Services\FileTracking\FileRequestSmsNotifier::class)->notifyLogged($tracker);
     }
 
     /**
-     * How long the requester has the file for, in words.
+     * "Your File Request has been received" -- to the File Requester.
      *
-     * timeline_days is the explicit "Timeline (Days)" field; a tracker created
-     * from a purpose instead carries only a deadline, so that is counted back
-     * into days rather than left blank.
-     */
-    protected function smsTimeline(FileTracker $tracker): string
-    {
-        $days = $tracker->timeline_days;
-
-        if (!$days && !empty($tracker->deadline)) {
-            try {
-                $days = \Carbon\Carbon::parse($tracker->date_created ?: now())
-                    ->startOfDay()
-                    ->diffInDays(\Carbon\Carbon::parse($tracker->deadline)->startOfDay());
-            } catch (\Throwable $e) {
-                $days = null;
-            }
-        }
-
-        if (!$days) {
-            return 'the agreed period';
-        }
-
-        return $days . ' ' . ((int) $days === 1 ? 'day' : 'days');
-    }
-
-    /**
-     * "Your File Request has been received" -- to the officer who raised it.
-     *
-     * Goes to a member of STAFF, not the public: the wording says "your request"
-     * and "let us know if this was not placed by you", which only makes sense to
-     * the person who pressed the button. users.phone_number is therefore the
-     * source, and it is the one phone column in this database with no
-     * shared-number problem.
+     * Goes to a member of STAFF, not the public. The recipient is the officer
+     * picked as File Requester (file_search_requests.receiving_officer), not the
+     * registry clerk who pressed the button: sending it to the logged-in user
+     * texted the clerks for every request they typed (switched off 2026-09-10).
+     * users.phone_number is the source; when the requester cannot be matched to
+     * exactly one active user the message is recorded as skipped, never
+     * redirected to someone else.
      *
      * One request is one file number -- file_search_requests.file_number is a
      * single string, and Quick Search raises them one at a time -- so the
      * [FileNo(s)] token renders one number. The plural is in the Ministry's
      * wording, not in the data.
      */
-    protected function sendFileRequestReceivedSms(FileSearchRequest $fr, $user): void
+    protected function sendFileRequestReceivedSms(FileSearchRequest $fr, $requesterUserId = null): void
     {
         try {
             $key = \App\Models\SmsSetting::KEY_FILE_REQUEST_RECEIVED;
@@ -1900,7 +1898,7 @@ HTML;
                 return;
             }
 
-            $phone = $user->phone_number ?? null;
+            $phone = $this->fileRequesterPhone($requesterUserId, $fr->receiving_officer);
 
             $dispatcher->queue($key, $phone, [
                 'FileNo(s)' => $fr->file_number,
@@ -1922,6 +1920,16 @@ HTML;
                 'message' => $e->getMessage(),
             ]);
         }
+    }
+
+    /**
+     * Phone of the File Requester: by user id when the form sent one (officers
+     * added by hand carry an "ro_" id and are not users), else by an exact match
+     * on the name among active users -- only when exactly one user has it.
+     */
+    protected function fileRequesterPhone($userId, ?string $name): ?string
+    {
+        return app(\App\Services\FileTracking\FileRequestSmsNotifier::class)->requesterPhone($userId, $name);
     }
 
     protected function sendNewKangisTrackerSms(FileTracker $tracker, ?FileIndexing $linkedIndexing, ?string $officeName): array
@@ -2097,6 +2105,26 @@ HTML;
      */
     public function quickSearch()
     {
+        return $this->renderQuickSearch(false);
+    }
+
+    /**
+     * Quick Search - User: the same page for every KLAES-CORE user, with the report,
+     * Search Feedback and File Search History limited to the requests they sent
+     * (requester_user_id). GET /create-file-tracker/quick-search/user
+     */
+    public function quickSearchUser()
+    {
+        // Its own module since 2026-12-03 (user: "File Tracking should have user role"); Master holders keep it.
+        $u = auth()->user();
+        abort_unless($u && ($u->canDo('Quick Search - User', 'view') || $u->canDo('File Tracker/Tracking', 'view')), 403,
+            'Quick Search - User is not assigned to your account. Ask an administrator for the "Quick Search - User" module.');
+
+        return $this->renderQuickSearch(true);
+    }
+
+    private function renderQuickSearch(bool $qsMine)
+    {
         $PageTitle = 'Quick Search & File Location';
         $PageDescription = 'Instantly locate a file and its current status.';
 
@@ -2115,14 +2143,14 @@ HTML;
             });
 
         $offices = DB::connection('sqlsrv')
-            ->table('offices')
+            ->table('offices')->where('is_external', 0)
             ->where('is_active', 1)
             ->select('id', 'office_code', 'office_name', 'department')
             ->orderBy('office_name')
             ->get();
 
         $departments = DB::connection('sqlsrv')
-            ->table('offices')
+            ->table('offices')->where('is_external', 0)
             ->where('is_active', 1)
             ->whereNotNull('department')
             ->select('department')
@@ -2152,7 +2180,7 @@ HTML;
         $requesterDirectors = app(\App\Services\RequesterDirectorService::class)->optionsForDropdown();
 
         return view('create_file_tracker_page.quick_search', compact(
-            'PageTitle', 'PageDescription', 'receivingOfficers', 'offices', 'departments', 'departmentIds', 'registries', 'requestPurposes', 'requesterDirectors'
+            'PageTitle', 'PageDescription', 'receivingOfficers', 'offices', 'departments', 'departmentIds', 'registries', 'requestPurposes', 'requesterDirectors', 'qsMine'
         ));
     }
 
@@ -2172,7 +2200,7 @@ HTML;
             ], 422);
         }
 
-        $result = $resolver->resolve($fileNumber);
+        $result = $resolver->resolveForSearch($fileNumber);
         $resolver->persist($result);
 
         $data = $this->presentLocationResult($result, true);
@@ -2180,7 +2208,8 @@ HTML;
         // Surface any existing active request for this file so the Quick Search card can
         // warn about a duplicate the moment the file is selected — rather than waiting for
         // the user to fill the requester form and click Send to discover it.
-        $existing = FileSearchRequest::activeForFile($fileNumber)
+        // Keyed on the resolved file: an old number answers with its current file.
+        $existing = FileSearchRequest::activeForFile($result['file_number'])
             ->with('requester:id,first_name,last_name')
             ->orderByDesc('id')
             ->first();
@@ -2222,24 +2251,64 @@ HTML;
             return response()->json(['success' => false, 'message' => 'Validation failed', 'errors' => $validator->errors()], 422);
         }
 
-        $result   = $resolver->resolve($request->file_number);
+        // A found status on a file reported Not Found (NWK) means it has been found (user, 2026-12-04): close its open
+        // Missing report and its still-open Not Found request first, as logging it on the File Log does. Then the
+        // status below is what Quick Search shows.
+        $foundStatuses = [
+            FileLocationResolver::STATUS_IN_TRANSIT, FileLocationResolver::STATUS_IN_ARCHIVE,
+            FileLocationResolver::STATUS_IN_POOL, FileLocationResolver::STATUS_REFER,
+        ];
+        if (in_array($request->status, $foundStatuses, true)) {
+            $label = [FileLocationResolver::STATUS_IN_TRANSIT => 'In Transit', FileLocationResolver::STATUS_IN_ARCHIVE => 'In Archive',
+                FileLocationResolver::STATUS_IN_POOL => 'In Pool Office', FileLocationResolver::STATUS_REFER => 'Refer to Original Registry'][$request->status];
+            app(\App\Services\FileTracking\MissingFileFoundOnLog::class)
+                ->handle($request->file_number, null, "status updated to {$label} on Quick Search");
+        }
+
+        $result   = $resolver->resolveForSearch($request->file_number);
         $indexing = $result['indexing'];
 
-        if (!$indexing) {
+        // The file's latest File Search Request carries the update too, so the
+        // request logs (web File Search History, mobile logs) show the new status.
+        $latestFr = FileSearchRequest::where('file_number', $result['file_number'])
+            ->orderByDesc('id')
+            ->first();
+
+        if (!$indexing && !$latestFr) {
             return response()->json([
                 'success' => false,
-                'message' => 'No indexed file record found for this file number, so the status cannot be stored.',
+                'message' => 'No indexed file record or file request found for this file number, so the status cannot be stored.',
             ], 404);
         }
 
-        $indexing->forceFill([
-            'tracking_status'        => $request->status,
-            'current_location'       => $request->input('current_location') ?: $indexing->current_location,
-            'location_status_manual' => now(),
-        ])->save();
+        if ($indexing) {
+            $indexing->forceFill([
+                'tracking_status'        => $request->status,
+                'current_location'       => $request->input('current_location') ?: $indexing->current_location,
+                'location_status_manual' => now(),
+            ])->save();
+        }
+
+        if ($latestFr) {
+            $latestFr->forceFill([
+                'location_status'    => $request->status,
+                'location_status_at' => now(),
+                'location_status_by' => Auth::id(),
+            ])->save();
+        }
+
+        if (!$indexing) {
+            // Not indexed: there is no archive record to hold the status, so only
+            // the request log reflects it. The search card is re-rendered unchanged.
+            return response()->json([
+                'success' => true,
+                'data'    => $this->presentLocationResult($result, false),
+                'message' => 'File not indexed — the status was recorded on its file request ' . $latestFr->request_no . '.',
+            ]);
+        }
 
         // Return the freshly resolved (now manual) outcome for the UI.
-        $fresh = $resolver->resolve($request->file_number);
+        $fresh = $resolver->resolveForSearch($request->file_number);
 
         return response()->json([
             'success' => true,
@@ -2480,8 +2549,10 @@ HTML;
 
         // Full SCB Feedback queue — every responded request awaiting front-desk action
         // (not scoped to the current user, so the shared front desk sees them all).
+        // Quick Search - User sends ?mine=1: only the requests this user sent.
         $rows = FileSearchRequest::whereIn('status', [FileSearchRequest::STATUS_FOUND, FileSearchRequest::STATUS_NOT_FOUND])
             ->when($registryKw, fn ($q) => $q->where('registry', 'like', '%' . $registryKw . '%'))
+            ->when($request->boolean('mine'), fn ($q) => $q->where('requester_user_id', Auth::id()))
             ->whereNull('front_desk_acted_at')
             // A "Found" request is done once the file is logged in response to it: i.e. a
             // tracker for the same file was created at/after the request was responded to.
@@ -2492,11 +2563,17 @@ HTML;
                         $sub->select(DB::raw(1))
                             ->from('file_tracker')
                             ->whereRaw('UPPER(LTRIM(RTRIM(file_tracker.file_number))) = UPPER(LTRIM(RTRIM(file_search_requests.file_number)))')
-                            ->whereColumn('file_tracker.created_at', '>=', 'file_search_requests.responded_at');
+                            ->whereColumn('file_tracker.created_at', '>=', 'file_search_requests.responded_at')
+                            // The opening line indexing writes (FileRangeTrackingService, SYSTEM) is not the file being logged:
+                            // counting it made a Found request vanish once the found file was indexed (user, 2026-11-26).
+                            ->whereRaw("ISNULL(UPPER(file_tracker.file_request_type), '') <> 'SYSTEM'");
                     });
             })
             ->orderByDesc('responded_at')
-            ->limit(50)
+            // Every waiting request, not the newest 50: the table pages (20 a page) and searches these rows in
+            // the browser, so a found file logged days later still shows with its Log File button (user,
+            // 2026-11-26). The cap stays only as a guard against a runaway queue.
+            ->limit(5000)
             ->get();
 
         // Blind request marked "Found for Indexing" should automatically flip to
@@ -2681,8 +2758,13 @@ HTML;
         // Optionally scope the whole log + report to a single registry
         // (?url=kangis|sltr|cadastral|…) so each registry sees only its own files.
         $registryKw = $this->registryKeywordForModule($request->get('url'));
-        $registryScope = function ($q) use ($registryKw) {
+        // Quick Search - User sends ?mine=1: the list, chips and report tiles (Requests Today
+        // included) count only the requests this user sent. Folded into $registryScope so
+        // every query below picks it up.
+        $mineOnly = $request->boolean('mine');
+        $registryScope = function ($q) use ($registryKw, $mineOnly) {
             if ($registryKw) { $q->where('registry', 'like', '%' . $registryKw . '%'); }
+            if ($mineOnly)   { $q->where('requester_user_id', Auth::id()); }
         };
 
         // "Missing" = a NOT_FOUND on a blind / not-indexed file (the file has no
@@ -2698,7 +2780,7 @@ HTML;
 
         // Full File Search History — everyone's requests (no per-user scoping).
         $query = FileSearchRequest::query()
-            ->with(['responder:id,first_name,last_name', 'requester:id,first_name,last_name'])
+            ->with(['responder:id,first_name,last_name', 'requester:id,first_name,last_name', 'locationStatusUser:id,first_name,last_name'])
             ->where($dateScope)
             ->where($registryScope);
 
@@ -2853,6 +2935,8 @@ HTML;
                             : 'Not Found'),
                     'not_found_type'   => $r->status === FileSearchRequest::STATUS_NOT_FOUND ? $r->not_found_type : null,
                     'front_desk_acted' => ! is_null($r->front_desk_acted_at),
+                    // Status set by hand on Quick Search after the SCB response.
+                    'location_update'  => $r->locationUpdatePayload(),
                     'note'             => $r->feedback_note,
                     'responder'        => $resp ? trim($resp->first_name . ' ' . $resp->last_name) : null,
                     'requested_by'     => $reqUser ? trim($reqUser->first_name . ' ' . $reqUser->last_name) : null,
@@ -2934,6 +3018,8 @@ HTML;
         // the web picker and the mobile File Search account for every physical
         // file sharing the number.
         $displayTitle = $tracker->file_title ?? $indexing->file_title ?? null;
+        $holderClosed = $withCandidates && $tracker
+            && app(FileLocationResolver::class)->isTerminalTrackerStatus($tracker->status);
         $duplicateCandidates = $withCandidates
             ? app(FileLocationResolver::class)->duplicateCandidates($result)
             : [];
@@ -3058,6 +3144,29 @@ HTML;
             'related_files' => $withCandidates
                 ? app(FileLocationResolver::class)->relatedFilesWithTitles($indexing, $result['file_number'])
                 : [],
+            // KANGIS file(s) this land file is kept inside, with where each is now.
+            // The Send-to-SCB form then targets the KANGIS Registry.
+            'kangis_files' => $withCandidates
+                ? app(FileLocationResolver::class)->kangisContainersFor($result['file_number'], $indexing)
+                : [],
+            // The reverse: land file(s) kept inside this KANGIS file.
+            'land_files' => $withCandidates
+                ? app(FileLocationResolver::class)->landFilesFor($result['file_number'], $indexing)
+                : [],
+            // ST file(s) made from this land file: the land file is then kept in the ST
+            // Registry, so the request goes there (ST wins over a KANGIS link).
+            'st_files' => $withCandidates
+                ? app(FileLocationResolver::class)->stFilesFor($result['file_number'])
+                : [],
+            // The reverse: the land file an ST primary was made from. Display only.
+            'st_land_files' => $withCandidates
+                ? app(FileLocationResolver::class)->stLandFilesFor($result['file_number'])
+                : [],
+            // Block-indexed file (Land Block / KANGIS Block): every file in the block, each
+            // KANGIS file with where it is now. Display only.
+            'block_group' => $withCandidates
+                ? app(FileLocationResolver::class)->blockFilesFor($result['file_number'])
+                : null,
             'status'           => $result['status'],
             // In-Transit / Requested / DIIT for the open movement cycle (null when none).
             'request_type'     => app(FileLocationResolver::class)->requestTypeFor($tracker),
@@ -3074,8 +3183,10 @@ HTML;
             'can_send_fr'      => (bool) ($result['can_send_fr'] ?? false),
             'can_log'          => (bool) ($result['can_log'] ?? false),
             'is_blind'         => (bool) ($result['is_blind'] ?? false),
+            // Which monitor a request for this file goes to: 'ARCHIVE' | 'SCB'.
+            'search_desk'      => $result['search_desk'] ?? 'SCB',
             // Flag set when this file number exists in the missing_files table.
-            // When true, the "Send Blind Request to SCB Monitor" button changes to
+            // When true, the "Send Blind Request to Registry Monitor" button changes to
             // "Send Blind Request to the Original Registry" and saves without SCB.
             'is_missing_file'  => (bool) ($result['is_missing_file'] ?? false),
             // True when a FileIndexing row exists for this file number. Combined with
@@ -3104,13 +3215,21 @@ HTML;
             // none of them, so computing them there would be a per-row N+1 (see the
             // File Log Table timeout this presenter already caused once).
             'duplicate_candidates' => $duplicateCandidates,
+            // Old file numbers, Quick Search only (FileLocationResolver::resolveForSearch):
+            // the number searched when it answered with its current file, the files this
+            // number is an old number of, and this file's own old numbers.
+            'searched_old_number' => $result['searched_old_number'] ?? null,
+            'old_number_of'       => $result['old_number_of'] ?? [],
+            'old_file_numbers'    => $result['old_file_numbers'] ?? [],
             'file_tracker_id'  => $result['file_tracker_id'],
             'file_title'       => $displayTitle,
-            'receiving_officer_name' => $tracker->receiving_officer_name ?? null,
+            // Quick Search: once the tracker is closed (logged back in / cancelled) its
+            // receiving officer no longer holds the file, so show none.
+            'receiving_officer_name' => $holderClosed ? null : ($tracker->receiving_officer_name ?? null),
             // Photo of the officer physically holding the file. Behind $withCandidates
             // because only the Quick Search paths render it — the paginated tracker list
             // calls this presenter per row and would turn it into an N+1.
-            'receiving_officer_photo' => $withCandidates
+            'receiving_officer_photo' => $withCandidates && !$holderClosed
                 ? \App\Support\UserPhoto::forIdOrName(
                     $tracker->receiving_officer_id ?? null,
                     $tracker->receiving_officer_name ?? null
@@ -3162,7 +3281,7 @@ HTML;
 
     /**
      * Create a File Request (FR) from web Quick Search and route it to the
-     * SCB Monitors (the mobile-only file searchers) via in-app notification
+     * Registry Monitors (the mobile-only file searchers) via in-app notification
      * + email.
      * POST /create-file-tracker/file-request
      */
@@ -3257,7 +3376,8 @@ HTML;
                 return response()->json([
                     'success'   => false,
                     'duplicate' => true,
-                    'message'   => 'This file has already been requested and sent to SCB.',
+                    'message'   => 'This file has already been requested and sent to the '
+                        . FileSearchRequest::monitorName($existing->deskOrDefault()) . '.',
                     'existing'  => $this->frDuplicatePayload($existing),
                 ], 200);
             }
@@ -3291,11 +3411,12 @@ HTML;
                     'requester_user_id' => $user->id ?? null,
                     'status'            => FileSearchRequest::STATUS_NOT_FOUND,
                     'not_found_type'    => FileSearchRequest::NOT_FOUND_MISSING,
-                    'feedback_note'     => 'File is on the missing files list — referred to the Original Registry.',
+                    'feedback_note'     => 'File is on the Not With KLAES (NWK) list — referred to the Original Registry.',
                     'responded_at'      => now(),
                     'front_desk_acted_at' => now(),
                     'front_desk_acted_by' => $user->id ?? null,
                     'resolved_status'   => FileLocationResolver::STATUS_REFER,
+                    'search_desk'       => FileSearchRequest::deskForFile($request->file_number),
                     'current_location'  => $request->current_location,
                     'receiving_officer' => $receivingOfficer,
                     'requester_office'  => $request->input('requester_office'),
@@ -3310,7 +3431,7 @@ HTML;
                 return response()->json([
                     'success' => true,
                     'data'    => ['request_no' => $fr->request_no, 'id' => $fr->id],
-                    'message' => 'Blind request saved — file is in the missing list. Refer to Original Registry.',
+                    'message' => 'Blind request saved — file is on the Not With KLAES (NWK) list. Refer to Original Registry.',
                 ], 201);
             }
 
@@ -3332,6 +3453,8 @@ HTML;
                 'requester_user_id' => $user->id ?? null,
                 'status'            => FileSearchRequest::STATUS_PENDING,
                 'resolved_status'   => $request->input('resolved_status', FileLocationResolver::STATUS_IN_POOL),
+                // Archive-range files go to the Archive Monitor, the rest to SCB.
+                'search_desk'       => FileSearchRequest::deskForFile($request->file_number),
                 'current_location'  => $request->current_location,
                 'receiving_officer' => $receivingOfficer,
                 'requester_office'  => $request->input('requester_office'),
@@ -3345,11 +3468,15 @@ HTML;
                 'priority'          => FileSearchRequest::priorityFor($isOfs ? $ofsRank : ($officerRank ?: $receivingOfficer)),
             ]);
 
-            $requesterName = $user->name ?? 'A registry user';
+            // Name the officer the request is for (the File Requester picked on the
+            // form), not the clerk who keyed it in.
+            $requesterName = trim((string) $receivingOfficer)
+                ?: ($fr->requester_office ?: ($fr->requester_department ?: ($user->name ?? 'A registry user')));
             $this->notifyScbMonitors($fr, $requesterName);
 
             /*
-             | Acknowledge the request to the officer who raised it.
+             | Acknowledge the request to the officer it was raised for (the
+             | File Requester picked on the form), not the clerk who typed it.
              |
              | Only on this branch. The two earlier returns -- updating an open
              | request, and the missing-file shortcut that is stamped NOT_FOUND
@@ -3357,12 +3484,14 @@ HTML;
              | message promises the request has been "forwarded to our SCB
              | Monitor for onward retrieval" and on those paths it has not.
              */
-            $this->sendFileRequestReceivedSms($fr, $user);
+            $this->sendFileRequestReceivedSms($fr, $request->input('receiving_officer_id'));
 
             return response()->json([
                 'success' => true,
-                'data'    => ['request_no' => $fr->request_no, 'id' => $fr->id],
-                'message' => 'File Request sent to SCB Monitors.',
+                'data'    => ['request_no' => $fr->request_no, 'id' => $fr->id, 'search_desk' => $fr->search_desk],
+                'message' => $fr->deskOrDefault() === FileSearchRequest::DESK_SCB
+                    ? 'File Request sent to Registry Monitors.'
+                    : 'File Request sent to the ' . FileSearchRequest::monitorName($fr->deskOrDefault()) . '.',
             ], 201);
         } catch (Exception $e) {
             Log::error('sendFileRequest failed', ['error' => $e->getMessage()]);
@@ -3414,6 +3543,7 @@ HTML;
             'created_by'           => $createdBy ?: '—',
             'status'               => $fr->status,
             'requested_at'         => optional($fr->created_at)->format('Y-m-d g:i A'),
+            'search_desk'          => $fr->deskOrDefault(),
         ];
     }
 
@@ -3454,17 +3584,14 @@ HTML;
     }
 
     /**
-     * Notify every SCB Monitor (in-app + email) about a new File Request.
+     * Notify the monitors of the request's desk (in-app; email is off): the Archive
+     * Monitor for an archive-range file, the Registry Monitor for everything else.
      */
     protected function notifyScbMonitors(FileSearchRequest $fr, string $requesterName): void
     {
-        // SCB Monitors are users flagged with fr_permissions = 'SCB'
+        // Monitors are users flagged with fr_permissions = 'SCB' / 'ARCHIVE'
         // (set via the Digital File Request Permissions section on the user form).
-        $monitors = User::where('fr_permissions', 'SCB')
-            ->where(function ($q) {
-                $q->whereNull('is_active')->orWhere('is_active', 1);
-            })
-            ->get();
+        $monitors = FileSearchRequest::monitorsFor($fr->deskOrDefault())->get();
 
         foreach ($monitors as $monitor) {
             try {
@@ -3473,22 +3600,30 @@ HTML;
                     'file_search_request',
                     "File Request: {$fr->request_no}",
                     "{$requesterName} requested a physical search for file {$fr->file_number}" .
-                        ($fr->current_location ? " (expected at {$fr->current_location})." : '.'),
+                        ($fr->current_location === null || trim($fr->current_location) === ''
+                            ? '.'
+                            // A file with no indexing row has no shelf to be "expected at"; the
+                            // resolver labels it "Not indexed", so say that plainly instead.
+                            : (strcasecmp(trim($fr->current_location), 'Not indexed') === 0
+                                ? ' (file not yet indexed).'
+                                : " (expected at {$fr->current_location}).")),
                     [
                         'request_id'   => $fr->id,
                         'request_no'   => $fr->request_no,
                         'file_number'  => $fr->file_number,
                         'location'     => $fr->current_location,
                     ],
-                    ['module' => 'file_search_request', 'enabled_email' => true]
+                    ['module' => 'file_search_request', 'enabled_email' => false]
                 );
 
-                if (!empty($monitor->email)) {
+                // File Request emails to Registry Monitors are switched off (2026-10-09, on
+                // request); the monitors still get the in-app notification above.
+                if (self::FILE_REQUEST_EMAILS_ENABLED && !empty($monitor->email)) {
                     \Illuminate\Support\Facades\Mail::to($monitor->email)
                         ->send(new FileSearchRequestIssued($fr, $requesterName));
                 }
             } catch (\Throwable $e) {
-                Log::warning('Failed to notify SCB Monitor of File Request', [
+                Log::warning('Failed to notify Registry Monitor of File Request', [
                     'fr_id' => $fr->id, 'monitor_id' => $monitor->id, 'error' => $e->getMessage(),
                 ]);
             }
@@ -3579,6 +3714,8 @@ HTML;
         // file's timeline always opens where the file actually began.
         $priorMovements = $this->withCommissioningLine($tracker);
         $tracker->setAttribute('prior_movements', $priorMovements);
+        // A "File Commissioning" line for each Move Commissioned File (new number).
+        $tracker->setAttribute('recommissioning_lines', \App\Services\FileNumber\CommissionedFileMoveService::recommissioningLinesFor($tracker->file_number));
 
         // The KANGIS sheet takes its holder from the latest movement entry when the
         // tracker-level officer is blank, so those officers need photos too, and the
@@ -3640,6 +3777,9 @@ HTML;
         // sheet shows its temporary "(T)" file when one exists.
         $tracker->setAttribute('mother_file_location', $this->getMotherFileLocation($tracker->file_number));
         $tracker->setAttribute('temp_file_location', $this->getTempFileLocation($tracker->file_number));
+        // Block-indexed file (Land Block or KANGIS Block): every file in the block, so one
+        // Tracking Sheet carries the whole group (user, 2026-11-17).
+        $tracker->setAttribute('block_group', \App\Services\FileIndexing\BlockTrackingGroup::forTracker($tracker));
 
         // Fetch current resolver location data
         try {
@@ -5524,7 +5664,7 @@ HTML;
         $headings = [
             'tracking_sheet'        => 'KLAES FILE TRACKING SHEET',
             'tracking_confirmation' => 'KLAES FILE TRACKING REQUEST SHEET',
-            'missing'               => 'KLAES MISSING FILE CONFIRMATION SLIP',
+            'missing'               => 'KLAES NOT WITH KLAES (NWK) CONFIRMATION SLIP',
             'refer_registry'        => 'KLAES — REFER TO ORIGINAL REGISTRY',
         ];
 

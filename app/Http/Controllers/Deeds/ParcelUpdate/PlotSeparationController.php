@@ -99,6 +99,8 @@ class PlotSeparationController extends Controller
                 // column existed only the page title knew the difference.
                 'source_module' => \App\Support\ParcelUpdateSource::fromRequest($request),
                 'file_no'        => $request->file_no,
+                // "File Already Decommissioned Before" — read from the records, not chosen.
+                'previously_decommissioned' => app(\App\Services\PlotWorkflowService::class)->decommissionedBeforeAnswer([$request->file_no]),
                 'file_title'     => $request->file_title,
                 'applicant_name' => $request->applicant_name,
                 'num_plots'      => $request->num_plots,
@@ -270,13 +272,15 @@ class PlotSeparationController extends Controller
             'updated_by'     => Auth::id(),
         ]);
 
-        return response()->json(['success' => true, 'message' => 'KAMMA status updated.']);
+        return response()->json(['success' => true, 'message' => 'KAMMA/Physical Planning status updated.']);
     }
 
     public function findByFileNo(string $fileNo): JsonResponse
     {
         $record = PlotSeparationApplication::where('file_no', $fileNo)
             ->where('status', PlotSeparationApplication::STATUS_APPROVED)
+            // A master-deleted approval keeps its status, so it is excluded here.
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
             ->orderByDesc('created_at')
             ->first();
 
@@ -290,6 +294,11 @@ class PlotSeparationController extends Controller
     public function destroy(int $id): JsonResponse
     {
         $record = PlotSeparationApplication::findOrFail($id);
+
+        // Never once anything has been commissioned off it (user, 2026-11-02).
+        if ($why = \App\Services\ParcelUpdateMasterDelete::commissionedReason('separation', $record)) {
+            return response()->json(['success' => false, 'message' => $why . ' It cannot be deleted.'], 403);
+        }
 
         if ($record->status === PlotSeparationApplication::STATUS_APPROVED) {
             return response()->json(['success' => false, 'message' => 'Approved applications cannot be deleted.'], 403);

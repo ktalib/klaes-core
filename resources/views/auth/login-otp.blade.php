@@ -39,7 +39,10 @@
 
         <h1 class="text-2xl font-bold text-gray-900">Enter your sign-in code</h1>
         <p class="mt-2 text-sm leading-relaxed text-gray-600">
-          @if ($channel === 'email' && $maskedEmail)
+          @if ($channel === 'admin')
+            ICT has issued a {{ $codeLength }}-digit sign-in code for your account.
+            Enter the code they gave you.
+          @elseif ($channel === 'email' && $maskedEmail)
             We emailed a {{ $codeLength }}-digit code to
             <span class="font-semibold text-gray-900 whitespace-nowrap">{{ $maskedEmail }}</span>.
           @else
@@ -120,6 +123,15 @@
             </p>
           @endif
         </div>
+
+        {{-- Security-question fallback: shown once the sign-in has waited long enough (SecurityQuestionService). --}}
+        @if (!is_null($questionsOpenIn))
+          <div id="questionsFallback" data-seconds="{{ $questionsOpenIn }}"
+               class="mt-4 rounded-lg border border-yellow-200 bg-yellow-50 px-4 py-3 text-sm text-yellow-900 {{ $questionsOpenIn > 0 ? 'hidden' : '' }}">
+            Experiencing network delays?
+            <a href="{{ route('login.questions') }}" class="font-semibold underline hover:text-yellow-700">Click here to verify your identity using your security questions.</a>
+          </div>
+        @endif
 
         <form action="{{ route('login.otp.cancel') }}" method="post" class="mt-5 text-center">
           @csrf
@@ -263,6 +275,13 @@
         setTimeout(resendTick, 1000);
       }
       resendTick();
+
+      // Reveal the security-question fallback when its wait is over.
+      var fallback = document.getElementById('questionsFallback');
+      var fallbackWait = fallback ? (parseInt(fallback.getAttribute('data-seconds'), 10) || 0) : 0;
+      if (fallback && fallbackWait > 0) {
+        setTimeout(function () { fallback.classList.remove('hidden'); }, fallbackWait * 1000);
+      }
     });
   </script>
 </body>

@@ -907,7 +907,7 @@
                                 @include('user.partials.dfr-permissions-modal', [
                                     'mode' => 'create',
                                     'dfrPerms' => [],
-                                    'frScb' => false,
+                                    'frDesk' => null,
                                 ])
                             </div>
 

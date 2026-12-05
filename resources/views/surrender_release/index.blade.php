@@ -9,6 +9,7 @@
     
     <div class="p-6 space-y-6">
         {{-- ① Statistics Cards --}}
+        @if (! in_array(request('url'), ['cadastral', 'survey'], true)) {{-- no dashboard cards from the Cadastral sidebar (user, 2026-10-18) --}}
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
 
             {{-- Daily Combined --}}
@@ -77,6 +78,7 @@
             </div>
 
         </div>
+        @endif
 
         {{-- ② Data Table Card --}}
         <div class="bg-white rounded-3xl border border-slate-200 shadow-xl">
@@ -109,7 +111,9 @@
                                 <th class="px-4 py-4">Created By</th>
                                 <th class="px-4 py-4">Date Captured</th>
                                 <th class="px-4 py-4 text-center">Source</th>
+                                @if(empty($readOnly))
                                 <th class="px-4 py-4 text-center rounded-tr-xl">Actions</th>
+                                @endif
                             </tr>
                         </thead>
                     </table>
@@ -945,8 +949,11 @@ $(function() {
                     else if (data === 'File History Staging') cls = 'source-fhs';
                     return `<span class="source-badge ${cls}">${data}</span>`;
                 }
-            },
-            {
+            }
+            {{-- Left out entirely when opened from Cadastral > Other Departments (?url=cadastral):
+                 table only. Not visible:false, because table-columns.js forces "Actions" back on. --}}
+            @if(empty($readOnly))
+            ,{
                 data: 'id',
                 name: 'id',
                 orderable: false,
@@ -960,6 +967,7 @@ $(function() {
                             </button>`;
                 }
             }
+            @endif
         ],
         pageLength: 25,
         order: [[8, 'desc']],

@@ -27,10 +27,10 @@ class ConversionPlanningRecommendationController extends Controller
         $statsBaseQuery = DB::connection('sqlsrv')
             ->table('joint_site_inspection_reports as jsi')
             ->whereNull('jsi.sub_application_id')
+            // Same scope as getData(): Conversion files only, never direct (RES-) files.
             ->where(function ($q) {
                 $q->where('jsi.source', 'Conversion Applications')
-                    ->orWhere('jsi.file_number', 'LIKE', 'CON-%')
-                    ->orWhere('jsi.file_number', 'LIKE', 'RES-%');
+                    ->orWhere('jsi.file_number', 'LIKE', 'CON-%');
             });
 
         $stats = [
@@ -107,6 +107,7 @@ class ConversionPlanningRecommendationController extends Controller
             ->table('jsi_lut_reservations')
             ->select('id', 'name')
             ->where('is_active', 1)
+            ->orderByRaw("CASE WHEN UPPER(LTRIM(RTRIM(name))) IN ('OTHER', 'OTHERS') THEN 1 ELSE 0 END") // OTHER last
             ->orderBy('name')
             ->get();
         $user = Auth::user();
@@ -158,6 +159,10 @@ class ConversionPlanningRecommendationController extends Controller
                 'jsi.applied_land_use',
                 'jsi.prevailing_land_use',
                 'jsi.existing_site_area',
+                'jsi.has_extension',
+                'jsi.extension_site_length',
+                'jsi.extension_site_width',
+                'jsi.extension_site_area',
                 'jsi.recommended_site_area',
                 'jsi.is_approved',
                 'jsi.approved_by',
@@ -199,6 +204,9 @@ class ConversionPlanningRecommendationController extends Controller
         $query = DB::connection('sqlsrv')
             ->table('joint_site_inspection_reports as jsi')
             ->leftJoin('file_indexings as fi', 'fi.file_number', '=', 'jsi.file_number')
+            // Updated By (Kunle, 2026-11-15): updated_by holds the user id.
+            ->leftJoin('users as upd_user', 'upd_user.id', '=', 'jsi.updated_by')
+            ->leftJoin('users as crt_user', 'crt_user.id', '=', 'jsi.created_by')
             ->select([
                 'jsi.id as jsi_report_id',
                 'jsi.application_id',
@@ -213,6 +221,8 @@ class ConversionPlanningRecommendationController extends Controller
                 'jsi.inspection_date',
                 'jsi.inspection_officer',
                 'jsi.existing_site_area',
+                'jsi.has_extension',
+                'jsi.extension_site_area',
                 'jsi.recommended_site_area',
                 'jsi.compliance_status',
                 'jsi.purpose',
@@ -228,6 +238,8 @@ class ConversionPlanningRecommendationController extends Controller
                 'jsi.updated_at as jsi_updated_at',
                 'jsi.created_at',
                 'fi.tp_no',
+                DB::raw("NULLIF(LTRIM(RTRIM(CONCAT(COALESCE(upd_user.first_name, ''), ' ', COALESCE(upd_user.last_name, '')))), '') as updated_by_name"),
+                DB::raw("NULLIF(LTRIM(RTRIM(CONCAT(COALESCE(crt_user.first_name, ''), ' ', COALESCE(crt_user.last_name, '')))), '') as created_by_name"),
             ])
             ->whereNull('jsi.sub_application_id')
             ->where($baseWhere);
@@ -327,7 +339,10 @@ class ConversionPlanningRecommendationController extends Controller
             9 => 'jsi.existing_site_area',    // Existing Site Measurement
             10 => 'jsi.compliance_status',    // Compliance
             11 => 'jsi.is_approved',          // JSI Status
-            12 => 'jsi.created_at',           // Created
+            12 => 'crt_user.first_name',      // Created By
+            13 => 'jsi.created_at',           // Date Created
+            14 => 'upd_user.first_name',      // Updated By
+            15 => 'jsi.updated_at',           // Date Updated
         ];
 
         if (isset($sortableColumns[$orderColumnIndex])) {
@@ -349,6 +364,18 @@ class ConversionPlanningRecommendationController extends Controller
 
             // JSI status is only Pending or Approved.
             $jsiStatusCode = $isApproved ? 'approved' : 'pending';
+
+            // Updated By / Date Updated (Kunle, 2026-11-15), the Land FC rule: shown for
+            // any save after creation, even by the same person; N/A only when the stamp
+            // is exactly the creation stamp (to the second), i.e. never edited.
+            $wasUpdated = false;
+            try {
+                $wasUpdated = $file->created_at !== null && $file->jsi_updated_at !== null
+                    && \Carbon\Carbon::parse($file->jsi_updated_at)->startOfSecond()
+                        ->greaterThan(\Carbon\Carbon::parse($file->created_at)->startOfSecond());
+            } catch (\Throwable $e) {
+                $wasUpdated = false;
+            }
             $jsiStatusLabel = $isApproved ? 'Approved' : 'Pending';
 
             return [
@@ -366,6 +393,8 @@ class ConversionPlanningRecommendationController extends Controller
                 'inspection_date'     => $file->inspection_date ?? null,
                 'inspection_officer'  => $file->inspection_officer ?? 'N/A',
                 'existing_site_area'  => $file->existing_site_area,
+                'has_extension'       => $file->has_extension === null ? null : (bool) $file->has_extension,
+                'extension_site_area' => $file->extension_site_area,
                 'recommended_site_area' => $file->recommended_site_area,
                 'compliance_status'   => $file->compliance_status ?? 'N/A',
                 'purpose'             => $file->purpose ?? 'N/A',
@@ -380,6 +409,9 @@ class ConversionPlanningRecommendationController extends Controller
                 'jsi_approved_at'     => $file->jsi_approved_at,
                 'jsi_updated_at'      => $file->jsi_updated_at,
                 'created_at'          => $file->created_at ?? null,
+                'created_by_name'     => $file->created_by_name ?? null,
+                'updated_by_name'     => $wasUpdated ? ($file->updated_by_name ?? null) : null,
+                'updated_at'          => $wasUpdated ? ($file->jsi_updated_at ?? null) : null,
             ];
         });
 
@@ -395,6 +427,71 @@ class ConversionPlanningRecommendationController extends Controller
     /**
      * Print final recommendation for a conversion application.
      */
+    /**
+     * Select2 options for the Conversion JSI File Number dropdown: Conversion (CON-)
+     * files from File Indexing only, searchable. application_id is the matching
+     * fileNumber row's id, the key the conversion approval/print pages look up.
+     */
+    public function jsiFileOptions(Request $request)
+    {
+        $term = trim((string) $request->query('q', ''));
+        $page = max(1, (int) $request->query('page', 1));
+        $perPage = 20;
+
+        $query = DB::connection('sqlsrv')
+            ->table('file_indexings')
+            ->where('file_number', 'LIKE', 'CON-%')
+            ->where(function ($q) {
+                $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
+            });
+
+        if ($term !== '') {
+            $like = '%' . str_replace(['[', '%', '_'], ['[[]', '[%]', '[_]'], strtoupper($term)) . '%';
+            $query->where(function ($q) use ($like) {
+                $q->whereRaw('UPPER(file_number) LIKE ?', [$like])
+                    ->orWhereRaw('UPPER(file_title) LIKE ?', [$like]);
+            });
+        }
+
+        $rows = $query
+            ->orderBy('file_number')
+            ->offset(($page - 1) * $perPage)
+            ->limit($perPage + 1)
+            ->get(['id', 'file_number', 'file_title', 'plot_number', 'district', 'lga', 'location', 'tp_no', 'lpkn_no']);
+
+        $more = $rows->count() > $perPage;
+        $rows = $rows->take($perPage);
+
+        // One file can have several fileNumber rows; take the live one per number.
+        $fileNumberIds = DB::connection('sqlsrv')
+            ->table('fileNumber')
+            ->whereIn('mlsfNo', $rows->pluck('file_number')->filter()->unique()->values()->all())
+            ->where(function ($q) {
+                $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
+            })
+            ->orderBy('id')
+            ->get(['id', 'mlsfNo'])
+            ->groupBy('mlsfNo')
+            ->map(fn ($g) => $g->first()->id);
+
+        $results = $rows->unique('file_number')->map(fn ($r) => [
+            'id' => $r->file_number,
+            'text' => $r->file_number,
+            'file_title' => $r->file_title,
+            'plot_number' => $r->plot_number,
+            'district' => $r->district,
+            'lga' => $r->lga,
+            'location' => $r->location,
+            'lpkn_no' => $r->lpkn_no ?: $r->tp_no,
+            'application_id' => $fileNumberIds[$r->file_number] ?? null,
+        ])->values();
+
+        return response()->json([
+            'results' => $results,
+            'pagination' => ['more' => $more],
+        ]);
+    }
+
     public function printRecommendation($applicationId)
     {
         $report = DB::connection('sqlsrv')
@@ -465,6 +562,22 @@ class ConversionPlanningRecommendationController extends Controller
             $existingMeasurement .= ($existingMeasurement !== '' ? ' | ' : '') . 'Area: ' . number_format((float) $report->existing_site_area, 2) . ' m2';
         }
 
+        // Extension (user, 2026-11-19): printed under Site Measurements once the JSI answers it.
+        $extensionMeasurement = null;
+        if (($report->has_extension ?? null) !== null) {
+            if ((bool) $report->has_extension) {
+                $extensionMeasurement = trim(implode(' x ', array_filter([
+                    $report->extension_site_length ?? null,
+                    $report->extension_site_width ?? null,
+                ], fn ($value) => $value !== null && $value !== '')));
+                if (($report->extension_site_area ?? null) !== null && $report->extension_site_area !== '') {
+                    $extensionMeasurement .= ($extensionMeasurement !== '' ? ' | ' : '') . 'Area: ' . number_format((float) $report->extension_site_area, 2) . ' m2';
+                }
+            } else {
+                $extensionMeasurement = 'No';
+            }
+        }
+
         $recommendedMeasurement = trim(implode(' x ', array_filter([
             $report->recommended_site_length ?? null,
             $report->recommended_site_width ?? null,
@@ -513,6 +626,7 @@ class ConversionPlanningRecommendationController extends Controller
             'location' => $report->location ?? '',
             'purpose' => $resolvedPurpose,
             'siteMeasurements' => $existingMeasurement !== '' ? $existingMeasurement : 'N/A',
+            'extensionSiteMeasurements' => $extensionMeasurement,
             'recommendedSiteMeasurements' => $recommendedMeasurement !== '' ? $recommendedMeasurement : 'N/A',
             'existingRoadReservation' => $resolvedExistingRoadReservation ?? 'N/A',
             'surroundingLandUse' => $resolvedSurroundingLandUse ?? 'N/A',

@@ -14,7 +14,44 @@ class PlotSubdivisionApplication extends Model
     public const STATUS_REJECTED   = 'rejected';
     public const STATUS_COMMISSIONED = 'commissioned';
 
+    /**
+     * Rows that are not a Subdivision of their file: refused ones, and the File Indexing
+     * "Subdivision" ticks (TitleStatusParcelRouter::HIDDEN_STATUS), which the Parcel Update
+     * pages do not list.
+     */
+    public const NOT_A_SUBDIVISION = [self::STATUS_REJECTED, 'hidden'];
+
+    /**
+     * The mother file's live Subdivision, if any: one per file (user, 2026-12-02: "i do not
+     * allow duplicates"). Matched on the file number trimmed and in any case; master-deleted,
+     * rejected and File Indexing rows do not count. $lock holds the match (UPDLOCK, HOLDLOCK)
+     * inside the save's transaction, so two captures at the same moment cannot both pass.
+     */
+    public static function liveFor(?string $fileNo, ?int $exceptId = null, bool $lock = false): ?self
+    {
+        $no = mb_strtoupper(trim((string) $fileNo));
+        if ($no === '') return null;
+
+        return static::query()
+            ->when($lock, fn ($q) => $q->lock('WITH (UPDLOCK, HOLDLOCK)'))
+            ->whereRaw('UPPER(LTRIM(RTRIM(file_no))) = ?', [$no])
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->where(fn ($q) => $q->whereNull('status')->orWhereNotIn('status', self::NOT_A_SUBDIVISION))
+            ->when($exceptId, fn ($q) => $q->where('id', '<>', $exceptId))
+            ->orderBy('id')
+            ->first();
+    }
+
+    /** What the refusal says about the Subdivision already there. */
+    public function duplicateMessage(): string
+    {
+        return sprintf('%s already has a Subdivision application (#%d, %s, %d plots, captured %s). Open that one instead of capturing another.',
+            trim((string) $this->file_no), $this->id, $this->status ?: 'pending', (int) $this->num_plots,
+            $this->created_at ? \Illuminate\Support\Carbon::parse($this->created_at)->format('d M Y') : 'earlier');
+    }
+
     protected $fillable = [
+        'previously_decommissioned',
         'source_module',
         'file_no',
         'file_title',

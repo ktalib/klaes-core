@@ -126,21 +126,22 @@ class ConversionBettermentService
      * @param  string $category      Land-use category for rate lookup
      * @param  float  $totalArea     Total site area in m²
      * @param  int|null $applicationId
+     * @param  string $billingSource    billing.source of this application type
+     * @param  string|null $reportTable  table holding the existing-structure entry, if any
      * @return array  ['success','bill','calculation']
      */
-    public function generateBill(int $jsiReportId, string $fileNumber, string $category, float $totalArea, ?int $applicationId = null): array
+    public function generateBill(
+        int $jsiReportId,
+        string $fileNumber,
+        string $category,
+        float $totalArea,
+        ?int $applicationId = null,
+        string $billingSource = 'PP_BETTERMENT_BILL',
+        ?string $reportTable = 'joint_site_inspection_reports'
+    ): array
     {
         try {
-            $calc = $this->calculate($category, $totalArea);
-
-            $existingStructureMeta = $this->resolveExistingStructureCharge($jsiReportId);
-            $calc['base_total_fee'] = (float) $calc['total_fee'];
-            $calc['existing_structure_rate'] = self::EXISTING_STRUCTURE_RATE;
-            $calc['has_existing_structure'] = $existingStructureMeta['has_existing_structure'];
-            $calc['existing_structure_dimensions'] = $existingStructureMeta['dimensions'];
-            $calc['existing_structure_volume'] = $existingStructureMeta['volume'];
-            $calc['existing_structure_charge'] = $existingStructureMeta['charge'];
-            $calc['total_fee'] = (float) $calc['total_fee'] + $existingStructureMeta['charge'];
+            $calc = $this->calculateForReport($category, $totalArea, $jsiReportId, $reportTable);
 
             if (isset($calc['error'])) {
                 return ['success' => false, 'message' => $calc['error']];
@@ -149,9 +150,14 @@ class ConversionBettermentService
             // Check for existing bill
             $existing = DB::connection('sqlsrv')
                 ->table('billing')
-                ->where('source', 'PP_BETTERMENT_BILL')
+                ->where('source', $billingSource)
                 ->where('source_id', (string) $jsiReportId)
                 ->first();
+
+            // A receipted bill is settled history: regenerating would reset it to Pending.
+            if ($existing && !empty($existing->Betterment_receipt)) {
+                return ['success' => false, 'message' => 'This bill already has a receipt and cannot be regenerated.'];
+            }
 
             $refId = $existing->ref_id ?? $this->generateRefId();
             $now = now();
@@ -163,7 +169,7 @@ class ConversionBettermentService
                 'property_value' => (string) $totalArea,
                 'betterment_rate' => (string) $calc['rate_per_extra_sqm'],
                 'ref_id' => $refId,
-                'source' => 'PP_BETTERMENT_BILL',
+                'source' => $billingSource,
                 'source_id' => (string) $jsiReportId,
                 'Payment_Status' => 'Pending',
                 'updated_at' => $now,
@@ -205,7 +211,42 @@ class ConversionBettermentService
         }
     }
 
-    protected function resolveExistingStructureCharge(int $jsiReportId): array
+    /**
+     * The land-use fee of one inspection report: what Calculate shows and what Generate saves,
+     * so the estimate equals the bill. The existing-structure charge (L x B x H x 7.5) is no
+     * longer added (user, 2026-11-19): the bill is the land-use fee on the Recommended area only.
+     */
+    public function calculateForReport(string $category, float $totalArea, ?int $jsiReportId, ?string $reportTable): array
+    {
+        $calc = $this->calculate($category, $totalArea);
+
+        $calc['base_total_fee'] = (float) $calc['total_fee'];
+        $calc['has_existing_structure'] = false;
+        $calc['existing_structure_charge'] = 0.0;
+
+        return $calc;
+    }
+
+    protected function resolveExistingStructureCharge(int $jsiReportId, ?string $reportTable = 'joint_site_inspection_reports'): array
+    {
+        if ($reportTable === null) {
+            return $this->existingStructureFromEntries(null);
+        }
+
+        $report = DB::connection('sqlsrv')
+            ->table($reportTable)
+            ->select('existing_site_measurement_entries')
+            ->where('id', $jsiReportId)
+            ->first();
+
+        return $this->existingStructureFromEntries($report->existing_site_measurement_entries ?? null);
+    }
+
+    /**
+     * The existing-structure charge recorded in a report's measurement entries (the
+     * __existing_structure__ entry). The bills screen and the bill itself both use this.
+     */
+    public function existingStructureFromEntries($entries): array
     {
         $default = [
             'has_existing_structure' => false,
@@ -214,17 +255,9 @@ class ConversionBettermentService
             'charge' => 0.0,
         ];
 
-        $report = DB::connection('sqlsrv')
-            ->table('joint_site_inspection_reports')
-            ->select('existing_site_measurement_entries')
-            ->where('id', $jsiReportId)
-            ->first();
-
-        if (!$report || !isset($report->existing_site_measurement_entries)) {
+        if ($entries === null) {
             return $default;
         }
-
-        $entries = $report->existing_site_measurement_entries;
 
         if (is_string($entries)) {
             $decoded = json_decode($entries, true);
@@ -256,10 +289,12 @@ class ConversionBettermentService
             return $default;
         }
 
-        $parsed = collect(preg_split('/[xX×]/', $dimensions))
+        $parsed = collect(preg_split('/[xX×]/u', $dimensions))
             ->map(function ($part) {
-                $trimmed = trim((string) $part);
-                return is_numeric($trimmed) ? (float) $trimmed : null;
+                // A unit after the number (6m, 3.8 m, 4.5 metres) is allowed.
+                return preg_match('/^\s*(\d+(?:\.\d+)?|\.\d+)\s*(?:m|mtrs?|metres?|meters?)?\.?\s*$/i', (string) $part, $match)
+                    ? (float) $match[1]
+                    : null;
             })
             ->filter(function ($value) {
                 return $value !== null && $value >= 0;

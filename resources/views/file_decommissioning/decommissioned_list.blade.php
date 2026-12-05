@@ -29,7 +29,9 @@
                 </div> --}}
 
                 <!-- Quick Decommission Toggle -->
-                <div class="px-6 pt-6">
+                {{-- Opened from the Cadastral sidebar (?url=cadastral) the list is view only: the
+                     toggle is hidden (kept in the page for the script), so the form never opens. --}}
+                <div class="px-6 pt-6" @if(in_array(request('url'), ['cadastral', 'survey'], true)) style="display:none" @endif>
                     <button id="toggleQuickDecommission" class="inline-flex items-center px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500">
                         <i data-lucide="plus-circle" class="w-4 h-4 mr-2"></i>
                         Show Quick Decommission
@@ -112,6 +114,7 @@
                 </div>
 
                 <!-- Statistics Section -->
+                @if (! in_array(request('url'), ['cadastral', 'survey'], true)) {{-- no dashboard cards from the Cadastral sidebar (user, 2026-10-18) --}}
                 <div class="px-6 py-6 bg-gray-50 border-b border-gray-200">
                     <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
                         <!-- Total Decommissioned Files Card -->
@@ -160,6 +163,7 @@
                         </div>
                     </div>
                 </div>
+                @endif
 
                 <!-- Search Section -->
                 <div class="px-6 py-6 bg-gray-50 border-b border-gray-200">
@@ -218,6 +222,7 @@
                                     <tr>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">S/N</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">PropID</th>
+                                        <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Reason</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">File No</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Temporary File No</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Related File</th>
@@ -225,7 +230,6 @@
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Commissioning Date</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Decommissioning Date</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Decommissioned By</th>
-                                        <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Reason</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Action</th>
                                     </tr>
                                 </thead>
@@ -247,13 +251,13 @@
                                 <thead class="bg-amber-50 sticky top-0">
                                     <tr>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">S/N</th>
+                                        <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Reason</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">MLPP File No</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Kangis File No</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Temporary File No</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">File Name</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Date</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">By</th>
-                                        <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Reason</th>
                                         <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Action</th>
                                     </tr>
                                 </thead>
@@ -348,6 +352,8 @@
     
     <!-- Include SweetAlert2 -->
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    {{-- Related files open under the row, as on the FC table. --}}
+    <script src="{{ asset('js/related-temp-expand.js') }}?v={{ @filemtime(public_path('js/related-temp-expand.js')) }}"></script>
 
     <style>
         /* Select2 Custom Styling */
@@ -420,7 +426,16 @@
         /* Reason column: truncated cells reveal the full text on hover */
         .reason-truncated {
             cursor: help;
-            border-bottom: 1px dotted #9ca3af;
+        }
+
+        /* The cause as a coloured badge (colours from App\Support\DecommissionCause) */
+        .reason-badge {
+            display: inline-block;
+            padding: 0.125rem 0.5rem;
+            border-radius: 9999px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            white-space: nowrap;
         }
 
         #reasonTooltip {
@@ -514,7 +529,9 @@
                     { data: null, name: 'sn', orderable: false, searchable: false, render: function (data, type, row, meta) {
                         return meta.row + meta.settings._iDisplayStart + 1;
                     } },
+                    // Reason after PropID (user, 2026-10-26).
                     { data: 'prop_id', name: 'prop_id', orderable: false, searchable: false },
+                    { data: 'decommissioning_reason', name: 'decommissioning_reason' },
                     { data: 'file_no', name: 'file_no' },
                     { data: 'temp_file_no', name: 'temp_file_no', orderable: false, searchable: false },
                     { data: 'related_file', name: 'related_file', orderable: false, searchable: false },
@@ -522,14 +539,30 @@
                     { data: 'commissioning_date', name: 'commissioning_date' },
                     { data: 'decommissioning_date', name: 'decommissioning_date' },
                     { data: 'decommissioned_by', name: 'decommissioned_by' },
-                    { data: 'decommissioning_reason', name: 'decommissioning_reason' },
                     { data: 'action', name: 'action', orderable: false, searchable: false }
                 ],
-                order: [[7, 'desc']], // Order by decommissioning_date desc (index shifted by the Temporary File No column)
+                order: [[8, 'desc']], // decommissioning_date (after S/N, PropID, Reason, File No, Temporary File No, Related File, File Name, Commissioning Date)
                 pageLength: 25,
                 responsive: true,
+                createdRow: function (tr, row) {
+                    if (row.rt_file_no) tr.dataset.rtFileno = row.rt_file_no;
+                },
                 drawCallback: function() {
                     lucide.createIcons();
+                    // Related files collapsible under the row, as on the FC table: a chevron
+                    // at the start of the row, the list (with title, location, plot) under it.
+                    if (window.RelatedTempExpand) {
+                        this.api().rows({ page: 'current' }).every(function () {
+                            const row = this.data();
+                            if (!row || !row.rt_file_no) return;
+                            window.RelatedTempExpand.prime(
+                                row.rt_file_no,
+                                (row.related_files || []).map(function (no) { return { file_number: String(no).trim(), file_title: null }; }),
+                                []
+                            );
+                        });
+                        window.RelatedTempExpand.scan(this.api().table().body());
+                    }
                 }
             });
 
@@ -545,16 +578,16 @@
                     { data: null, name: 'sn', orderable: false, searchable: false, render: function (data, type, row, meta) {
                         return meta.row + meta.settings._iDisplayStart + 1;
                     } },
+                    { data: 'decommissioning_reason', name: 'decommissioning_reason' },
                     { data: 'mls_file_no', name: 'mls_file_no' },
                     { data: 'kangis_file_no', name: 'kangis_file_no' },
                     { data: 'temp_file_no', name: 'temp_file_no', orderable: false, searchable: false },
                     { data: 'file_name', name: 'file_name' },
                     { data: 'decommissioning_date', name: 'decommissioning_date' },
                     { data: 'decommissioned_by', name: 'decommissioned_by' },
-                    { data: 'decommissioning_reason', name: 'decommissioning_reason' },
                     { data: 'action', name: 'action', orderable: false, searchable: false }
                 ],
-                order: [[5, 'desc']], // decommissioning_date, shifted by the Temporary File No column
+                order: [[6, 'desc']], // decommissioning_date (after S/N, Reason, MLPP, Kangis, Temporary File No, File Name)
                 pageLength: 10,
                 responsive: true,
                 drawCallback: function() {
@@ -602,10 +635,12 @@
                     $reasonTooltip.hide();
                 });
 
-            // Related File cell: reveal the remaining file numbers when the "+N" pill is clicked
-            $('#decommissionedFilesTable tbody').on('click', '.rel-more', function() {
-                $(this).addClass('hidden');
-                $(this).siblings('.rel-rest').removeClass('hidden');
+            // Related File cell: the "+N · view all" pill opens the row's related files
+            // under it (the same as the chevron at the start of the row).
+            $('#decommissionedFilesTable tbody').on('click', '.rel-expand', function(e) {
+                e.preventDefault();
+                const toggle = $(this).closest('tr').find('.rt-toggle').get(0);
+                if (toggle) toggle.click();
             });
 
             // Custom search functionality (drives both tables)
@@ -858,4 +893,5 @@
             }
         });
     </script>
+@include('deeds.parcel_update.partials.file_list_modal')
 @endsection

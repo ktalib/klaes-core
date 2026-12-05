@@ -33,6 +33,11 @@ class RouteServiceProvider extends ServiceProvider
                 ->prefix('api')
                 ->group(base_path('routes/api.php'));
 
+            // KLAES-CORE Survey Desktop (2026-11-17): stateless, Sanctum tokens with the desktop-api ability.
+            Route::middleware('api')
+                ->prefix('api/desktop/v1')
+                ->group(base_path('routes/desktop.php'));
+
             Route::middleware(['web', 'XSS'])
                 ->prefix('api/mobile')
                 ->group(function () {
@@ -56,10 +61,18 @@ class RouteServiceProvider extends ServiceProvider
             Route::middleware('web')
                 ->group(base_path('routes/survey_module.php'));
 
+            // GIS bridge (2026-12-03): the Digital Map's endpoints for the KAMMA / KADCA apps' copy of the map, cloned
+            // from survey_module.php (so it must load after it), without the 'web' group: GisBridge signs the user in.
+            Route::group([], base_path('routes/gis_bridge.php'));
+
             // Cadastral Department: registry, reports, charting/index cards,
             // plan & description. Separate from the legacy cadastral.* screens.
             Route::middleware('web')
                 ->group(base_path('routes/cadastral_module.php'));
+
+            // Cadastral Department workflow (config/cadastral_dept.php); desks linked in the Cadastral sidebar.
+            Route::middleware('web')
+                ->group(base_path('routes/cadastral_dept.php'));
 
             Route::middleware('web')
                 ->group(base_path('routes/phs.php'));
@@ -69,6 +82,9 @@ class RouteServiceProvider extends ServiceProvider
 
             Route::middleware('web')
                 ->group(base_path('routes/laas.php'));
+
+            Route::middleware('web')
+                ->group(base_path('routes/surveyor_portal.php'));
 
             Route::middleware('web')
                 ->group(base_path('routes/bills_api.php'));
@@ -87,6 +103,9 @@ class RouteServiceProvider extends ServiceProvider
                 ->group(base_path('routes/tdp.php'));
 
             // PageTyping routes removed — file no longer present
+
+            // Survey's Letter of Grant repeats the Lands routes, so this comes after every route file (CR 03112026 item 10).
+            \App\Support\SurveyLandRoutes::mirror();
         });
     }
 

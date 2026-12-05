@@ -43,8 +43,7 @@ class PlotExtensionController extends Controller
                         ->orWhere('file_no', 'LIKE', "%{$search}%")
                         ->orWhere('land_use', 'LIKE', "%{$search}%")
                         ->orWhere('location', 'LIKE', "%{$search}%")
-                        ->orWhere('plot_no', 'LIKE', "%{$search}%")
-                        ->orWhere('plan_no', 'LIKE', "%{$search}%");
+                        ->orWhere('plot_no', 'LIKE', "%{$search}%");
                 });
             })
             ->orderByDesc('created_at')
@@ -58,6 +57,38 @@ class PlotExtensionController extends Controller
         return view('lands_one_stop_shop.plot_extension', compact(
             'records', 'limit', 'states', 'lgas', 'districts', 'streetNames'
         ));
+    }
+
+    /**
+     * The approved Plot Extension application for a file, for File Commissioning: picking
+     * the file under Extension File links the application, and commissioning marks it
+     * commissioned (MlsFileNoController::generateMlsFileNumber, extension flow).
+     */
+    public function findByFileNo(string $fileNumber): JsonResponse
+    {
+        $record = self::approvedForFile($fileNumber);
+
+        if (!$record) {
+            return response()->json(['success' => false, 'message' => 'No approved Plot Extension application found for this file number.'], 404);
+        }
+
+        return response()->json(['success' => true, 'data' => $record]);
+    }
+
+    /** Newest approved, not deleted, Plot Extension application for this file number. */
+    public static function approvedForFile(?string $fileNumber): ?PlotExtensionApplication
+    {
+        $fileNumber = trim((string) $fileNumber);
+        if ($fileNumber === '') {
+            return null;
+        }
+
+        return PlotExtensionApplication::query()
+            ->whereRaw('UPPER(LTRIM(RTRIM(file_no))) = ?', [mb_strtoupper($fileNumber)])
+            ->where('status', PlotExtensionApplication::STATUS_APPROVED)
+            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))
+            ->orderByDesc('created_at')
+            ->first();
     }
 
     public function show(int $id): JsonResponse
@@ -89,6 +120,9 @@ class PlotExtensionController extends Controller
         // Which sidebar raised this. Both open the same register, and until this
         // column existed only the page title knew the difference.
         $data['source_module'] = \App\Support\ParcelUpdateSource::fromRequest($request);
+        // "File Already Decommissioned Before" — read from the records, not chosen.
+        $data['previously_decommissioned'] = app(\App\Services\PlotWorkflowService::class)
+            ->decommissionedBeforeAnswer([$data['file_no'] ?? null]);
 
         $record = PlotExtensionApplication::create($data);
 
@@ -122,6 +156,9 @@ class PlotExtensionController extends Controller
     public function update(Request $request, int $id): JsonResponse
     {
         $record = PlotExtensionApplication::findOrFail($id);
+        if ($refusal = $this->blocked($record, 'edit')) {
+            return $refusal;
+        }
 
         $validator = Validator::make($request->all(), $this->rules());
 
@@ -135,6 +172,8 @@ class PlotExtensionController extends Controller
 
         $data = $validator->validated();
         $data['updated_by'] = Auth::id();
+        $data['previously_decommissioned'] = app(\App\Services\PlotWorkflowService::class)
+            ->decommissionedBeforeAnswer([$data['file_no'] ?? $record->file_no]);
 
         $record->update($data);
 
@@ -149,8 +188,8 @@ class PlotExtensionController extends Controller
     {
         $record = PlotExtensionApplication::findOrFail($id);
         
-        if ($record->status === PlotExtensionApplication::STATUS_APPROVED) {
-            return response()->json(['success' => false, 'message' => 'Approved applications cannot be deleted.'], 403);
+        if ($refusal = $this->blocked($record, 'delete', 403)) {
+            return $refusal;
         }
 
         $record->update([
@@ -168,6 +207,9 @@ class PlotExtensionController extends Controller
     public function approve(int $id): JsonResponse
     {
         $record = PlotExtensionApplication::findOrFail($id);
+        if ($refusal = $this->blocked($record, 'decision')) {
+            return $refusal;
+        }
 
         $record->update([
             'status' => PlotExtensionApplication::STATUS_APPROVED,
@@ -190,6 +232,9 @@ class PlotExtensionController extends Controller
     public function reject(Request $request, int $id): JsonResponse
     {
         $record = PlotExtensionApplication::findOrFail($id);
+        if ($refusal = $this->blocked($record, 'decision')) {
+            return $refusal;
+        }
 
         $reason = trim((string) $request->input('reason', ''));
 
@@ -205,6 +250,9 @@ class PlotExtensionController extends Controller
     public function generateApplication(int $id): JsonResponse
     {
         $record = PlotExtensionApplication::findOrFail($id);
+        if ($refusal = $this->blocked($record, 'generate-application')) {
+            return $refusal;
+        }
         $record->update([
             'application_generated_at' => now(),
             'updated_by' => Auth::id(),
@@ -230,11 +278,8 @@ class PlotExtensionController extends Controller
     {
         $record = PlotExtensionApplication::findOrFail($id);
 
-        if (!MasterJsiGate::clearedFor($record, 'extension')) {
-            return response()->json([
-                'success' => false,
-                'message' => 'An approved Master JSI is required before the recommendation can be generated.',
-            ], 422);
+        if ($refusal = $this->blocked($record, 'generate-recommendation')) {
+            return $refusal;
         }
 
         $record->update([
@@ -255,6 +300,9 @@ class PlotExtensionController extends Controller
     public function updateKnupda(Request $request, int $id): JsonResponse
     {
         $record = PlotExtensionApplication::findOrFail($id);
+        if ($refusal = $this->blocked($record, 'kamma')) {
+            return $refusal;
+        }
         $record->update([
             'land_value' => $request->input('land_value'),
             'knupda_fee' => $request->input('knupda_fee'),
@@ -262,7 +310,21 @@ class PlotExtensionController extends Controller
             'knupda_remarks' => $request->input('knupda_remarks'),
             'updated_by' => Auth::id(),
         ]);
-        return response()->json(['success' => true, 'message' => 'KAMMA status updated.']);
+        return response()->json(['success' => true, 'message' => 'KAMMA/Physical Planning status updated.']);
+    }
+
+    /**
+     * The same step rules the row menu uses (App\Support\PlotExtensionWorkflow), so an
+     * action the menu shows disabled cannot be reached by calling the endpoint.
+     */
+    private function blocked(PlotExtensionApplication $record, string $action, int $status = 422): ?JsonResponse
+    {
+        $reason = \App\Support\PlotExtensionWorkflow::blockers(
+            $record,
+            MasterJsiGate::clearedFor($record, 'extension')
+        )[$action] ?? null;
+
+        return $reason ? response()->json(['success' => false, 'message' => $reason], $status) : null;
     }
 
     private function rules(): array

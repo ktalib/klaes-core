@@ -21,6 +21,13 @@
     </div>
 
     <div class="pl-4 mt-1 space-y-0.5 hidden" data-content="sectionalTitling">
+      {{-- Dashboard (KLAES sidebar outline, 2026-11-10): App\Services\ModuleDashboards. Commented out for now (user, 2026-11-10). --}}
+      {{--
+      <a href="{{ route('module-dashboard.show', 'sectional_titling') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('module-dashboard.show') && request()->route('module') === 'sectional_titling' ? 'active' : '' }}">
+        <i data-lucide="layout-dashboard" class="h-4 w-4 text-blue-500"></i>
+        <span>Dashboard</span>
+      </a>
+      --}}
       @if($hasRole('ST - Overview'))
         <a href="{{ route('sectionaltitling.index') }}"
           class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('sectionaltitling.index') ? 'active' : '' }}">
@@ -115,7 +122,7 @@
             <span>Payments</span>
           </a>
           <a href="{{route('programmes.payments')}}?url=report"
-            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.payments') && request()->query('url') === 'report' ? 'active' : '' }}">
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('programmes.payments') && request()->query('url') === 'report' && !request()->query('source') ? 'active' : '' }}">
             <i data-lucide="file-bar-chart" class="h-3.5 w-3.5 text-blue-400"></i>
             <span>Payments Report</span>
           </a>
@@ -390,6 +397,12 @@
         </div>
 
         <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="stGis">
+          {{-- ST's own GIS map (Change Request 02122026 item 9): the KLAES Digital Map on the ST dataset. --}}
+          <a href="{{ route('survey-module.tools.digital-map') }}?url=st"
+            class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 text-black {{ request()->routeIs('survey-module.tools.digital-map') && request('url') === 'st' ? 'active' : '' }}">
+            <i data-lucide="map" class="h-3.5 w-3.5 text-blue-500"></i>
+            <span>Digital Map</span>
+          </a>
           <a href="{{route('gis.index')}}"
             class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 text-black {{ request()->routeIs('gis.index') ? 'active' : '' }}">
             <i data-lucide="database" class="h-3.5 w-3.5 text-blue-500"></i>

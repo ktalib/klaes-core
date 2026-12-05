@@ -39,6 +39,13 @@ return [
         'dateLabel' => 'Date generated',
         'statusOptions' => ['' => 'All print statuses', 'printed' => 'Printed', 'unprinted' => 'Unprinted'],
     ],
+    // Legal Search Reports (user, 2026-12-02): every logged search, Official or Commercial.
+    'legal-search' => [
+        'title' => 'Legal Search', 'department' => 'Deeds Department',
+        'dateLabel' => 'Date searched',
+        'statusOptions' => ['' => 'All search types', 'Official' => 'Official', 'Commercial' => 'Commercial'],
+        'statusLabel' => 'Search type',
+    ],
     'sltr-rofo' => [
         'title' => 'SLTR RofO', 'department' => 'SLTR Department',
         'dateLabel' => 'Date generated',

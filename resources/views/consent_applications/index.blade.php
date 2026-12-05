@@ -99,6 +99,17 @@
                                                 </span>
                                             @endif
                                         </button>
+                                        {{-- Registration particulars under the File Number, once an instrument is registered on this
+                                             consent; teal, a colour no consent-type badge uses (user, 2026-11-02). --}}
+                                        @if(!empty($registrations[$app->id] ?? null))
+                                            <div class="mt-1 text-[11px] font-bold whitespace-nowrap" style="color:#0f766e;"
+                                                title="Registered as {{ $registrations[$app->id]->instrument_type }}">
+                                                Reg: <span class="font-mono">{{ $registrations[$app->id]->registration_number }}</span>
+                                                @if($regDate = \App\Services\DeedsRegistrationLookup::regDate($registrations[$app->id]))
+                                                    <div>Reg Date: {{ $regDate }}</div>
+                                                @endif
+                                            </div>
+                                        @endif
                                     </td>
                                     <td class="px-6 py-4">
                                         @php
@@ -197,21 +208,15 @@
                                                         <!-- Edit Action -->
                                                         <div class="px-4 py-2 text-[10px] font-bold text-slate-400 uppercase tracking-widest border-b border-slate-50 mb-1">Actions</div>
                                                         
-                                                        @if($app->print_count == 0)
-                                                            <button type="button" 
-                                                                class="edit-consent-btn flex items-center gap-3 w-full px-4 py-2.5 text-xs text-amber-600 hover:bg-amber-50 transition font-bold" 
-                                                                @click="open = false"
-                                                                data-id="{{ $app->id }}"
-                                                                data-app="{{ json_encode($app) }}">
-                                                                <i data-lucide="edit-3" class="h-4 w-4"></i>
-                                                                <span>Edit Application</span>
-                                                            </button>
-                                                        @else
-                                                            <div class="flex items-center gap-3 w-full px-4 py-2.5 text-xs text-slate-300 cursor-not-allowed font-bold" title="Cannot edit after printing">
-                                                                <i data-lucide="lock" class="h-4 w-4"></i>
-                                                                <span>Edit</span>
-                                                            </div>
-                                                        @endif
+                                                        {{-- Editable after printing too: the next print carries the edit. --}}
+                                                        <button type="button"
+                                                            class="edit-consent-btn flex items-center gap-3 w-full px-4 py-2.5 text-xs text-amber-600 hover:bg-amber-50 transition font-bold"
+                                                            @click="open = false"
+                                                            data-id="{{ $app->id }}"
+                                                            data-app="{{ json_encode($app) }}">
+                                                            <i data-lucide="edit-3" class="h-4 w-4"></i>
+                                                            <span>Edit Application</span>
+                                                        </button>
                                                         {{-- A consent captured before transaction types has none,
                                                              so Print first asks for one (with the consent type and
                                                              percentages), saves it, then opens the letter. See

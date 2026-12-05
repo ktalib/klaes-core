@@ -10,6 +10,12 @@
         ['key' => null, 'label' => __('Work Days'), 'class' => 'text-center'],
         ['key' => null, 'label' => __('Man Hours'), 'class' => 'text-center'],
         ['key' => 'staff_type', 'label' => __('Staff Type'), 'class' => 'text-center'],
+        // Who created / last edited the account (Kunle, 2026-11-15). Accounts made
+        // before the columns existed have no creator on record and read N/A.
+        ['key' => null, 'label' => __('Created By'), 'class' => ''],
+        ['key' => 'created_at', 'label' => __('Date Created'), 'class' => ''],
+        ['key' => null, 'label' => __('Updated By'), 'class' => ''],
+        ['key' => 'details_updated_at', 'label' => __('Date Updated'), 'class' => ''],
         ['key' => null, 'label' => __('User Actions'), 'class' => ''],
         ['key' => null, 'label' => __('Actions'), 'class' => ''],
     ];
@@ -28,6 +34,8 @@
                             <a href="{{ route('users.index', [
                                 'tab' => $activeTab,
                                 'search' => $search,
+                                'department' => ($departmentId ?? 0) ?: null,
+                                'unit' => ($unit ?? '') !== '' ? $unit : null,
                                 'per_page' => $perPage,
                                 'sort' => $column['key'],
                                 'dir' => $nextDirection,
@@ -55,6 +63,14 @@
             </tr>
         </thead>
         <tbody>
+            @php
+                // One lookup for the names behind Created By / Updated By on this page.
+                $stampIds = collect(method_exists($users, 'items') ? $users->items() : $users)
+                    ->flatMap(fn ($u) => [$u->created_by ?? null, $u->updated_by ?? null])->filter()->unique()->values();
+                $stampNames = $stampIds->isEmpty() ? collect() : \App\Models\User::whereIn('id', $stampIds)->get(['id', 'first_name', 'last_name'])
+                    ->mapWithKeys(fn ($u) => [$u->id => trim($u->first_name . ' ' . $u->last_name)]);
+                $stampNa = '<span class="text-sm text-gray-400">' . e(__('N/A')) . '</span>';
+            @endphp
             @forelse ($users as $user)
                 <tr class="table-row">
                     <td class="px-6 py-5 whitespace-nowrap">
@@ -198,6 +214,18 @@
                             <span class="text-sm text-gray-400">{{ __('N/A') }}</span>
                         @endif
                     </td>
+                    <td class="px-6 py-5 whitespace-nowrap text-sm text-gray-700">
+                        {!! !empty($user->created_by) && isset($stampNames[$user->created_by]) ? e(strtoupper($stampNames[$user->created_by])) : $stampNa !!}
+                    </td>
+                    <td class="px-6 py-5 whitespace-nowrap text-sm text-gray-700">
+                        {!! $user->created_at ? e($user->created_at->format('d M Y, h:i A')) : $stampNa !!}
+                    </td>
+                    <td class="px-6 py-5 whitespace-nowrap text-sm text-gray-700">
+                        {!! !empty($user->updated_by) && isset($stampNames[$user->updated_by]) ? e(strtoupper($stampNames[$user->updated_by])) : $stampNa !!}
+                    </td>
+                    <td class="px-6 py-5 whitespace-nowrap text-sm text-gray-700">
+                        {!! !empty($user->details_updated_at) ? e(\Carbon\Carbon::parse($user->details_updated_at)->format('d M Y, h:i A')) : $stampNa !!}
+                    </td>
                     <td class="px-6 py-5 whitespace-nowrap">
                         @if(!empty($user->user_actions))
                             @php
@@ -274,7 +302,7 @@
                                         @if(auth()->user()?->isSuperAdmin() && (int) $user->id !== (int) auth()->id() && (int) ($user->is_active ?? 1) === 1)
                                         <form method="POST" action="{{ route('impersonate.take', $user->id) }}">
                                             @csrf
-                                            <button type="submit" class="confirm_dialog flex items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors" data-dialog-title="{{ __('Sign in as this user?') }}" data-dialog-text="{{ __('You will see the system as :name until you return to your own account. Anything you do will be recorded against them.', ['name' => $user->name]) }}" data-dialog-confirm="{{ __('Yes, sign in as them') }}" data-dialog-variant="warning" @click="open = false">
+                                            <button type="submit" class="confirm_dialog flex items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors" data-dialog-title="{{ __('Sign in as this user?') }}" data-dialog-text="{{ __('You will see the system as :name until you return to your own account. Anything you do will be recorded against them.', ['name' => $user->name]) }}" data-dialog-confirm="{{ __('Yes, sign in as :name', ['name' => $user->name]) }}" data-dialog-variant="warning" @click="open = false">
                                                 <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-2 text-blue-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
                                                 </svg>
@@ -282,6 +310,21 @@
                                             </button>
                                         </form>
                                         @endif
+
+                                        {{-- Generate OTP: a sign-in code the admin reads to the officer when
+                                             the SMS or email has not arrived. Same gate as Suspend. --}}
+                                        @canDo('User Account', 'edit')
+                                        @if((int) $user->id !== (int) auth()->id() && (int) ($user->is_active ?? 1) === 1)
+                                        <button type="button" class="generate-login-otp flex items-center w-full px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 transition-colors"
+                                            data-url="{{ route('users.login-otp', $user->id) }}"
+                                            data-name="{{ $user->name }}" @click="open = false">
+                                            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-2 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+                                            </svg>
+                                            {{ __('Generate OTP') }}
+                                        </button>
+                                        @endif
+                                        @endcanDo
 
                                         {{-- Suspending is an edit, not a delete: the account stays, it just
                                              loses access. Deleting a user is gated separately below. --}}
@@ -331,7 +374,7 @@
                 </tr>
             @empty
                 <tr>
-                    <td colspan="11" class="px-6 py-12 text-center">
+                    <td colspan="15" class="px-6 py-12 text-center">
                         <div class="flex flex-col items-center justify-center space-y-3">
                             <svg class="w-12 h-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197m13.5-9a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z"/>

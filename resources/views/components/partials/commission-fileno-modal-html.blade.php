@@ -74,6 +74,7 @@
                                 <span class="text-xs font-semibold text-gray-500 uppercase tracking-wide">File Type</span>
                             </div> --}}
                             <div class="grid grid-cols-2 xl:grid-cols-3 gap-2">
+                                {{-- Temporary, Extension and Miscellaneous are off for now (user, 2026-11-06).
                                 <label class="inline-flex items-center px-2.5 py-1.5 rounded-md border border-gray-300 bg-white cursor-pointer hover:bg-gray-50 transition-colors">
                                     <input type="radio" name="quick_file_option" value="temporary"
                                            class="w-4 h-4 text-blue-600 border-gray-300 focus:ring-blue-500"
@@ -93,8 +94,18 @@
                                            class="w-4 h-4 text-blue-600 border-gray-300 focus:ring-blue-500"
                                            x-model="fileOption" @change="updateFileOption()">
                                     <span class="ml-2 text-[11px] font-medium text-gray-700">Miscellaneous</span>
+                                </label> --}}
+
+                                {{-- Not bound to fileOption: it numbers as a normal file. See applyFileTypeWorkflow.
+                                     The only radio here, so a second click is what turns it off. --}}
+                                <label class="inline-flex items-center px-2.5 py-1.5 rounded-md border border-gray-300 bg-white cursor-pointer hover:bg-gray-50 transition-colors">
+                                    <input type="radio" name="quick_file_option" value="loss_of_document"
+                                           class="w-4 h-4 text-blue-600 border-gray-300 focus:ring-blue-500"
+                                           :checked="lossOfDocument" @click="if (lossOfDocument) applyFileTypeWorkflow('')" @change="applyFileTypeWorkflow('loss_of_document')">
+                                    <span class="ml-2 text-[11px] font-medium text-gray-700">Loss of Document (OP)</span>
                                 </label>
                             </div>
+                            <input type="hidden" name="loss_of_document" :value="lossOfDocument ? 1 : 0">
                         </div>
                     </div>
 
@@ -497,7 +508,7 @@
                                     <label for="generateEmail" class="block text-xs font-medium text-gray-600 mb-1">
                                         Email of Applicant <span class="text-gray-400 font-normal">(optional)</span>
                                     </label>
-                                    <input type="email" id="generateEmail" name="email" maxlength="150"
+                                    <input type="email" id="generateEmail" name="email" x-model="email" maxlength="150"
                                            autocomplete="off"
                                            class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                                            placeholder="e.g. name@example.com">
@@ -506,9 +517,9 @@
                                 {{-- Passport photograph — same control as the MLS File Number Generator
                                      card (generate_fileno/mlsfno.blade.php). Individual customers only:
                                      a Corporate, Multiple or Government file has no single applicant to
-                                     photograph, so it is hidden and never validated for those. A subdivision
-                                     batch can also carry one shared applicant passport; it is filed against
-                                     every generated child file. The image is filed into the new
+                                     photograph, so it is hidden and never validated for those. In a batch each
+                                     entry carries its own passport (entries with the same File Title share
+                                     one); see batchEntryPassportFiles in mls_js. The image is filed into the new
                                      file number's EDMS scan folder by storeCommissioningPassport() and
                                      lands on the Change of Ownership application row, which renders it.
 
@@ -518,20 +529,28 @@
                                      not ask for one. --}}
                                 @if($commissionModalShowPassport ?? false)
                                 <div x-show="customerType === 'Individual'" x-transition>
+                                    {{-- VIP and other files without a photo (user, 2026-11-18): the passport is asked for only on Yes. --}}
+                                    <p class="block text-xs font-medium text-gray-600 mb-1">Has Passport? <span class="text-red-500">*</span></p>
+                                    <div class="flex items-center gap-4 mb-2 text-xs text-gray-700" id="passportAvailableGroup">
+                                        <label class="inline-flex items-center gap-1"><input type="radio" name="passport_available" value="yes" :checked="passportAvailable === 'yes'" @change="setPassportAvailable('yes')"> Yes</label>
+                                        <label class="inline-flex items-center gap-1"><input type="radio" name="passport_available" value="no" :checked="passportAvailable === 'no'" @change="setPassportAvailable('no')"> No</label>
+                                    </div>
+                                    <div x-show="passportAvailable === 'yes'">
                                     <label for="generatePassport" class="block text-xs font-medium text-gray-600 mb-1">
                                         Upload Passport
                                         <span class="text-red-500">*</span>
                                     </label>
-                                    <p x-show="batchMode" class="mb-1 text-[10px] text-blue-600">The selected passport will be filed against every file generated in this batch.</p>
+                                    <p x-show="batchMode" class="mb-1 text-[10px] text-blue-600">Each file keeps its own passport: choose it on each entry. Entries with the same File Title share one photo.</p>
                                     <input type="file" id="generatePassport" name="passport"
                                            accept="image/jpeg,image/jpg,image/png"
                                            @change="handlePassportChange($event)"
                                            class="w-full text-xs text-gray-600 file:mr-2 file:py-1.5 file:px-3 file:rounded file:border-0 file:text-xs file:font-medium file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 border border-gray-300 rounded-md p-1.5 h-[42px] focus:outline-none focus:ring-2 focus:ring-blue-500"
-                                           :required="!batchMode && customerType === 'Individual' && !passport">
+                                           :required="!batchMode && customerType === 'Individual' && passportAvailable === 'yes' && !passport">
+                                    </div>
                                 </div>
 
                                 {{-- Preview, full width under the picker. --}}
-                                <div x-show="customerType === 'Individual'" x-transition class="col-span-2">
+                                <div x-show="customerType === 'Individual' && passportAvailable === 'yes'" x-transition class="col-span-2">
                                     <label class="block text-xs font-medium text-gray-600 mb-1">
                                         Passport
                                         <span class="text-red-500">*</span>

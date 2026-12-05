@@ -314,6 +314,7 @@ function dcivGenerator(config) {
             land_use_id: '',
             purpose_id: '',
             reason: '',
+            dciv_serial_no: '',
             relatedFiles: [{ file_number: '', secondary_title: '', is_found: false }]
         },
         locationEntries: [],
@@ -324,11 +325,9 @@ function dcivGenerator(config) {
         landUses: config.landUses,
         purposes: config.purposes,
         loadingTrackingId: false,
-        // 'manual' (default) lets the operator type the serial - and pick the year
-        // it belongs to; 'auto' takes whatever dciv_serial_control says is next in
-        // the current year. Manual still opens pre-filled with that same next
-        // serial, so doing nothing is safe.
-        serialMode: 'manual',
+        // 'auto' takes whatever dciv_serial_control says is next in the current year.
+        // 'manual' lets the operator type a serial in a year from dciv_grouping.
+        serialMode: 'auto',
      
         init() {
             this.$watch('batchMode', (val) => {
@@ -375,12 +374,17 @@ function dcivGenerator(config) {
                 // Each prefix has its own initialized years. If the one on screen is not
                 // among the new prefix's, drop back to the current year rather than
                 // leaving the select showing a year it does not offer.
-                if (!this.availableYears.some(y => Number(y.year) === Number(this.formData.year))) {
-                    this.formData.year = config.currentYear;
+                if (this.serialMode === 'manual'
+                    && !this.availableYears.some(y => Number(y.year) === Number(this.formData.year))) {
+                    this.formData.year = this.defaultYear();
                 }
                 this.fetchNextDciv();
             });
             
+            ['formData.re_prefix', 'formData.re_year', 'formData.re_serial'].forEach(k => this.$watch(k, () => {
+                clearTimeout(this._reT); this._reT = setTimeout(() => this.lookupRenumber(), 350);
+            }));
+
             this.fetchNextDciv();
             this.fetchWorldTime();
             setInterval(() => this.fetchWorldTime(), 1000);
@@ -396,16 +400,50 @@ function dcivGenerator(config) {
          * so plainly rather than the year simply not being there.
          */
         get availableYears() {
+            // Include the current year as a manual choice alongside earlier reservoir years.
             const byPrefix = (config.serialYears || {})[this.formData.prefix] || [];
-            const years = byPrefix.length
-                ? byPrefix.slice()
-                : [{ year: Number(config.currentYear), initialized: false }];
+            return byPrefix
+                .filter(y => Number(y.year) <= Number(config.currentYear))
+                .sort((a, b) => Number(b.year) - Number(a.year));
+        },
 
-            if (!years.some(y => Number(y.year) === Number(config.currentYear))) {
-                years.push({ year: Number(config.currentYear), initialized: false });
-            }
+        // Edit (INDEXED FILE): the years a corrected number may be in - the prefix's grouping years before the
+        // current one (the current year is Auto only), latest first; the record's own year is always listed.
+        get renumberYears() {
+            const cur = Number(config.currentYear);
+            const ys = ((config.serialYears || {})[this.formData.re_prefix] || []).map(y => Number(y.year)).filter(y => y < cur);
+            if (this.formData.re_year && !ys.includes(Number(this.formData.re_year))) ys.push(Number(this.formData.re_year));
+            return [...new Set(ys)].sort((a, b) => b - a);
+        },
 
-            return years.sort((a, b) => Number(b.year) - Number(a.year));
+        // The new number's tracking ID, looked up as it is picked (user, 2026-12-04: "the tracking id did not change
+        // after selecting the new file number combo"). Same lookup as the Generate card: the grouping row of that exact
+        // number, unmapped, and not issued already.
+        async lookupRenumber() {
+            const f = this.formData, target = this.renumberTarget;
+            f.re_tracking_id = ''; f.re_status = '';
+            if (!f.number_editable || !target || target === String(f.original_file_number || '').toUpperCase()) return;
+            f.re_status = 'checking';
+            try {
+                const r = await fetch(`${config.availableUrl}?limit=1&prefix=${f.re_prefix}&year=${f.re_year}&serial=${f.re_serial}`);
+                const j = await r.json();
+                if (this.renumberTarget !== target) return;   // the pick changed meanwhile
+                if (j.success && Array.isArray(j.taken) && j.taken.length) f.re_status = 'taken';
+                else if (j.success && j.data && j.data.length) { f.re_tracking_id = j.data[0].tracking_id || ''; f.re_status = 'ok'; }
+                else f.re_status = 'missing';
+            } catch (e) { f.re_status = 'error'; }
+        },
+
+        get renumberTarget() {
+            const f = this.formData;
+            return f.re_prefix && f.re_year && f.re_serial ? `${f.re_prefix}-${f.re_year}-${f.re_serial}` : '';
+        },
+
+        // Manual starts on the latest available year; Auto is always the current year.
+        defaultYear() {
+            return this.serialMode === 'manual' && this.availableYears.length
+                ? String(this.availableYears[0].year)
+                : config.currentYear;
         },
 
         get current() {
@@ -564,6 +602,16 @@ function dcivGenerator(config) {
                 if (data.success) {
                     const rec = data.data;
                     this.formData.full_file_number = rec.full_file_number;
+                    // An INDEXED FILE (Manual) number may be corrected here (user, 2026-12-04).
+                    this.formData.original_file_number = rec.full_file_number;
+                    this.formData.number_editable = !!rec.number_editable;
+                    const mm = /^(DCIV|LPCC)-(\d{4})-(\d+)$/i.exec(String(rec.full_file_number || '').trim());
+                    this.formData.re_prefix = mm ? mm[1].toUpperCase() : 'DCIV';
+                    this.formData.re_year = mm ? mm[2] : String(Number(config.currentYear) - 1);
+                    this.formData.re_serial = mm ? String(Number(mm[3])) : '';
+                    this.formData.original_tracking_id = rec.tracking_id || '';
+                    this.formData.re_tracking_id = '';
+                    this.formData.re_status = '';
                     this.formData.file_title = rec.file_name;
                     this.formData.plot_number = rec.plot_no;
                     this.formData.tp_no = rec.tp_no;
@@ -571,6 +619,7 @@ function dcivGenerator(config) {
                     this.formData.land_use_id = rec.land_use_id;
                     this.formData.purpose_id = rec.purpose_id;
                     this.formData.reason = rec.dciv_reason || '';
+                    this.formData.dciv_serial_no = rec.dciv_serial_no || '';
                     this.formData.tracking_id = rec.tracking_id || '';
                     this.formData.date_created = this.formatDateForInput(rec.commissioning_date || rec.created_at);
                     this.formData.time_created = this.formatTimeForInput(rec.commissioning_time || rec.formatted_time);
@@ -635,6 +684,7 @@ function dcivGenerator(config) {
                 if (data.success) {
                     const rec = data.data;
                     this.formData.full_file_number = rec.full_file_number;
+                    this.formData.number_editable = false;
                     this.formData.file_title = rec.file_name;
                     this.formData.plot_number = rec.plot_no;
                     this.formData.tp_no = rec.tp_no;
@@ -642,6 +692,7 @@ function dcivGenerator(config) {
                     this.formData.land_use_id = rec.land_use_id;
                     this.formData.purpose_id = rec.purpose_id;
                     this.formData.reason = rec.dciv_reason || '';
+                    this.formData.dciv_serial_no = rec.dciv_serial_no || '';
                     this.formData.tracking_id = rec.tracking_id || '';
                     this.formData.date_created = this.formatDateForInput(rec.commissioning_date || rec.created_at);
                     this.formData.time_created = this.formatTimeForInput(rec.commissioning_time || rec.formatted_time);
@@ -687,6 +738,31 @@ function dcivGenerator(config) {
         },
 
         async updateRecord() {
+            // A corrected file number moves the file everywhere: ask first (user, 2026-12-04).
+            const newNo = this.formData.number_editable ? this.renumberTarget : '';
+            const renumber = this.formData.number_editable && newNo !== '' && newNo !== String(this.formData.original_file_number || '').toUpperCase();
+            if (renumber) {
+                if (this.formData.re_status === 'taken' || this.formData.re_status === 'missing') {
+                    Swal.fire('Pick another number', this.formData.re_status === 'taken'
+                        ? `${newNo} is already issued to another file.`
+                        : `${newNo} is not free in the DCIV grouping register.`, 'warning');
+                    return;
+                }
+                if (!/^(DCIV|LPCC)-\d{4}-[1-9]\d*$/.test(newNo)) {
+                    Swal.fire('Check the file number', 'Use DCIV-YEAR-SERIAL or LPCC-YEAR-SERIAL, e.g. LPCC-2012-23 (serial digits only, no leading 0).', 'warning');
+                    return;
+                }
+                const ok = await Swal.fire({
+                    icon: 'question',
+                    title: 'Change the file number?',
+                    html: `<b>${this.formData.original_file_number}</b> becomes <b>${newNo}</b> everywhere it is stored (indexing, file number register, master links, tracking).<br><br>`
+                        + `Tracking ID <b>${this.formData.original_tracking_id || '-'}</b> becomes <b>${this.formData.re_tracking_id || newNo + "'s"}</b>, so print a new label. <b>${this.formData.original_file_number}</b> is freed in the grouping register.`,
+                    showCancelButton: true,
+                    confirmButtonText: 'Yes, change it',
+                    cancelButtonText: 'Cancel',
+                });
+                if (!ok.isConfirmed) return;
+            }
             this.loading = true;
             try {
                 const response = await fetch(`/dciv/generation/${this.editingId}/update`, {
@@ -706,7 +782,9 @@ function dcivGenerator(config) {
                         custom_district: this.formData.custom_district,
                         lga_id: this.formData.lga_id,
                         location: this.location,
-                        reason: this.formData.reason
+                        reason: this.formData.reason,
+                        dciv_serial_no: this.formData.dciv_serial_no,
+                        new_file_number: renumber ? newNo : null
                     })
                 });
 
@@ -716,8 +794,8 @@ function dcivGenerator(config) {
                         icon: 'success',
                         title: 'Updated',
                         text: data.message,
-                        timer: 1500,
-                        showConfirmButton: false
+                        timer: data.renumbered ? undefined : 1500,
+                        showConfirmButton: !!data.renumbered
                     }).then(() => window.location.reload());
                 } else {
                     Swal.fire('Error', data.message || 'Update failed', 'error');
@@ -766,10 +844,8 @@ function dcivGenerator(config) {
         setSerialMode(mode) {
             if (this.serialMode === mode) return;
             this.serialMode = mode;
-            if (mode === 'auto') {
-                this.formData.serial_number = '';
-                this.formData.year = config.currentYear;
-            }
+            this.formData.serial_number = '';
+            this.formData.year = this.defaultYear();
             this.fetchNextDciv();
         },
 
@@ -779,6 +855,17 @@ function dcivGenerator(config) {
             // the new one rather than carried across into a different series.
             this.formData.serial_number = '';
             this.fetchNextDciv();
+        },
+
+        // A serial is digits only and never starts with 0 (user, 2026-11-16): leading
+        // zeros are dropped as they are typed, so "0" alone leaves the field empty.
+        cleanSerial(event) {
+            const raw = String(event.target.value ?? '');
+            const clean = raw.replace(/\D/g, '').replace(/^0+/, '');
+            if (clean !== raw) {
+                event.target.value = clean;
+                this.formData.serial_number = clean;
+            }
         },
 
         onSerialTyped() {
@@ -907,11 +994,12 @@ function dcivGenerator(config) {
 
             // Validate related files if enabled
             if (this.enableRelatedFiles) {
-                const hasIncomplete = this.formData.relatedFiles.some(rf => !rf.file_number || !rf.secondary_title);
+                // Title is optional for related files that are not indexed yet (no title on record).
+                const hasIncomplete = this.formData.relatedFiles.some(rf => !rf.file_number || (rf.is_found && !rf.secondary_title));
                 if (this.formData.relatedFiles.length === 0 || hasIncomplete) {
                     Swal.fire({
                         title: 'Missing Related Files',
-                        text: 'Related Files is enabled. Please fill in all Related File Number and Related File Title fields.',
+                        text: 'Related Files is enabled. Please select a Related File Number for every related file row.',
                         icon: 'warning',
                         confirmButtonColor: '#3b82f6'
                     });
@@ -998,9 +1086,10 @@ function dcivGenerator(config) {
                 land_use_id: '',
                 purpose_id: '',
                 reason: '',
+                dciv_serial_no: '',
                 relatedFiles: [{ file_number: '', secondary_title: '', is_found: false }]
             };
-            this.serialMode = 'manual';
+            this.serialMode = 'auto';
             this.locationEntries = [];
             this.currentEntryIndex = 0;
             this.applyLocationToAll = false;
@@ -1013,7 +1102,10 @@ function dcivGenerator(config) {
                 window.GlobalFileNoModal.open({
                     callback: async (data) => {
                         this.formData.relatedFiles[index].file_number = data.fileNumber;
-                        
+                        // Clear the previous file's title so it cannot carry over to an unindexed file.
+                        this.formData.relatedFiles[index].secondary_title = '';
+                        this.formData.relatedFiles[index].is_found = false;
+
                         // Auto-fetch file title
                         try {
                             const response = await fetch(`/dciv/generation/lookup-title?file_number=${encodeURIComponent(data.fileNumber)}`);

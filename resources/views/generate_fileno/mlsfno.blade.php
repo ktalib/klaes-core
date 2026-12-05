@@ -6,6 +6,7 @@
 @section('content') 
     @push('styles')
         <link rel="stylesheet" href="{{ asset('css/global-fileno-modal.css') }}">
+        <link rel="stylesheet" href="{{ asset('css/record-state-versions.css') }}?v={{ @filemtime(public_path('css/record-state-versions.css')) }}">
         <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
         <style>
             .select2-container .select2-selection--single {
@@ -96,16 +97,27 @@
                                 <button 
                                     id="tab-generator" 
                                     onclick="switchTab('generator')"
-                                    class="tab-button group relative py-3 px-6 text-sm font-semibold rounded-t-lg transition-all duration-200">
+                                    class="tab-button active group relative py-3 px-6 text-sm font-semibold rounded-t-lg transition-all duration-200">
                                     <div class="flex items-center space-x-2">
                                         <i data-lucide="file-text" class="w-5 h-5"></i>
                                         <span>MLPP File Number Generator</span>
                                     </div>
                                     <div class="absolute bottom-0 left-0 right-0 h-1 bg-blue-600 rounded-t-sm transition-all duration-200"></div>
                                 </button>
-                                <button 
+                                <button
+                                    id="tab-batches"
+                                    onclick="switchTab('batches')"
+                                    class="tab-button group relative py-3 px-6 text-sm font-semibold rounded-t-lg transition-all duration-200">
+                                    <div class="flex items-center space-x-2">
+                                        <i data-lucide="layers" class="w-5 h-5"></i>
+                                        <span>Batch Commissioned</span>
+                                    </div>
+                                    <div class="absolute bottom-0 left-0 right-0 h-1 bg-transparent rounded-t-sm transition-all duration-200"></div>
+                                </button>
+                                <button
                                     id="tab-consolidation" 
                                     onclick="switchTab('consolidation')"
+                                    style="margin-left: auto;"
                                     class="tab-button group relative py-3 px-6 text-sm font-semibold rounded-t-lg transition-all duration-200">
                                     <div class="flex items-center space-x-2">
                                         <i data-lucide="file-bar-chart" class="w-5 h-5"></i>
@@ -122,11 +134,21 @@
                             <!-- Action Buttons -->
                         <div class="flex justify-between items-center mb-6">
                             <div class="flex space-x-4">
+                                {{-- Asks "Commission Land File" or "Commission OSS File" first (user, 2026-11-19). --}}
                                 <button 
-                                    onclick="openGeneratorModalMain()"
+                                    onclick="askCommissionKind()"
                                     class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg flex items-center space-x-2 transition-colors">
                                     <i data-lucide="plus" class="w-4 h-4"></i>
                                     <span>Generate New  File Number</span>
+                                </button>
+
+                                {{-- Draft mode: the officer's half-filled commissioning cards. --}}
+                                <button type="button" id="mlsfMyDraftsBtn"
+                                    onclick="window.mlsfOpenDraftsModal()"
+                                    class="bg-white hover:bg-amber-50 text-amber-700 border border-amber-300 px-4 py-2 rounded-lg flex items-center space-x-2 transition-colors">
+                                    <i data-lucide="file-pen-line" class="w-4 h-4"></i>
+                                    <span>My Drafts</span>
+                                    <span id="mlsfDraftsCount" style="min-width: 1.25rem;" class="hidden ml-1 inline-flex items-center justify-center h-5 px-1.5 rounded-full bg-amber-500 text-white text-xs font-bold">0</span>
                                 </button>
 
                                 <button
@@ -225,11 +247,17 @@
                                         onclick="bulkDeleteSelectedRecords()"
                                         class="inline-flex items-center space-x-2 bg-red-600 hover:bg-red-700 text-white px-4 py-1.5 rounded-md text-sm font-semibold transition-colors shadow-sm">
                                     <i data-lucide="trash-2" class="w-4 h-4"></i>
-                                    <span>Global Delete</span>
+                                    <span>Master Delete</span>
                                 </button>
                             </div>
                         </div>
                         @endif
+
+                        {{-- Shown only on the Batch Commissioned tab (switchTab in mls_js). --}}
+                        <div id="mlsfBatchModeNote" class="hidden mb-3 flex items-center space-x-2 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg px-4 py-2.5 text-sm">
+                            <i data-lucide="layers" class="w-4 h-4 text-emerald-600"></i>
+                            <span>Showing only files commissioned in a batch. Each batch is one row; open its actions to see or print every file in it.</span>
+                        </div>
 
                         <!-- DataTable -->
                         <div class="bg-white rounded-lg shadow-sm border border-gray-200">
@@ -266,6 +294,8 @@
                                                 <th class="px-4 py-3 text-left text-xs font-bold text-gray-700 uppercase tracking-wider whitespace-nowrap">Commissioned By</th>
                                                 <th class="px-4 py-3 text-left text-xs font-bold text-gray-700 uppercase tracking-wider whitespace-nowrap">Time Commissioned</th>
                                                 <th class="px-4 py-3 text-left text-xs font-bold text-gray-700 uppercase tracking-wider whitespace-nowrap">Date Commissioned</th>
+                                                <th class="px-4 py-3 text-left text-xs font-bold text-gray-700 uppercase tracking-wider whitespace-nowrap">Updated By</th>
+                                                <th class="px-4 py-3 text-left text-xs font-bold text-gray-700 uppercase tracking-wider whitespace-nowrap">Date Updated</th>
                                                 <th class="px-4 py-3 text-left text-xs font-bold text-gray-700 uppercase tracking-wider whitespace-nowrap">Longitude</th>
                                                 <th class="px-4 py-3 text-left text-xs font-bold text-gray-700 uppercase tracking-wider whitespace-nowrap">Latitude</th>
                                                 <th class="px-4 py-3 text-center text-xs font-bold text-gray-700 uppercase tracking-wider whitespace-nowrap">Map</th>
@@ -281,6 +311,7 @@
                         </div>
                     </div>
                     <!-- End of File Generator Tab -->
+
 
                     <!-- Tab Content: Consolidation Report -->
                     <div id="content-consolidation" class="tab-content hidden">
@@ -438,18 +469,33 @@
                             <div>
                                 <h3 id="modalTitle" class="text-xl font-semibold text-gray-900">Commission  New File Number</h3>
                                 <p class="text-sm text-gray-500 mt-1">Fill in the details to generate a new MLPP file number</p>
+                                {{-- Draft mode status, written by commission_draft_js. --}}
+                                <p id="mlsfDraftStatus" class="text-xs text-amber-700 mt-1 flex items-center gap-1">
+                                    <i data-lucide="file-pen-line" class="w-3 h-3"></i>
+                                    <span id="mlsfDraftStatusText">Draft mode: autosave starts once you fill something in</span>
+                                </p>
                             </div>
                             <div class="flex items-center gap-3">
-                                {{-- Refreshes the CARD, not one panel: the serial map behind every file
-                                     type is read once when the modal opens, and a duplex's plan once when
-                                     it is picked. Either can move while the card sits open — another
-                                     officer commissioning in the same series, or a Change of Purpose
-                                     selection being changed — so both are re-read in place rather than by
-                                     closing and re-opening. --}}
+                                <button type="button" id="mlsfSaveDraftBtn"
+                                        onclick="window.mlsfSaveDraftNow()"
+                                        title="Save this card as a draft; resume it later from My Drafts"
+                                        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-800 hover:bg-amber-100 transition-colors">
+                                    <i data-lucide="save" class="w-3.5 h-3.5"></i>
+                                    Save Draft
+                                </button>
+                                {{-- Clear Form: wipes everything entered (no confirm). Refresh: re-reads
+                                     the latest serials and keeps what is typed. --}}
+                                <button type="button" id="commissionClearBtn"
+                                        onclick="window.clearCommissionCard()"
+                                        title="Clear everything entered and start fresh"
+                                        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 transition-colors">
+                                    <i data-lucide="eraser" class="w-3.5 h-3.5"></i>
+                                    Clear Form
+                                </button>
                                 <button type="button" id="duplexRefreshBtn"
                                         onclick="window.refreshCommissionCard()"
-                                        title="Re-read the next available serials, and the duplex plan when one is selected"
-                                        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-xs font-semibold text-gray-600 hover:bg-gray-50 hover:text-blue-700 hover:border-blue-200 transition-colors">
+                                        title="Reload the latest serial numbers; your entries are kept"
+                                        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition-colors">
                                     <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
                                     Refresh
                                 </button>
@@ -495,6 +541,7 @@
                             <input type="hidden" name="duplex_id" x-model="duplexRecordId">
                             <input type="hidden" name="merger_app_id" x-model="mergerAppId">
                             <input type="hidden" name="separation_app_id" x-model="separationAppId">
+                            <input type="hidden" name="extension_app_id" x-model="extensionAppId">
 
                             <!-- Application Type Selection -->
                             <div class="bg-gray-50 p-4 rounded-lg border border-gray-100">
@@ -563,7 +610,9 @@
                                             <option value="merger">Merger</option>
                                             <option value="separation">Separation</option>
                                             <option value="duplex">Duplex</option>
+                                            <option value="loss_of_document">Loss of Document</option>
                                         </select>
+                                        <input type="hidden" name="loss_of_document" :value="lossOfDocument ? 1 : 0">
                                     </div>
                                 </div>
 
@@ -718,7 +767,7 @@
                                     </template>
                                     <p class="text-xs text-gray-500 mt-2 font-bold">
                                         <i data-lucide="info" class="w-3 h-3 inline"></i>
-                                       All files will share the same File Name (File Title) and Prefix. You can only add unique location details for each file (if need be)
+                                       All files share the same Prefix. Each file keeps its own applicant and location details; use Apply Current Applicant to All to copy the fields you choose.
                                     </p>
                                 </div>
                             </div>
@@ -809,6 +858,93 @@
                                                 <span x-show="!duplexLocked">Apply Current Applicant to All <span x-text="batchQuantity"></span> Files</span>
                                                 <span x-show="duplexLocked" x-cloak x-text="'Apply Current Applicant to ' + duplexApplyRange().label"></span>
                                             </button>
+                                        </div>
+
+                                        {{-- Apply to All Files: the officer picks which of this applicant's
+                                             details to copy. Unticked fields keep each file's own value, so a
+                                             parcel update's plots / duplex files keep their own holders. --}}
+                                        <div x-show="applyPicker.open" x-cloak
+                                             class="fixed inset-0 bg-gray-900 bg-opacity-50 flex items-start justify-center overflow-y-auto p-4"
+                                             style="z-index: 70;"
+                                             @click.self="applyPicker.open = false"
+                                             @keydown.escape.window="applyPicker.open = false"
+                                             role="dialog" aria-modal="true" aria-labelledby="applyPickerTitle">
+                                            <div class="bg-white rounded-xl shadow-2xl w-full max-w-lg mt-16" @click.stop>
+                                                <div class="flex items-start justify-between px-5 py-4 border-b border-gray-200">
+                                                    <div>
+                                                        <h4 id="applyPickerTitle" class="text-base font-semibold text-gray-900 flex items-center gap-2">
+                                                            <i data-lucide="copy-check" class="w-5 h-5 text-blue-600"></i>
+                                                            Apply to All Files
+                                                        </h4>
+                                                        <p class="text-xs text-gray-500 mt-1">
+                                                            Copy the details of Applicant <span x-text="currentEntryIndex + 1"></span>
+                                                            to the other files. Tick the fields to copy; unticked fields keep each file's own value.
+                                                        </p>
+                                                    </div>
+                                                    <button type="button" @click="applyPicker.open = false" class="text-gray-400 hover:text-gray-600" aria-label="Close">
+                                                        <i data-lucide="x" class="w-5 h-5"></i>
+                                                    </button>
+                                                </div>
+
+                                                <div class="px-5 py-4 space-y-4">
+                                                    {{-- A duplex applies per stage by default; the whole duplex is a choice. --}}
+                                                    <div x-show="duplexLocked" class="space-y-1.5">
+                                                        <div class="text-xs font-semibold text-gray-600 uppercase tracking-wide">Apply to</div>
+                                                        <label class="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+                                                            <input type="radio" value="stage" x-model="applyPicker.scope" @change="refreshApplyPicker()" class="text-blue-600 focus:ring-blue-500">
+                                                            <span x-text="duplexApplyRange().label.replace(/^all /, 'All ')"></span>
+                                                        </label>
+                                                        <label class="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+                                                            <input type="radio" value="all" x-model="applyPicker.scope" @change="refreshApplyPicker()" class="text-blue-600 focus:ring-blue-500">
+                                                            <span x-text="applyRangeFor('all').label.replace(/^all /, 'All ')"></span>
+                                                        </label>
+                                                    </div>
+
+                                                    <div>
+                                                        <div class="flex items-center justify-between mb-2">
+                                                            <span class="text-xs font-semibold text-gray-600 uppercase tracking-wide">Fields</span>
+                                                            <span class="text-xs space-x-3">
+                                                                <button type="button" class="text-blue-600 hover:underline" @click="applyPickerSelectAll(true)">Select all</button>
+                                                                <button type="button" class="text-gray-500 hover:underline" @click="applyPickerSelectAll(false)">Clear</button>
+                                                            </span>
+                                                        </div>
+                                                        <div class="border border-gray-200 rounded-lg divide-y divide-gray-100">
+                                                            <template x-for="field in applyPicker.fields" :key="field.key">
+                                                                <label class="flex items-start gap-3 px-3 py-2.5"
+                                                                       :class="field.empty ? 'bg-gray-50 cursor-not-allowed' : 'cursor-pointer hover:bg-blue-50'">
+                                                                    <input type="checkbox" x-model="field.checked" :disabled="field.empty"
+                                                                           class="mt-0.5 rounded text-blue-600 focus:ring-blue-500">
+                                                                    <span class="flex-1 min-w-0">
+                                                                        <span class="block text-sm font-medium" :class="field.empty ? 'text-gray-400' : 'text-gray-800'" x-text="field.label"></span>
+                                                                        <span class="block text-xs truncate" :class="field.empty ? 'text-gray-400 italic' : 'text-gray-600'"
+                                                                              x-text="field.empty ? 'Empty on this applicant - nothing to copy' : field.display"></span>
+                                                                        <span x-show="field.ownTitles && !field.empty" class="block text-xs text-amber-700">
+                                                                            The other files already have their own titles; tick only to overwrite them.
+                                                                        </span>
+                                                                    </span>
+                                                                    <span x-show="!field.empty" class="text-xs whitespace-nowrap"
+                                                                          :class="field.changes ? 'text-blue-700' : 'text-gray-400'"
+                                                                          x-text="field.changes ? ('changes ' + field.changes + ' file' + (field.changes === 1 ? '' : 's')) : 'already the same'"></span>
+                                                                </label>
+                                                            </template>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                <div class="flex justify-end gap-2 px-5 py-3 border-t border-gray-200 bg-gray-50 rounded-b-xl">
+                                                    <button type="button" @click="applyPicker.open = false"
+                                                            class="px-4 py-2 border border-gray-300 rounded-md text-sm text-gray-700 hover:bg-white">
+                                                        Cancel
+                                                    </button>
+                                                    <button type="button" @click="confirmApplyApplicant()"
+                                                            :disabled="!applyPicker.fields.some(f => f.checked && !f.empty)"
+                                                            :class="applyPicker.fields.some(f => f.checked && !f.empty) ? 'hover:bg-blue-700' : 'opacity-50 cursor-not-allowed'"
+                                                            class="px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-md flex items-center gap-2">
+                                                        <i data-lucide="copy" class="w-4 h-4"></i>
+                                                        <span x-text="'Apply ' + applyPicker.fields.filter(f => f.checked && !f.empty).length + ' field(s)'"></span>
+                                                    </button>
+                                                </div>
+                                            </div>
                                         </div>
 
                                         {{-- Party 1 for this applicant: the paired OP's Party 2 (allottee), matched by
@@ -992,8 +1128,9 @@
                                             <div x-show="fileOption !== 'sit'" x-transition>
                                                 <label for="purpose" class="block text-xs font-medium text-gray-600 mb-1">
                                                     Purpose
+                                                    <span x-show="batchMode && fileOption === 'subdivision'" class="text-[10px] font-semibold text-blue-600">(this plot only)</span>
                                                 </label>
-                                                 <select id="purpose" name="purpose_id" x-model="purpose" @change="updatePreview()"
+                                                 <select id="purpose" name="purpose_id" x-model="purpose" @change="$nextTick(() => { rememberEntryPurpose(); updatePreview(); })"
                                                          class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white"
                                                          :disabled="fileOption === 'sit'" required>
                                                     <option value="">Select Purpose</option>
@@ -1082,7 +1219,7 @@
                                                 <label for="generateEmail" class="block text-xs font-medium text-gray-600 mb-1">
                                                     Email of Applicant <span class="text-gray-400 font-normal">(optional)</span>
                                                 </label>
-                                                <input type="email" id="generateEmail" name="email" maxlength="150"
+                                                <input type="email" id="generateEmail" name="email" x-model="email" maxlength="150"
                                                        autocomplete="off"
                                                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                                                        placeholder="e.g. name@example.com">
@@ -1098,6 +1235,13 @@
                                                  file number's EDMS scan folder and registered as a scan document —
                                                  see storeCommissioningPassport(). -->
                                             <div x-show="customerType === 'Individual'" x-transition>
+                                                {{-- VIP and other files without a photo (user, 2026-11-18): the passport is asked for only on Yes. --}}
+                                                <p class="block text-xs font-medium text-gray-600 mb-1">Has Passport? <span class="text-red-500">*</span></p>
+                                                <div class="flex items-center gap-4 mb-2 text-xs text-gray-700" id="passportAvailableGroup">
+                                                    <label class="inline-flex items-center gap-1"><input type="radio" name="passport_available" value="yes" :checked="passportAvailable === 'yes'" @change="setPassportAvailable('yes')"> Yes</label>
+                                                    <label class="inline-flex items-center gap-1"><input type="radio" name="passport_available" value="no" :checked="passportAvailable === 'no'" @change="setPassportAvailable('no')"> No</label>
+                                                </div>
+                                                <div x-show="passportAvailable === 'yes'">
                                                 <label for="generatePassport" class="block text-xs font-medium text-gray-600 mb-1">
                                                     Upload Passport
                                                     <span class="text-red-500">*</span>
@@ -1107,11 +1251,12 @@
                                                        accept="image/jpeg,image/jpg,image/png"
                                                        @change="handlePassportChange($event)"
                                                        class="w-full text-xs text-gray-600 file:mr-2 file:py-1.5 file:px-3 file:rounded file:border-0 file:text-xs file:font-medium file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 border border-gray-300 rounded-md p-1.5 h-[42px] focus:outline-none focus:ring-2 focus:ring-blue-500"
-                                                       :required="!batchMode && customerType === 'Individual' && !passport">
+                                                       :required="!batchMode && customerType === 'Individual' && passportAvailable === 'yes' && !passport">
+                                                </div>
                                             </div>
 
                                             <!-- Preview, full width under the picker. -->
-                                            <div x-show="customerType === 'Individual'" x-transition class="col-span-2">
+                                            <div x-show="customerType === 'Individual' && passportAvailable === 'yes'" x-transition class="col-span-2">
                                                 <label class="block text-xs font-medium text-gray-600 mb-1">
                                                     Passport
                                                     <span class="text-red-500">*</span>
@@ -1166,32 +1311,19 @@
                                     <!-- Right Column -->
                                     <div class="space-y-4">
                                         <!-- Extension File Selection -->
-                                        <div x-show="fileOption === 'extension'">
+                                        <div x-show="fileOption === 'extension'"
+                                             x-init="$watch('existingFileNo', v => { if (!v && window.jQuery) jQuery('#extensionFileSelect').val(null).trigger('change.select2'); })">
                                             <label class="block text-sm font-medium text-gray-700 mb-2">
                                                 <i data-lucide="link" class="w-4 h-4 inline mr-1"></i>
-                                                Select Existing MLPP File Number to Extend
+                                                Select Land File to Extend
                                             </label>
 
-                                            <div class="flex space-x-2">
-                                                <div class="relative flex-grow">
-                                                    <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                                                        <i data-lucide="file-text" class="h-4 w-4 text-gray-400"></i>
-                                                    </div>
-                                                    <input type="text" 
-                                                           id="displayExtensionFileNo"
-                                                           x-model="existingFileNo" 
-                                                           readonly
-                                                           placeholder="No file selected"
-                                                           class="block w-full pl-10 pr-3 py-2 border border-gray-300 rounded-md leading-5 bg-gray-50 text-gray-500 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
-                                                </div>
-                                                <button type="button" 
-                                                        onclick="openExtensionFileSelector()"
-                                                        class="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500">
-                                                    <i data-lucide="search" class="w-4 h-4 mr-2"></i>
-                                                    Select File
-                                                </button>
+                                            {{-- Dropdown of land files only (user, 2026-11-25): a KANGIS file was extended
+                                                 through the global selector. Select2 owns this markup, so Alpine keeps out. --}}
+                                            <div x-ignore>
+                                                <select id="extensionFileSelect" class="w-full"></select>
                                             </div>
-                                            
+
                                             <!-- Hidden input to store the actual value for form submission -->
                                             <input type="hidden" id="extensionFileNo" name="existing_file_no" x-model="existingFileNo">
 
@@ -1210,7 +1342,7 @@
 
                                             <p class="mt-2 text-xs text-gray-500">
                                                 <i data-lucide="info" class="w-3 h-3 inline mr-1"></i>
-                                                Search and select the file you wish to extend. The Plot Number always
+                                                Only land files with an approved Plot Extension application are listed (never KANGIS, SLTR or ST). The Plot Number always
                                                 carries <span class="font-semibold">&amp; EXTENSION</span>.
                                             </p>
                                         </div>
@@ -1241,26 +1373,20 @@
                                         <!-- Change of Purpose Selection -->
                                         <!-- Only shown when the File Type is Change of Purpose. -->
                                         <div id="change-of-purpose-section" x-show="applicationType === 'change_of_purpose'"
-                                             class="mb-4 border border-blue-200 rounded-lg p-4 bg-blue-50/30 shadow-sm" x-transition x-cloak>
-                                            
+                                             class="mb-4 border border-blue-200 rounded-lg p-4 bg-blue-50/30 shadow-sm" x-transition x-cloak
+                                             x-init="$watch('changeOfPurposeAppId', v => { if (!v && window.jQuery) jQuery('#copApplicationSelect').val(null).trigger('change.select2'); })">
+
                                             <label class="block text-sm font-medium text-gray-700 mb-2">
                                                 <i data-lucide="repeat" class="w-4 h-4 inline mr-1 text-blue-600"></i>
                                                 Select Approved Change of Purpose Application
                                             </label>
-                                            
-                                            <div class="flex items-center space-x-3">
-                                                <div class="flex-grow">
-                                                    <input type="text" id="displayCopFileNo" readonly
-                                                           placeholder="No application selected"
-                                                           :value="originalFileNo ? originalFileNo + ' - ' + copApplicantName : ''"
-                                                           class="w-full px-3 py-2 bg-white border border-gray-300 rounded-md focus:outline-none cursor-not-allowed">
-                                                </div>
-                                                <button type="button" @click="openCopFileSelector()"
-                                                        class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors flex items-center gap-2 text-sm font-medium whitespace-nowrap">
-                                                    <i data-lucide="search" class="w-4 h-4"></i>
-                                                    Select FileNo
-                                                </button>
+
+                                            {{-- A dropdown of the approved Change of Purpose applications not yet commissioned
+                                                 (user, 2026-12-02), like Subdivision. Select2 owns this markup, so Alpine keeps out. --}}
+                                            <div x-ignore>
+                                                <select id="copApplicationSelect" class="w-full"></select>
                                             </div>
+                                            <p class="mt-1 text-xs text-gray-500">Only approved Change of Purpose applications not yet commissioned are listed.</p>
 
                                             <!-- Selected Application Details -->
                                             <div id="selectedCopDetails" x-show="changeOfPurposeAppId" 
@@ -1318,15 +1444,15 @@
                                                         <div class="flex items-center gap-2">
                                                             <input type="text" readonly
                                                                 x-model="oldFileNo"
-                                                                class="flex-1 px-3 py-2 border border-gray-200 rounded-md bg-gray-50 text-gray-700 font-mono cursor-not-allowed"
+                                                                class="flex-1 min-w-0 w-full px-3 py-2 border border-gray-200 rounded-md bg-gray-50 text-gray-700 font-mono cursor-not-allowed"
                                                                 placeholder="No old file selected">
                                                             <button type="button" @click="openOldFileModal()"
-                                                                    class="px-3 py-2 bg-rose-600 text-white text-xs font-semibold rounded-md hover:bg-rose-700 transition-colors flex items-center gap-1.5 whitespace-nowrap">
+                                                                    class="flex-shrink-0 px-3 py-2 bg-rose-600 text-white text-xs font-semibold rounded-md hover:bg-rose-700 transition-colors flex items-center gap-1.5 whitespace-nowrap">
                                                                 <i data-lucide="search" class="w-3.5 h-3.5"></i>
                                                                 Select
                                                             </button>
                                                             <button type="button" x-show="oldFileNo" @click="clearOldFile()"
-                                                                    class="px-3 py-2 bg-white border border-rose-300 text-rose-700 text-xs font-semibold rounded-md hover:bg-rose-100 transition-colors">
+                                                                    class="flex-shrink-0 px-3 py-2 bg-white border border-rose-300 text-rose-700 text-xs font-semibold rounded-md hover:bg-rose-100 transition-colors">
                                                                 Clear
                                                             </button>
                                                         </div>
@@ -1517,25 +1643,25 @@
                                         </div>
 
                                         <!-- Subdivision Related Section -->
-                                        <div x-show="fileOption === 'subdivision'" x-transition class="mb-4">
+                                        <div x-show="fileOption === 'subdivision'" x-transition class="mb-4"
+                                             x-init="$watch('subdivisionFileNo', v => { if (!v && window.jQuery) jQuery('#subdivisionMotherSelect').val(null).trigger('change.select2'); })">
                                             <div class="bg-indigo-50 p-4 rounded-lg border border-indigo-200 shadow-sm">
                                                 <div class="flex items-center justify-between mb-3">
                                                     <label class="block text-sm font-semibold text-gray-700">
                                                         <i data-lucide="split" class="w-4 h-4 inline mr-1 text-indigo-600"></i>
                                                         Subdivision Selection
                                                     </label>
-                                                    <button type="button" @click="openSubdivisionFileModal()"
-                                                            class="px-3 py-1.5 bg-indigo-600 text-white text-xs font-semibold rounded-md hover:bg-indigo-700 transition-colors flex items-center gap-1.5">
-                                                        <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                                                        Select Subdivision File
-                                                    </button>
                                                 </div>
                                                 <div class="grid grid-cols-2 gap-4">
-                                                    <div>
-                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Source File Number</label>
-                                                        <input type="text" readonly x-model="subdivisionFileNo"
-                                                            class="w-full px-3 py-2 border border-gray-200 rounded-md bg-gray-50 text-gray-700 font-mono"
-                                                            placeholder="No file selected">
+                                                    {{-- A dropdown of the mother files registered through the Parcel Update workflow,
+                                                         approved and not yet fully commissioned (user, 2026-12-02), not the global
+                                                         selector. Select2 owns this markup, so Alpine keeps out. --}}
+                                                    <div class="col-span-2">
+                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Mother File (Subdivision)</label>
+                                                        <div x-ignore>
+                                                            <select id="subdivisionMotherSelect" class="w-full"></select>
+                                                        </div>
+                                                        <p class="mt-1 text-xs text-gray-500">Only files with an approved Subdivision under Parcel Update that still has plots to commission are listed.</p>
                                                     </div>
                                                     <div>
                                                         <label class="block text-xs font-medium text-gray-600 mb-1">No. of Plots (Batch Size)</label>
@@ -1554,18 +1680,23 @@
                                         <!-- Duplex Related Section. A duplex carries several parcel
                                              updates at once, so the panel shows the whole plan rather
                                              than a single source file and a plot count. -->
-                                        <div x-show="fileOption === 'duplex'" x-transition class="mb-4">
+                                        <div x-show="fileOption === 'duplex'" x-transition class="mb-4"
+                                             x-init="$watch('duplexRecordId', v => { if (!v && window.jQuery) jQuery('#duplexSelect').val(null).trigger('change.select2'); })">
                                             <div class="bg-blue-50 p-4 rounded-lg border border-blue-200 shadow-sm">
                                                 <div class="flex items-center justify-between mb-3">
                                                     <label class="block text-sm font-semibold text-gray-700">
                                                         <i data-lucide="layers" class="w-4 h-4 inline mr-1 text-blue-600"></i>
                                                         Duplex Selection
                                                     </label>
-                                                    <button type="button" @click="openDuplexFileModal()"
-                                                            class="px-3 py-1.5 bg-blue-600 text-white text-xs font-semibold rounded-md hover:bg-blue-700 transition-colors flex items-center gap-1.5">
-                                                        <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                                                        Select Duplex
-                                                    </button>
+                                                </div>
+                                                {{-- A dropdown of the approved duplexes not yet committed (user, 2026-12-02), like
+                                                     Subdivision. Select2 owns this markup, so Alpine keeps out. --}}
+                                                <div class="mb-3">
+                                                    <label class="block text-xs font-medium text-gray-600 mb-1">Duplex (approved)</label>
+                                                    <div x-ignore>
+                                                        <select id="duplexSelect" class="w-full"></select>
+                                                    </div>
+                                                    <p class="mt-1 text-xs text-gray-500">Only approved duplexes under Parcel Update not yet committed are listed.</p>
                                                 </div>
                                                 {{-- Source files lead: they are the parcels being acted on,
                                                      and the officer checks those first. The duplex reference is
@@ -1600,25 +1731,24 @@
                                         </div>
 
                                         <!-- Merger Related Section -->
-                                        <div x-show="fileOption === 'merger'" x-transition class="mb-4">
+                                        <div x-show="fileOption === 'merger'" x-transition class="mb-4"
+                                             x-init="$watch('mergerAppId', v => { if (!v && window.jQuery) jQuery('#mergerSelect').val(null).trigger('change.select2'); })">
                                             <div class="bg-orange-50 p-4 rounded-lg border border-orange-200 shadow-sm">
                                                 <div class="flex items-center justify-between mb-3">
                                                     <label class="block text-sm font-semibold text-gray-700">
                                                         <i data-lucide="merge" class="w-4 h-4 inline mr-1 text-orange-600"></i>
                                                         Merger Selection
                                                     </label>
-                                                    <button type="button" @click="openMergerFileModal()"
-                                                            class="px-3 py-1.5 bg-orange-600 text-white text-xs font-semibold rounded-md hover:bg-orange-700 transition-colors flex items-center gap-1.5">
-                                                        <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                                                        Select Merger File
-                                                    </button>
                                                 </div>
                                                 <div class="grid grid-cols-1 gap-4">
+                                                    {{-- A dropdown of the approved Mergers not yet commissioned (user, 2026-12-02),
+                                                         like Subdivision. Select2 owns this markup, so Alpine keeps out. --}}
                                                     <div>
-                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Source File Number</label>
-                                                        <input type="text" readonly x-model="mergerFileNo"
-                                                            class="w-full px-3 py-2 border border-gray-200 rounded-md bg-gray-50 text-gray-700 font-mono"
-                                                            placeholder="No file selected">
+                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Merger File (approved)</label>
+                                                        <div x-ignore>
+                                                            <select id="mergerSelect" class="w-full"></select>
+                                                        </div>
+                                                        <p class="mt-1 text-xs text-gray-500">Only approved Mergers under Parcel Update not yet commissioned are listed.</p>
                                                     </div>
                                                     <div x-show="relatedFileNo">
                                                         <label class="block text-xs font-medium text-gray-600 mb-1">Related File Number</label>
@@ -1629,25 +1759,24 @@
                                         </div>
 
                                         <!-- Separation Related Section -->
-                                        <div x-show="fileOption === 'separation'" x-transition class="mb-4">
+                                        <div x-show="fileOption === 'separation'" x-transition class="mb-4"
+                                             x-init="$watch('separationFileNo', v => { if (!v && window.jQuery) jQuery('#separationMotherSelect').val(null).trigger('change.select2'); })">
                                             <div class="bg-violet-50 p-4 rounded-lg border border-violet-200 shadow-sm">
                                                 <div class="flex items-center justify-between mb-3">
                                                     <label class="block text-sm font-semibold text-gray-700">
                                                         <i data-lucide="split" class="w-4 h-4 inline mr-1 text-violet-600"></i>
                                                         Separation Selection
                                                     </label>
-                                                    <button type="button" @click="openSeparationFileModal()"
-                                                            class="px-3 py-1.5 bg-violet-600 text-white text-xs font-semibold rounded-md hover:bg-violet-700 transition-colors flex items-center gap-1.5">
-                                                        <i data-lucide="search" class="w-3.5 h-3.5"></i>
-                                                        Select Separation File
-                                                    </button>
                                                 </div>
                                                 <div class="grid grid-cols-2 gap-4">
-                                                    <div>
-                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Source File Number</label>
-                                                        <input type="text" readonly x-model="separationFileNo"
-                                                            class="w-full px-3 py-2 border border-gray-200 rounded-md bg-gray-50 text-gray-700 font-mono"
-                                                            placeholder="No file selected">
+                                                    {{-- A dropdown of the files with an approved Separation not yet commissioned
+                                                         (user, 2026-12-02), not the global selector. Select2 owns this markup. --}}
+                                                    <div class="col-span-2">
+                                                        <label class="block text-xs font-medium text-gray-600 mb-1">Mother File (Separation)</label>
+                                                        <div x-ignore>
+                                                            <select id="separationMotherSelect" class="w-full"></select>
+                                                        </div>
+                                                        <p class="mt-1 text-xs text-gray-500">Only files with an approved Separation under Parcel Update not yet commissioned are listed.</p>
                                                     </div>
                                                     <div>
                                                         <label class="block text-xs font-medium text-gray-600 mb-1">No. of Plots (Batch Size)</label>
@@ -1934,6 +2063,7 @@
                                                         class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white">
                                                     <option value="">Select Street Name</option>
                                                     @foreach($streetNames as $street)
+                                                        @continue(in_array(strtolower(trim((string) $street->name)), ['other', 'others'], true))
                                                         <option value="{{ $street->name }}">{{ $street->name }}</option>
                                                     @endforeach
                                                     {{-- Explicit, rather than relying on an "Other" row existing in
@@ -1975,6 +2105,7 @@
                                                         class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white">
                                                     <option value="">Select District</option>
                                                     @foreach($districts as $dist)
+                                                        @continue(in_array(strtolower(trim((string) $dist->name)), ['other', 'others'], true))
                                                         <option value="{{ $dist->name }}">{{ $dist->name }}</option>
                                                     @endforeach
                                                     {{-- onDistrictChange() and loadDistrictField() both key off an
@@ -2158,6 +2289,58 @@
                         </form>
                     </div>
                 </div>
+            </div>
+
+            <!-- My Drafts (draft mode for the Commission New File Number card) -->
+            <div id="mlsfDraftsModal" class="fixed inset-0 bg-gray-600 bg-opacity-50 hidden overflow-y-auto h-full w-full" style="z-index: 60;"
+                 role="dialog" aria-modal="true" aria-labelledby="mlsfDraftsTitle">
+                <div class="relative top-10 mx-auto p-6 border w-full max-w-5xl shadow-2xl rounded-lg bg-white">
+                    <div class="flex items-center justify-between mb-4 pb-3 border-b border-gray-200">
+                        <div>
+                            <h3 id="mlsfDraftsTitle" class="text-lg font-semibold text-gray-900 flex items-center gap-2">
+                                <i data-lucide="file-pen-line" class="w-5 h-5 text-amber-600"></i>
+                                My Commissioning Drafts
+                            </h3>
+                            <p class="text-xs text-gray-500 mt-1">Cards you started but have not generated. Nothing is reserved for a draft: the serial and tracking ID are read afresh when you resume, and the passport must be attached again.</p>
+                        </div>
+                        <button type="button" onclick="window.mlsfCloseDraftsModal()" class="text-gray-400 hover:text-gray-600 transition-colors" aria-label="Close">
+                            <i data-lucide="x" class="w-6 h-6"></i>
+                        </button>
+                    </div>
+                    <div class="mb-3">
+                        <input type="search" id="mlsfDraftsSearch" placeholder="Search file title, file type, plot, district, LGA..."
+                               class="w-full md:w-80 px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-amber-400">
+                    </div>
+                    <div class="overflow-x-auto border border-gray-200 rounded-lg">
+                        <table class="min-w-full divide-y divide-gray-200 text-sm">
+                            <thead class="bg-gray-50">
+                                <tr>
+                                    <th class="px-3 py-2 text-left text-xs font-semibold text-gray-600 uppercase">S/N</th>
+                                    <th class="px-3 py-2 text-left text-xs font-semibold text-gray-600 uppercase">File Title</th>
+                                    <th class="px-3 py-2 text-left text-xs font-semibold text-gray-600 uppercase">File Type</th>
+                                    <th class="px-3 py-2 text-left text-xs font-semibold text-gray-600 uppercase">Land Use</th>
+                                    <th class="px-3 py-2 text-left text-xs font-semibold text-gray-600 uppercase">Plot No.</th>
+                                    <th class="px-3 py-2 text-left text-xs font-semibold text-gray-600 uppercase">District</th>
+                                    <th class="px-3 py-2 text-left text-xs font-semibold text-gray-600 uppercase">LGA</th>
+                                    <th class="px-3 py-2 text-left text-xs font-semibold text-gray-600 uppercase">Last Saved</th>
+                                    <th class="px-3 py-2 text-right text-xs font-semibold text-gray-600 uppercase"><span class="sr-only">Actions</span></th>
+                                </tr>
+                            </thead>
+                            <tbody id="mlsfDraftsBody" class="bg-white divide-y divide-gray-100">
+                                <tr><td colspan="9" class="px-3 py-6 text-center text-gray-400">Loading drafts…</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            {{-- Row action menu for My Drafts; positioned (fixed) next to its trigger. --}}
+            <div id="mlsfDraftRowMenu" style="z-index: 70; min-width: 11rem;" class="hidden fixed py-1 bg-white border border-gray-200 rounded-lg shadow-xl" role="menu">
+                <button type="button" data-draft-action="resume" role="menuitem" class="w-full flex items-center gap-2 px-3 py-2 text-sm text-gray-700 hover:bg-amber-50">
+                    <i data-lucide="play" class="w-4 h-4 text-amber-600"></i> Resume
+                </button>
+                <button type="button" data-draft-action="discard" role="menuitem" class="w-full flex items-center gap-2 px-3 py-2 text-sm text-red-600 hover:bg-red-50">
+                    <i data-lucide="trash-2" class="w-4 h-4"></i> Discard
+                </button>
             </div>
 
             <!-- Batch Summary Modal -->
@@ -2486,6 +2669,17 @@
                                 <p id="editRelatedFileNoHint" class="mt-1 text-xs text-gray-500">
                                     Pick the file this one relates to.
                                 </p>
+
+                                {{-- Additional related numbers, one row each; drawn by
+                                     renderEditRelatedExtras(). Disabled (so not posted) on a
+                                     row type that keeps one related number. --}}
+                                <div id="editRelatedExtras" class="mt-2 space-y-2"></div>
+                                <input type="hidden" id="editRelatedFilesExtra" name="related_files_extra" value="[]" disabled>
+                                <button type="button" id="editAddRelatedBtn" onclick="addEditRelatedFile()"
+                                        class="hidden mt-2 items-center gap-1.5 px-3 py-1.5 bg-white border border-blue-300 text-blue-700 text-xs font-semibold rounded-md hover:bg-blue-50 transition-colors">
+                                    <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                                    Add Related File Number
+                                </button>
                             </div>
 
                             <!-- File Name (Editable) -->
@@ -2659,9 +2853,11 @@
                                     <i data-lucide="map" class="w-4 h-4 inline mr-1"></i>
                                     Location
                                 </label>
-                                <input type="text" id="editLocation" name="location"
-                                       class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent uppercase"
-                                       placeholder="Enter location" >
+                                {{-- Not typed: built from District and LGA by updateEditLocation(),
+                                     the same "DISTRICT, LGA" form the generator writes. --}}
+                                <input type="text" id="editLocation" name="location" readonly tabindex="-1"
+                                       class="w-full px-3 py-2 border border-gray-200 rounded-md bg-gray-100 text-gray-700 cursor-not-allowed focus:outline-none uppercase"
+                                       placeholder="Filled from District and LGA" >
                             </div>
 
                             <!-- Details of local Rep (section) -->
@@ -2710,6 +2906,41 @@
             </div>
 
             <!-- Direct Allocation Modal -->
+            {{-- Land FC > Update File Source: relabels the File Type (Source column and commissioning sheet). --}}
+            <div id="updateFileSourceModal" class="fixed inset-0 bg-gray-600 bg-opacity-50 hidden overflow-y-auto h-full w-full z-[80]">
+                <div class="relative top-20 mx-auto p-5 border w-[440px] max-w-[92vw] shadow-lg rounded-md bg-white">
+                    <div class="flex items-center justify-between mb-4">
+                        <h3 class="text-lg font-medium text-gray-900 flex items-center gap-2">
+                            <i data-lucide="tag" class="w-5 h-5 text-violet-600"></i>
+                            Update File Source
+                        </h3>
+                        <button type="button" onclick="closeUpdateFileSource()" class="text-gray-400 hover:text-gray-600" aria-label="Close">
+                            <i data-lucide="x" class="w-5 h-5"></i>
+                        </button>
+                    </div>
+                    <form onsubmit="submitUpdateFileSource(event)">
+                        <input type="hidden" id="ufsId">
+                        <p class="text-sm text-gray-600 mb-4">File No.: <span id="ufsFileNo" class="font-mono font-semibold text-gray-900">-</span></p>
+                        <label for="ufsFileOption" class="block text-sm font-medium text-gray-700 mb-2">File Type <span class="text-red-500">*</span></label>
+                        <select id="ufsFileOption" required
+                                class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-violet-500">
+                            <option value="">Select File Type</option>
+                            @foreach(\App\Http\Controllers\FileNumberController::FILE_SOURCE_TYPES as $ufsValue => $ufsLabel)
+                                <option value="{{ $ufsValue }}">{{ $ufsValue === 'temporary' ? 'Temporary' : $ufsLabel }}</option>
+                            @endforeach
+                        </select>
+                        <p class="text-xs text-gray-500 mt-2">Updates the Source shown in this table and on the commissioning sheet.</p>
+                        <p id="ufsError" class="hidden text-sm text-red-600 mt-3"></p>
+                        <div class="flex justify-end gap-3 mt-6">
+                            <button type="button" onclick="closeUpdateFileSource()"
+                                    class="px-4 py-2 border border-gray-300 rounded-md text-gray-700 hover:bg-gray-50">Cancel</button>
+                            <button type="submit" id="ufsSaveBtn"
+                                    class="px-4 py-2 rounded-md bg-violet-600 text-white hover:bg-violet-700 disabled:opacity-50">Update</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
             <div id="directAllocationModal" class="fixed inset-0 bg-gray-600 bg-opacity-50 hidden overflow-y-auto h-full w-full z-[80]">
                 <div class="relative top-20 mx-auto p-5 border w-[500px] shadow-lg rounded-md bg-white">
                     <div class="mt-3">
@@ -3221,6 +3452,35 @@
                 background-color: transparent !important;
             }
 
+            /* Each tab keeps its own colour, active or not. */
+            #tab-generator { color: #2563eb; background-color: #eff6ff; }
+            #tab-batches { color: #059669; background-color: #ecfdf5; }
+            #tab-generator:not(.active):hover { background-color: #dbeafe; }
+            #tab-batches:not(.active):hover { background-color: #d1fae5; }
+            #tab-generator.active, #tab-batches.active { background-color: #ffffff; }
+            #tab-generator.active .absolute { background-color: #2563eb !important; }
+            #tab-batches.active .absolute { background-color: #059669 !important; }
+
+            /* Consolidated Report sits on the right as a solid button, not a tab. */
+            #tab-consolidation,
+            #tab-consolidation:not(.active) {
+                color: #ffffff;
+                background-color: #7c3aed;
+                border-radius: 0.5rem;
+                align-self: center;
+                margin-bottom: 0.375rem;
+                padding-top: 0.5rem;
+                padding-bottom: 0.5rem;
+                box-shadow: 0 1px 3px rgba(124, 58, 237, 0.35);
+            }
+            #tab-consolidation:not(.active):hover { color: #ffffff; background-color: #6d28d9; }
+            #tab-consolidation.active {
+                color: #ffffff;
+                background-color: #5b21b6;
+                box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.3);
+            }
+            #tab-consolidation .absolute { display: none; }
+
             .tab-content {
                 animation: fadeIn 0.3s ease-in;
             }
@@ -3345,7 +3605,7 @@
          the single-record TOT-link mode is unused here (that flow is OSS-only). --}}
     @include('lands_one_stop_shop.partials.capture-op-card')
 
-    <script src="{{ asset('js/global-fileno-modal.js') }}"></script>
+    <script src="{{ asset('js/global-fileno-modal.js') }}?v={{ @filemtime(public_path('js/global-fileno-modal.js')) }}"></script>
     <script src="{{ asset('js/instruments-capture.js') }}?v={{ time() }}"></script>
 
     @include('components.commissioning-registry-move')
@@ -3739,6 +3999,10 @@
         <script>window.MLPP_SEND_TO_OSS_URL = @json(route('mls-fileno.send-to-oss-applications'));</script>
         <script src="{{ asset('js/send-to-oss-applications.js') }}?v={{ @filemtime(public_path('js/send-to-oss-applications.js')) }}"></script>
         @include('generate_fileno.mls_js')
+        {{-- Draft mode for the Commission New File Number card. This page only:
+             mls_js is shared with the OSS commission modal, which has no drafts. --}}
+        @include('generate_fileno.partials.commission_draft_js')
+        @include('components.commission-kind-choice', ['here' => 'land', 'openHere' => 'openGeneratorModalMain'])
         @include('generate_fileno.view_batches')
         {{--
             Shared-number check on the applicant phone field. Cache-busted by
@@ -3746,7 +4010,7 @@
             version reaches officers without them having to hard-refresh.
         --}}
         <script src="{{ asset('js/sms-applicant-phone.js') }}?v={{ @filemtime(public_path('js/sms-applicant-phone.js')) }}" defer></script>
-        <script src="{{ asset('js/global-fileno-modal.js') }}"></script>
+        <script src="{{ asset('js/global-fileno-modal.js') }}?v={{ @filemtime(public_path('js/global-fileno-modal.js')) }}"></script>
         <script>
             $(document).ready(function() {
                 if (typeof GlobalFileNoModal !== 'undefined') {
@@ -3758,4 +4022,3 @@
         </script>
     @endpush
 @endsection
-

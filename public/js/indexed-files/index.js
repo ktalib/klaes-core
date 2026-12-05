@@ -115,7 +115,9 @@ function renderRows(rows) {
   const isKangisVariant = tableVariant === 'kangis' || tableVariant === 'sltr';
   const isCadastralVariant = tableVariant === 'cadastral';
 
-  const fragments = rows.map((row, rowIndex) => {
+  // isVersion: an earlier Record State Version of a row, drawn with the same cells
+  // (see openRecordVersions); it must not replace the live row in the cache.
+  const buildRow = (row, rowIndex, isVersion = false) => {
     const viewUrl = buildViewUrl(row.view_url, row.id);
     const statusBadge = buildStatusBadge(row.status);
     const fileNumberBadge = buildFileNumberBadge(row.file_number, row.is_temp_fallback, row.kangis_fileno_placeholder);
@@ -124,7 +126,11 @@ function renderRows(rows) {
     // Row tint by gender — see the legend partial for the key.
     const genderClass = genderRowClass(row.gender);
     const genderData = `data-gender="${escapeHtml(genderAttr(row.gender))}"`;
-    rowCache.set(String(row.id), row);
+    if (!isVersion) rowCache.set(String(row.id), row);
+    // Expandable Related / Temporary files (Change Request 22102026, items 4-6): the
+    // row is keyed by the number it shows (temp-only records show their temp number).
+    const rtFileNo = String(row.file_number || '').trim() || String(row.temp_file_no || '').trim();
+    const rtData = rtFileNo ? `data-rt-fileno="${escapeHtml(rtFileNo)}"` : '';
 
     // Cadastral: render cells driven by config.columns order
     if (isCadastralVariant && Array.isArray(config.columns)) {
@@ -183,7 +189,7 @@ function renderRows(rows) {
           }
         })
         .join('');
-      return `<tr class="hover:bg-gray-50 ${genderClass}" ${genderData} data-row-id="${row.id}">${rowCells}${config.hideActions ? '' : `<td class="p-3 whitespace-nowrap text-center">${buildActionsMenu(row, viewUrl)}</td>`}</tr>`;
+      return `<tr class="hover:bg-gray-50 ${genderClass}${row.is_crossed_out ? ' crossed-out-row' : ''}" ${genderData} ${rtData} data-row-id="${row.id}">${rowCells}${config.hideActions ? '' : `<td class="p-3 whitespace-nowrap text-center">${row.is_crossed_out ? '<span class="text-gray-300">&mdash;</span>' : buildActionsMenu(row, viewUrl)}</td>`}</tr>`;
     }
 
     const rowCells = isKangisVariant
@@ -286,7 +292,7 @@ function renderRows(rows) {
         ${col('registry', `<td class="${standardCellClass}">${escapeHtml(getRegistryDisplayValue(row))}</td>`)}
         ${col('file_number', `<td class="p-3 whitespace-nowrap">
           ${fileNumberBadge}
-          ${tableVariant === 'main' ? `<div class="mt-1"><button type="button" class="edms-view-files-btn inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 hover:text-emerald-800 hover:underline transition-colors" data-id="${row.id}" data-file-number="${escapeHtml(row.file_number)}" data-registry-folder="Lands_Registry"><i data-lucide="folder-open" class="w-3 h-3"></i><span>View Files</span></button></div>` : ''}
+          ${tableVariant === 'main' ? `<div class="mt-1"><button type="button" class="edms-view-files-btn inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 hover:text-emerald-800 hover:underline transition-colors" data-id="${row.id}" data-file-number="${escapeHtml(row.file_number || row.temp_file_no || '')}" data-registry-folder="Lands_Registry" data-blind-scan title="Open the scanned pages in the Blind Scan folder"><i data-lucide="folder-open" class="w-3 h-3"></i><span>View Files</span></button></div>` : ''}
         </td>`)}
         ${col('corresponding_fileno', `<td class="${standardCellClass}">${row.corresponding_fileno ? `<span class="inline-flex items-center px-3 py-0.5 rounded-full text-xs font-semibold bg-orange-50 text-orange-700 border border-orange-200">${escapeHtml(row.corresponding_fileno)}</span>` : '<span class="text-gray-400">-</span>'}</td>`)}
         ${col('pp_lands_fileno', `<td class="${standardCellClass}">${row.pp_lands_fileno ? `<span class="inline-flex items-center px-3 py-0.5 rounded-full text-xs font-semibold bg-sky-50 text-sky-700 border border-sky-200">${escapeHtml(row.pp_lands_fileno)}</span>` : '<span class="text-gray-400">-</span>'}</td>`)}
@@ -321,6 +327,8 @@ function renderRows(rows) {
         ${col('plot_number', `<td class="${standardCellClass}">${escapeHtml(row.plot_number)}</td>`)}
         ${col('indexed_date', `<td class="${standardCellClass}">${escapeHtml(row.indexed_at ?? '')}</td>`)}
         ${col('indexed_by', buildIndexedByCell(row, standardCellClass))}
+        ${col('updated_by', `<td class="${standardCellClass}">${escapeHtml(row.updated_by ?? '-')}</td>`)}
+        ${col('updated_at', `<td class="${standardCellClass}">${escapeHtml(row.updated_at ?? '-')}</td>`)}
         ${col('tp_no', `<td class="${standardCellClass}">${escapeHtml(row.tp_no)}</td>`)}
         ${col('lpkn_no', `<td class="${standardCellClass}">${escapeHtml(row.lpkn_no)}</td>`)}
         ${col('land_use_type', `<td class="p-3 whitespace-nowrap">${landUseBadge}</td>`)}
@@ -335,18 +343,225 @@ function renderRows(rows) {
       `;
 
     return `
-      <tr class="hover:bg-gray-50 ${genderClass}" ${genderData} data-row-id="${row.id}">
+      <tr class="hover:bg-gray-50 ${genderClass}${row.is_crossed_out ? ' crossed-out-row' : ''}" ${genderData} ${rtData} data-row-id="${row.id}">
         ${rowCells}
-        ${config.hideActions ? '' : `<td class="p-3 whitespace-nowrap text-center">${buildActionsMenu(row, viewUrl)}</td>`}
+        ${config.hideActions ? '' : `<td class="p-3 whitespace-nowrap text-center">${row.is_crossed_out ? '<span class="text-gray-300">&mdash;</span>' : buildActionsMenu(row, viewUrl)}</td>`}
       </tr>
     `;
-  }).join('');
+  };
+
+  versionRowBuilder = buildRow;
+  const fragments = rows.map((row, rowIndex) => buildRow(row, rowIndex)).join('');
 
   dom.tableBody.innerHTML = fragments;
+  attachVersionButtons(rows);
+  attachBlockButtons(rows);
   bindActionHandlers();
+  if (window.RelatedTempExpand) window.RelatedTempExpand.scan(dom.tableBody);
   if (window.lucide && typeof window.lucide.createIcons === 'function') {
     window.lucide.createIcons();
   }
+}
+
+// ─── Record State Versions (Kunle, 2026-11-13) ─────────────────────────────
+// An edited file gets an "Edited" button in its File No cell; it opens the earlier
+// versions as rows under it: same cells as the live row, red-tinted, with the values
+// the next edit replaced crossed out. The version numbers show only once it is open.
+// Read from file_snapshots via /api/indexed-files/versions/{id}. Only on a page whose
+// config sets recordVersionsUrlTemplate (the main table).
+let versionRowBuilder = null;
+
+function versionFileCol() {
+  const ths = Array.from(dom.table.querySelectorAll('thead th'));
+  return ths.findIndex(th => th.dataset.sort === 'file_number');
+}
+
+function attachVersionButtons(rows) {
+  if (!config.recordVersionsUrlTemplate) return;
+  const col = versionFileCol();
+  if (col < 0) return;
+  rows.forEach((row) => {
+    const v = parseInt(row.version, 10) || 1;
+    if (v <= 1) return;
+    const tr = dom.tableBody.querySelector(`tr[data-row-id="${CSS.escape(String(row.id))}"]`);
+    const td = tr && tr.children[col];
+    if (!td) return;
+    td.insertAdjacentHTML('beforeend', `<div class="rsv-label"><button type="button" class="rsv-toggle" aria-expanded="false"
+        data-id="${escapeHtml(row.id)}" data-version="${v}" title="Show the earlier versions of this record">
+        <i data-lucide="chevron-right" class="rsv-chevron w-3.5 h-3.5"></i><span class="rsv-toggle-text">Edited</span>
+      </button></div>`);
+  });
+}
+
+function versionLabel(version) {
+  // No editor recorded (a data fix): the name is left blank, never "unknown".
+  const who = version.by ? ` by ${escapeHtml(version.by)}` : '';
+  const when = version.at ? ` &middot; ${escapeHtml(version.at)}` : '';
+  if (version.kind === 'indexed') return `Indexed${who}${when}`;
+  if (version.kind === 'earliest') return `Earliest saved state${who ? ',' + who : ''}${when}`;
+  return `Edited${who}${when}`;
+}
+
+// A version row's cells, drawn by the table's own row builder.
+function versionCells(row) {
+  const tpl = document.createElement('tbody');
+  tpl.innerHTML = versionRowBuilder(row, 0, true).trim();
+  const tr = tpl.querySelector('tr');
+  return tr ? Array.from(tr.children) : [];
+}
+
+async function toggleRecordVersions(btn) {
+  const tr = btn.closest('tr');
+  const id = btn.dataset.id;
+  const open = btn.getAttribute('aria-expanded') === 'true';
+  const label = btn.querySelector('.rsv-toggle-text');
+  dom.tableBody.querySelectorAll(`tr.rsv-row[data-rsv-of="${CSS.escape(id)}"]`).forEach(r => r.remove());
+  btn.setAttribute('aria-expanded', open ? 'false' : 'true');
+  tr.classList.toggle('rsv-open', !open);
+  if (label) label.innerHTML = open ? 'Edited' : `V${escapeHtml(btn.dataset.version)} &middot; Current`;
+  if (open || !versionRowBuilder) return;
+
+  const colCount = tr.children.length;
+  const fileCol = versionFileCol();
+  let versions = [];
+  try {
+    const json = await fetchJson(config.recordVersionsUrlTemplate.replace('__ID__', encodeURIComponent(id)));
+    if (!json.success) throw new Error(json.message || 'Request failed');
+    versions = (json.versions || []).filter(v => v && v.row);
+  } catch (e) {
+    tr.insertAdjacentHTML('afterend', `<tr class="rsv-row" data-rsv-of="${escapeHtml(id)}"><td colspan="${colCount}" class="p-3 text-sm text-red-700">Could not load the versions of this record. Close and try again.</td></tr>`);
+    return;
+  }
+
+  // Every version is drawn; the newest is the live row above and is only compared against.
+  const drawn = versions.map(v => ({ v, cells: versionCells(v.row) }));
+  const html = drawn.slice(0, -1).map((d, i) => {
+    const next = drawn[i + 1];
+    const last = d.cells.length - 1;
+    const tds = d.cells.map((td, c) => {
+      if (c === last && !config.hideActions) return '<td class="p-3"></td>';
+      // Compared on what the cell shows: a button can carry other fields in its attributes.
+      const replaced = next && next.cells[c] && td.textContent.replace(/\s+/g, ' ').trim() !== next.cells[c].textContent.replace(/\s+/g, ' ').trim();
+      if (replaced) {
+        td.classList.add('rsv-was');
+        td.innerHTML = `<span class="rsv-old">${td.innerHTML}</span>`;
+      }
+      if (c === fileCol) {
+        td.insertAdjacentHTML('beforeend', `<div class="rsv-label"><span class="rsv-tag rsv-tag-old">V${d.v.version}</span><span class="rsv-sub">${versionLabel(d.v)}</span></div>`);
+      }
+      return td.outerHTML;
+    }).join('');
+    return `<tr class="rsv-row" data-rsv-of="${escapeHtml(id)}">${tds}</tr>`;
+  }).reverse().join('');
+
+  tr.insertAdjacentHTML('afterend', html || `<tr class="rsv-row" data-rsv-of="${escapeHtml(id)}"><td colspan="${colCount}" class="p-3 text-sm text-gray-500">No earlier versions recorded.</td></tr>`);
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+if (config.recordVersionsUrlTemplate && dom.tableBody) {
+  dom.tableBody.addEventListener('click', (event) => {
+    const btn = event.target.closest('.rsv-toggle');
+    if (!btn) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggleRecordVersions(btn);
+  });
+}
+
+// ─── Land Block Indexing (user, 2026-11-16) ─────────────────────────────────
+// A block-indexed file gets a "Block · N files" button in its File No cell; it opens
+// the files held in the block (one per holder / plot) as a small table under the row.
+// The files come with the list row (block_files), so nothing more is fetched.
+// Styles live here, not in a stylesheet: this script also draws the shared indexed-files table component.
+function ensureBlockStyles() {
+  if (document.getElementById('blk-styles')) return;
+  const css = `
+    .blk-toggle { display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:700; padding:2px 8px 2px 4px;
+      margin-top:4px; border-radius:9999px; border:1px solid #c7d2fe; background:#eef2ff; color:#4338ca; cursor:pointer; }
+    .blk-toggle:hover { background:#e0e7ff; }
+    .blk-toggle:focus-visible { outline:2px solid #4f46e5; outline-offset:2px; }
+    .blk-toggle .blk-chevron { transition:transform .15s; }
+    .blk-toggle[aria-expanded="true"] .blk-chevron { transform:rotate(90deg); }
+    tr.blk-open > td { background:#eef2ff !important; }
+    tr.blk-row > td { background:#f8fafc !important; padding:8px 12px 12px 12px !important; }
+    .blk-panel { position:sticky; left:12px; display:inline-block; width:max-content; max-width:min(1000px, calc(100vw - 420px)); border:1px solid #c7d2fe; border-radius:10px; background:#fff; overflow-x:auto; }
+    .blk-title { display:flex; align-items:center; gap:6px; margin:0; padding:8px 12px; font-size:12px; font-weight:700; color:#4338ca; border-bottom:1px solid #e0e7ff; }
+    .blk-table { width:auto; border-collapse:collapse; font-size:12.5px; }
+    .blk-table thead, .blk-table thead tr, .blk-table th { position:static !important; height:auto !important; top:auto !important; }
+    .blk-table th { text-align:left; padding:6px 12px; font-size:10.5px; text-transform:uppercase; letter-spacing:.04em; color:#64748b; background:#f8fafc; white-space:nowrap; }
+    .blk-table td { padding:6px 12px; border-top:1px solid #f1f5f9; color:#334155; white-space:nowrap; }
+    tr.block-index-row { background-color:#ede9fe !important; }
+    tr.block-index-row:hover { background-color:#ddd6fe !important; }
+    tr.block-index-row > td:first-child { box-shadow: inset 4px 0 0 0 #7c3aed !important; }
+    .blk-tag { display:inline-flex; align-items:center; gap:3px; margin-top:4px; padding:1px 6px; border-radius:4px; font-size:9.5px; font-weight:800;
+      letter-spacing:.03em; text-transform:uppercase; background:#7c3aed; color:#fff; white-space:nowrap; }
+    @media (prefers-reduced-motion: reduce) { .blk-toggle .blk-chevron { transition:none; } }`;
+  document.head.insertAdjacentHTML('beforeend', `<style id="blk-styles">${css}</style>`);
+}
+
+function attachBlockButtons(rows) {
+  const col = versionFileCol();
+  if (col < 0) return;
+  ensureBlockStyles();
+  rows.forEach((row) => {
+    const files = Array.isArray(row.block_files) ? row.block_files : [];
+    if (!files.length) return;
+    const tr = dom.tableBody.querySelector(`tr[data-row-id="${CSS.escape(String(row.id))}"]`);
+    const td = tr && tr.children[col];
+    if (!td) return;
+    // KANGIS Block (user, 2026-11-17): a land file holding several KANGIS files, and each
+    // of those KANGIS files, list the land file + every KANGIS file.
+    const isKangis = row.block_type === 'kangis';
+    // The whole row is tinted violet with a small tag, so a block row stands out in the
+    // list (user, 2026-11-17). The colour key lists it beside the gender colours.
+    tr.classList.add('block-index-row');
+    td.insertAdjacentHTML('beforeend', `<div class="rsv-label"><span class="blk-tag" title="${isKangis ? 'KANGIS Block Indexing: several KANGIS files on one land file' : 'Land Block Indexing: several plots and holders in one file'}"><i data-lucide="layers" class="w-2.5 h-2.5"></i>${isKangis ? 'KANGIS Block Indexing' : 'Land Block Indexing'}</span></div>`);
+    td.insertAdjacentHTML('beforeend', `<div class="rsv-label"><button type="button" class="blk-toggle" aria-expanded="false"
+        data-id="${escapeHtml(row.id)}" title="${isKangis ? 'Show the KANGIS files of this land file' : 'Show the files in this block'}">
+        <i data-lucide="chevron-right" class="blk-chevron w-3.5 h-3.5"></i><i data-lucide="layers" class="w-3 h-3"></i>
+        <span>${isKangis ? 'KANGIS Block' : 'Block'} &middot; ${files.length} file${files.length === 1 ? '' : 's'}</span>
+      </button></div>`);
+    const btn = td.querySelector('.blk-toggle');
+    btn._blockFiles = files;
+    btn._blockType = row.block_type || 'land';
+    btn._blockLand = row.block_land_file || '';
+  });
+}
+
+function toggleBlockFiles(btn) {
+  const tr = btn.closest('tr');
+  const id = btn.dataset.id;
+  const open = btn.getAttribute('aria-expanded') === 'true';
+  dom.tableBody.querySelectorAll(`tr.blk-row[data-blk-of="${CSS.escape(id)}"]`).forEach(r => r.remove());
+  btn.setAttribute('aria-expanded', open ? 'false' : 'true');
+  tr.classList.toggle('blk-open', !open);
+  if (open) return;
+  const files = btn._blockFiles || [];
+  const dash = '<span class="text-gray-400">-</span>';
+  const cell = v => (v === null || v === undefined || String(v).trim() === '') ? dash : escapeHtml(v);
+  // Property order: Plot No., District, LGA, Location.
+  const isKangis = btn._blockType === 'kangis';
+  const body = files.map((f, i) => `<tr${isKangis && f.role === 'Land file' ? ' style="background:#eef2ff;"' : ''}>
+      <td>${i + 1}</td><td class="font-semibold">${cell(f.file_number)}${isKangis && f.role ? `<div class="text-[10px] font-normal text-gray-500">${escapeHtml(f.role)}</div>` : ''}</td><td>${cell(f.holder)}</td>
+      <td>${cell(f.plot_number)}</td><td>${cell(f.district)}</td><td>${cell(f.lga)}</td><td>${cell(f.location)}</td>
+    </tr>`).join('');
+  tr.insertAdjacentHTML('afterend', `<tr class="blk-row" data-blk-of="${escapeHtml(id)}"><td colspan="${tr.children.length}">
+      <div class="blk-panel" data-column-picker="off">
+        <p class="blk-title"><i data-lucide="layers" class="w-3.5 h-3.5"></i> Files in this block (${files.length})${isKangis ? ` &mdash; KANGIS Block, land file ${escapeHtml(btn._blockLand)}` : ''}</p>
+        <table class="blk-table"><thead><tr><th>S/N</th><th>File No.</th><th>Holder</th><th>Plot No.</th><th>District</th><th>LGA</th><th>Location</th></tr></thead>
+        <tbody>${body}</tbody></table>
+      </div></td></tr>`);
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+if (dom.tableBody) {
+  dom.tableBody.addEventListener('click', (event) => {
+    const btn = event.target.closest('.blk-toggle');
+    if (!btn) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggleBlockFiles(btn);
+  });
 }
 
 function buildViewUrl(viewUrl, id) {
@@ -488,6 +703,20 @@ function buildActionsMenu(row, viewUrl) {
           View Details
         </button>`;
 
+  // Open Folio: the file's virtual folder in the VFS, in place of View Scanned File
+  // (Kunle, 2026-11-14). The VFS does not show the Correspondence File (Cadastral_*
+  // folders), so that keeps its own item, opened in the scanned-page viewer. Only where
+  // the page sets them, i.e. the main Files table.
+  const scannedFileNumber = String(row.file_number || row.temp_file_no || '').trim();
+  const hasScannedTarget = scannedFileNumber !== '' && scannedFileNumber !== '-';
+  const viewScannedButton = (!config.folioUrlTemplate ? '' : `<a href="${escapeHtml(config.folioUrlTemplate.replace('__ID__', encodeURIComponent(id)))}" target="_blank" rel="noopener" class="flex items-start gap-2.5 w-full text-left px-4 py-2.5 text-sm text-emerald-700 hover:bg-emerald-50 transition-colors">
+          <i data-lucide="folder-open" class="h-4 w-4 mt-0.5 shrink-0 text-emerald-600"></i>
+          <span class="leading-snug">Open Folio</span>
+        </a>`) + (!config.scanCheckUrl ? '' : `<button type="button" class="view-scanned-file-btn flex items-start gap-2.5 w-full text-left px-4 py-2.5 text-sm ${hasScannedTarget ? 'text-amber-700 hover:bg-amber-50' : 'text-gray-400 cursor-not-allowed opacity-40'} transition-colors" data-file-id="${id}" data-file-number="${escapeHtml(scannedFileNumber)}" data-correspondence-only="1" ${hasScannedTarget ? '' : 'disabled="disabled"'}>
+          <i data-lucide="mail" class="h-4 w-4 mt-0.5 shrink-0 ${hasScannedTarget ? 'text-amber-600' : 'text-gray-300'}"></i>
+          <span class="leading-snug">Correspondence File</span>
+        </button>`);
+
   // config.canEdit / canPrint come from the blade component and mirror the module
   // permission the route middleware enforces, so the menu shows only what will work.
   const editButton = (editUrl && config.canEdit !== false)
@@ -572,6 +801,13 @@ function buildActionsMenu(row, viewUrl) {
   const moveToDuplicatesButton = !config.canMoveToIndexingDuplicates ? '' : `<button type="button" class="move-indexing-duplicate-btn flex items-start gap-2.5 w-full text-left px-4 py-2.5 text-sm text-rose-700 hover:bg-rose-50 transition-colors" data-file-id="${id}" data-file-number="${safeFileNumber}">
           <i data-lucide="folder-minus" class="h-4 w-4 mt-0.5 shrink-0 text-rose-600"></i>
           <span class="leading-snug">Move to Indexing Duplicates</span>
+        </button>`;
+
+  // Move Transaction: takes chosen PRA / File History / CofO rows off this file
+  // (wrong, or not in this physical file). Super Admin only, like the two above.
+  const moveTransactionButton = !config.canMoveTransactions ? '' : `<button type="button" class="move-transaction-btn flex items-start gap-2.5 w-full text-left px-4 py-2.5 text-sm text-rose-700 hover:bg-rose-50 transition-colors" data-file-id="${id}" data-file-number="${safeFileNumber}">
+          <i data-lucide="file-output" class="h-4 w-4 mt-0.5 shrink-0 text-rose-600"></i>
+          <span class="leading-snug">Move Transaction</span>
         </button>`;
 
   const duplicateCallupButton = `<button type="button" class="duplicate-callup-btn block w-full text-left px-4 py-2.5 text-sm ${row.has_duplicate ? 'text-rose-700 hover:bg-rose-50' : 'text-gray-400 cursor-not-allowed opacity-40'} transition-colors" data-file-id="${id}" data-file-number="${safeFileNumber}" ${row.has_duplicate ? '' : 'disabled="disabled"'}>
@@ -676,7 +912,7 @@ function buildActionsMenu(row, viewUrl) {
             ${editButton}
             ${trackingButton}
             ${updatePlaceholderButton}
-            ${moveToDuplicatesButton ? '<div class="border-t border-slate-50 my-1.5"></div>' + moveToDuplicatesButton : ''}
+            ${(moveTransactionButton || moveToDuplicatesButton) ? '<div class="border-t border-slate-50 my-1.5"></div>' + moveTransactionButton + moveToDuplicatesButton : ''}
           </div>
         </div>
       </div>
@@ -694,7 +930,9 @@ function buildActionsMenu(row, viewUrl) {
              <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">File Actions</p>
           </div>
           ${viewButton}
+          ${viewScannedButton}
           ${viewTransactionsButton}
+          ${moveTransactionButton}
           ${viewRelatedFilesButton}
           ${trackingButton}
           ${editButton}
@@ -866,6 +1104,15 @@ function handleTableBodyClick(event) {
     return;
   }
 
+  const moveTransactionBtn = event.target.closest('.move-transaction-btn');
+  if (moveTransactionBtn) {
+    event.preventDefault();
+    event.stopPropagation();
+    closeAllActionMenus();
+    handleMoveTransaction(moveTransactionBtn);
+    return;
+  }
+
   const moveDuplicateButton = event.target.closest('.move-indexing-duplicate-btn');
   if (moveDuplicateButton) {
     event.preventDefault();
@@ -957,12 +1204,27 @@ function handleTableBodyClick(event) {
     return;
   }
 
+  const scannedBtn = event.target.closest('.view-scanned-file-btn');
+  if (scannedBtn) {
+    event.preventDefault();
+    event.stopPropagation();
+    closeAllActionMenus();
+    openScannedFile(scannedBtn.getAttribute('data-file-number'), scannedBtn.getAttribute('data-file-id'),
+      { correspondenceOnly: scannedBtn.hasAttribute('data-correspondence-only') });
+    return;
+  }
+
   const edmsViewBtn = event.target.closest('.edms-view-files-btn');
   if (edmsViewBtn) {
     event.preventDefault();
     event.stopPropagation();
     const id = edmsViewBtn.getAttribute('data-id');
     const fileNumber = edmsViewBtn.getAttribute('data-file-number');
+    // Main Files table: the link opens the Blind Scan folder (user, 2026-11-04).
+    if (edmsViewBtn.hasAttribute('data-blind-scan')) {
+      openScannedFile(fileNumber, id);
+      return;
+    }
     const registryFolder = edmsViewBtn.getAttribute('data-registry-folder') || 'Cadastral_Registry';
     openEdmsFilesModal(id, fileNumber, registryFolder);
   }
@@ -1319,7 +1581,7 @@ function openRelatedFilesModal(id, options) {
         tbody.innerHTML = data.data.map((file, idx) => `
           <tr class="hover:bg-gray-50 transition-colors related-file-row" data-file-number="${escapeHtml(file.file_number)}">
             <td class="px-4 py-3 text-sm text-gray-600 font-medium">
-              ${isMulti ? `
+              ${isMulti && !file.is_kangis_container ? `
                 <label class="inline-flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" class="related-file-select h-4 w-4 rounded border-gray-300 text-red-600 focus:ring-red-500"
                     data-file-number="${escapeHtml(file.file_number)}"
@@ -1335,8 +1597,8 @@ function openRelatedFilesModal(id, options) {
                     <i data-lucide="download" class="w-3 h-3 opacity-60"></i>
                 </button>
             </td>
-            <td class="px-4 py-3 text-sm text-gray-700 font-semibold js-cell-title">${escapeHtml(file.file_title || '-')}</td>
-            <td class="px-4 py-3 text-sm text-gray-600 js-cell-location">${escapeHtml(file.location || '-')}</td>
+            <td class="px-4 py-3 text-sm text-gray-700 font-semibold"><span class="js-cell-title">${escapeHtml(file.file_title || '-')}</span>${file.link_file_title ? `<div class="text-[10px] font-normal text-gray-400 mt-0.5" title="Name typed on this link; the title above is from the file's own indexing">Typed on link: ${escapeHtml(file.link_file_title)}</div>` : ''}</td>
+            <td class="px-4 py-3 text-sm text-gray-600 js-cell-location">${escapeHtml(locationWithoutPlot(file.location, file.plot_number) || '-')}</td>
             <td class="px-4 py-3 text-xs text-gray-500">
                 <div class="flex flex-col gap-1">
                     <span class="font-medium js-cell-plot">Plot: ${escapeHtml(file.plot_number || '-')}</span>
@@ -1344,12 +1606,17 @@ function openRelatedFilesModal(id, options) {
                 </div>
             </td>
             <td class="px-4 py-3 text-center">
+              ${file.is_kangis_container ? `
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold border" style="background:#fff7ed;color:#c2410c;border-color:#fed7aa;"
+                    title="Linked on the KANGIS file's own record; edit or unlink it from that file">
+                    <i data-lucide="folder-tree" class="w-3 h-3"></i> KANGIS file
+                </span>` : `
                 <button type="button" class="edit-related-file-btn p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
                     data-id="${file.id}"
                     data-parent-id="${id}"
                     data-file-number="${escapeHtml(file.file_number)}"
-                    data-file-title="${escapeHtml(file.file_title || '')}"
-                    data-location="${escapeHtml(file.location || '')}"
+                    data-file-title="${escapeHtml(file.link_file_title || file.file_title || '')}"
+                    data-location="${escapeHtml(locationWithoutPlot(file.location, file.plot_number))}"
                     data-plot-number="${escapeHtml(file.plot_number || '')}"
                     data-tp-no="${escapeHtml(file.tp_no || '')}"
                     data-lpkn-no="${escapeHtml(file.lpkn_no || '')}">
@@ -1363,7 +1630,7 @@ function openRelatedFilesModal(id, options) {
                     data-file-number="${escapeHtml(file.file_number)}"
                     data-prop-id="${escapeHtml(file.prop_id || '')}">
                     <i data-lucide="unlink" class="w-4 h-4"></i>
-                </button>
+                </button>`}
             </td>
           </tr>
         `).join('');
@@ -1395,6 +1662,226 @@ function openRelatedFilesModal(id, options) {
       console.error(err);
       tbody.innerHTML = '<tr><td colspan="6" class="px-4 py-8 text-center text-sm text-red-500 font-medium">Error loading related files. Please try again.</td></tr>';
     });
+}
+
+/**
+ * View Scanned File / the main table's View Files link (user, 2026-11-04): open the file's
+ * Blind Scan folder (EDMS/BLIND_SCAN/<Registry>_Raw/<file no.>) in the shared scanned-page
+ * viewer. The folder is found by the scan check Create File Index and Legal Search use, so
+ * spelling variants match the same way. With no Blind Scan folder it falls back to the
+ * other scanned copies the check knows (upload folders, raw scans on the records server,
+ * then the Digital Archive).
+ */
+const SCAN_SOURCE_ORDER = ['blind_scan', 'scan_upload', 'upload', 'records_server'];
+
+/**
+ * Reassign FileNo, as on Doc-WARE and Page Typing. The dialog works on scan ids, so the
+ * file's scans are fetched first.
+ */
+async function openReassignFileNo(fileIndexingId, fileNumber) {
+  if (!window.scanReassignmentManager) {
+    Swal.fire({ icon: 'error', title: 'Reassignment unavailable', text: 'The reassignment dialog did not load on this page.' });
+    return;
+  }
+
+  try {
+    const response = await fetch(`/scan-uploads/file-scans?file_indexing_id=${encodeURIComponent(fileIndexingId)}`, {
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    const payload = await response.json();
+    const documents = payload?.data?.documents || [];
+
+    if (!documents.length) {
+      Swal.fire({ icon: 'info', title: 'Nothing to reassign', text: `${fileNumber || 'This file'} has no scanned documents to move.` });
+      return;
+    }
+
+    window.scanReassignmentManager.openModal(documents.map((doc) => doc.id), documents, { title: 'Reassign FileNo' });
+  } catch (error) {
+    Swal.fire({ icon: 'error', title: 'Could not load the documents', text: error.message });
+  }
+}
+
+// The table's scan counts change with the file the scans moved to or from.
+window.addEventListener('scans-reassigned', () => loadTable());
+
+function openScannedFile(fileNumber, fileId, options = {}) {
+  fileNumber = String(fileNumber || '').trim();
+  const notify = (icon, title, text) => (window.Swal ? Swal.fire({ icon, title, text }) : alert(title + '\n\n' + text));
+  if (!fileNumber || fileNumber === '-') {
+    notify('info', 'No file number', 'This record has no file number to look up.');
+    return;
+  }
+  if (!window.KlaesScanViewer) {
+    notify('info', 'Viewer unavailable', 'The scanned-page viewer is not available on this page.');
+    return;
+  }
+
+  if (window.Swal) {
+    Swal.fire({ title: 'Finding scanned file…', text: fileNumber, allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+  }
+
+  const url = (config.scanCheckUrl || '/scan-check') + '?file_number=' + encodeURIComponent(fileNumber);
+  fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' } })
+    .then(r => r.json().then(d => ({ ok: r.ok, d })))
+    .then(({ ok, d }) => {
+      if (!ok || !d.success) throw new Error(d.message || 'The scan check failed.');
+
+      const sources = Array.isArray(d.sources) ? d.sources : [];
+      const scanned = sources
+        .filter(s => s.token && SCAN_SOURCE_ORDER.includes(s.source))
+        .sort((a, b) => (SCAN_SOURCE_ORDER.indexOf(a.source) - SCAN_SOURCE_ORDER.indexOf(b.source)) || ((b.pages || 0) - (a.pages || 0)));
+      // The Correspondence File sits in its own folder under the same number, so it is
+      // kept apart from the main file's scans (user, 2026-11-06).
+      const correspondence = scanned.filter(s => s.is_correspondence);
+      const folders = scanned.filter(s => !s.is_correspondence);
+      const blind = folders.filter(s => s.source === 'blind_scan');
+      const archive = sources.find(s => s.source === 'digital_archive' && s.view_url);
+
+      if (window.Swal) Swal.close();
+
+      const viewerActions = !config.canManageScans || !fileId ? [] : [
+        {
+          label: 'Move to NR',
+          onClick: () => {
+            if (!window.EdmsRegistryTransfer) {
+              notify('error', 'Unavailable', 'The registry transfer dialog did not load on this page.');
+              return;
+            }
+            window.EdmsRegistryTransfer.open(fileId, fileNumber, () => loadTable());
+          },
+        },
+        {
+          label: 'Reassign FileNo',
+          onClick: () => openReassignFileNo(fileId, fileNumber),
+        },
+      ];
+      const openSource = s => window.KlaesScanViewer.open({
+        token: s.token,
+        title: fileNumber + ' — ' + (s.label || 'Scanned'),
+        subtitle: (s.folder || '') + ' · ' + (s.pages || 0) + ' page(s)',
+        actions: viewerActions,
+      });
+
+      // The action menu's Correspondence File item: that folder alone. The Main File
+      // opens in the VFS (Open Folio) instead.
+      if (options.correspondenceOnly) {
+        if (!correspondence.length) {
+          notify('info', 'No Correspondence File', `No Correspondence File has been scanned for ${fileNumber}.`);
+          return;
+        }
+        if (correspondence.length === 1 || !window.Swal) {
+          openSource(correspondence[0]);
+          return;
+        }
+        const inputOptions = {};
+        correspondence.forEach((s, i) => { inputOptions[i] = `${s.label}: ${s.folder} (${s.pages} page${s.pages === 1 ? '' : 's'})`; });
+        Swal.fire({
+          title: 'Choose a Correspondence File folder',
+          input: 'radio',
+          inputOptions,
+          inputValue: '0',
+          showCancelButton: true,
+          confirmButtonText: 'Open',
+        }).then(res => { if (res.isConfirmed) openSource(correspondence[Number(res.value) || 0]); });
+        return;
+      }
+
+      const choices = blind.length ? blind : folders;
+      if (correspondence.length && window.Swal) {
+        chooseScannedFile(fileNumber, choices, choices.length ? null : archive, correspondence, openSource);
+        return;
+      }
+      if (correspondence.length && !choices.length) {
+        openSource(correspondence[0]);
+        return;
+      }
+      if (choices.length === 1) {
+        openSource(choices[0]);
+        return;
+      }
+      if (choices.length > 1 && window.Swal) {
+        // Several folders (e.g. "<file no.>" and "<file no.> - Copy"): let the user pick.
+        const inputOptions = {};
+        choices.forEach((s, i) => { inputOptions[i] = `${s.label}: ${s.folder} (${s.pages} page${s.pages === 1 ? '' : 's'})`; });
+        Swal.fire({
+          title: 'Choose a scanned folder',
+          input: 'radio',
+          inputOptions,
+          inputValue: '0',
+          showCancelButton: true,
+          confirmButtonText: 'Open',
+        }).then(res => { if (res.isConfirmed) openSource(choices[Number(res.value) || 0]); });
+        return;
+      }
+      if (choices.length) {
+        openSource(choices[0]);
+        return;
+      }
+      if (archive) {
+        window.open(archive.view_url, '_blank');
+        return;
+      }
+      notify('info', 'No scanned file found', d.message || `No scanned pages were found for ${fileNumber}.`);
+    })
+    .catch(err => {
+      if (window.Swal) Swal.close();
+      notify('error', 'Could not open the scanned file', err.message || 'Please try again.');
+    });
+}
+
+/**
+ * A file with a Correspondence File: the Main File and the Correspondence File side by side,
+ * so one is never opened and taken for the other. Says so plainly when the Correspondence
+ * File is all that has been scanned. Inline styles: the Tailwind v2 CDN has no rose palette.
+ */
+function chooseScannedFile(fileNumber, mainFolders, archive, correspondence, openSource) {
+  const pages = n => `${n || 0} page${n === 1 ? '' : 's'}`;
+  const row = (index, title, detail, colour) => `
+    <button type="button" data-scan-choice="${index}" style="display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:10px 12px;margin-top:6px;text-align:left;background:#fff;border:1px solid #e2e8f0;border-left:4px solid ${colour};border-radius:8px;cursor:pointer;">
+      <span style="min-width:0;">
+        <span style="display:block;font-size:13px;font-weight:600;color:#1e293b;">${escapeHtml(title)}</span>
+        <span style="display:block;font-size:11px;color:#64748b;word-break:break-all;">${escapeHtml(detail)}</span>
+      </span>
+      <span style="flex-shrink:0;font-size:12px;font-weight:600;color:#2563eb;">Open</span>
+    </button>`;
+  const heading = (text, colour) => `<p style="margin:14px 0 2px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:${colour};">${text}</p>`;
+
+  const actions = [];
+  const add = (action, ...rowArgs) => { actions.push(action); return row(actions.length - 1, ...rowArgs); };
+
+  const mainRows = mainFolders.map(s => add(() => openSource(s), s.label, `${s.folder} · ${pages(s.pages)}`, '#059669'));
+  if (archive) {
+    mainRows.push(add(() => window.open(archive.view_url, '_blank'), archive.label, `${archive.folder} · ${pages(archive.pages)}`, '#059669'));
+  }
+  const correspondenceRows = correspondence.map(s => add(() => openSource(s), s.label, `${s.folder} · ${pages(s.pages)}`, '#d97706'));
+
+  const mainBlock = mainRows.length
+    ? mainRows.join('')
+    : `<div style="margin-top:6px;padding:10px 12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;font-size:12px;color:#92400e;">
+        No Main File scan was found for this number. Only the Correspondence File has been scanned.
+      </div>`;
+
+  Swal.fire({
+    title: 'Scanned files',
+    width: 560,
+    showConfirmButton: false,
+    showCancelButton: true,
+    cancelButtonText: 'Close',
+    html: `<div style="text-align:left;">
+        <p style="font-size:13px;color:#475569;"><strong>${escapeHtml(fileNumber)}</strong> has a Correspondence File, kept apart from the Main File.</p>
+        ${heading('Main File', '#047857')}${mainBlock}
+        ${heading('Correspondence File', '#b45309')}${correspondenceRows.join('')}
+      </div>`,
+    didOpen: (popup) => {
+      popup.querySelectorAll('[data-scan-choice]').forEach((button) => {
+        button.addEventListener('click', () => {
+          Swal.close();
+          actions[Number(button.getAttribute('data-scan-choice'))]();
+        });
+      });
+    },
+  });
 }
 
 function openEdmsFilesModal(id, fileNumber, registryFolder) {
@@ -1697,7 +2184,7 @@ function bindRelatedFilenoBackfill() {
             if (el && val != null && String(val).trim() !== '') el.textContent = val;
           };
           setCell('.js-cell-title', d.file_title);
-          setCell('.js-cell-location', d.location);
+          setCell('.js-cell-location', locationWithoutPlot(d.location, d.plot_number));
           if (d.plot_number != null && String(d.plot_number).trim() !== '') {
             const plot = row.querySelector('.js-cell-plot');
             if (plot) plot.textContent = 'Plot: ' + d.plot_number;
@@ -1711,7 +2198,7 @@ function bindRelatedFilenoBackfill() {
           const editBtn = row.querySelector('.edit-related-file-btn');
           if (editBtn) {
             if (d.file_title) editBtn.dataset.fileTitle = d.file_title;
-            if (d.location) editBtn.dataset.location = d.location;
+            if (d.location) editBtn.dataset.location = locationWithoutPlot(d.location, d.plot_number);
             if (d.plot_number) editBtn.dataset.plotNumber = d.plot_number;
             if (d.tp_no) editBtn.dataset.tpNo = d.tp_no;
             if (d.lpkn_no) editBtn.dataset.lpknNo = d.lpkn_no;
@@ -2777,16 +3264,15 @@ async function generateMatchedFileCommissioningSheetPDF(row, watermarkText = 'OR
   doc.line(rightColX, colTopY + 9, rightColX + colWidth, colTopY + 9);
   doc.setDrawColor(120);
 
-  const mainLocationParts = [row.plot_number, row.district, row.lga].filter(v => v && String(v).trim() !== '' && String(v).trim() !== '-');
-  const mainLocation = (row.location && row.location !== '-') ? row.location : mainLocationParts.join(', ');
+  const mainLocationParts = [row.district, row.lga].filter(v => v && String(v).trim() !== '' && String(v).trim() !== '-');
+  const mainLocation = (row.location && row.location !== '-') ? locationWithoutPlot(row.location, row.plot_number) : mainLocationParts.join(', ');
 
   const matchedLocationParts = [];
   if (matchedDetails) {
-    if (matchedDetails.plot_no) matchedLocationParts.push(matchedDetails.plot_no);
     if (matchedDetails.district_name) matchedLocationParts.push(matchedDetails.district_name);
     if (matchedDetails.lga_name || matchedDetails.lga) matchedLocationParts.push(matchedDetails.lga_name || matchedDetails.lga);
   }
-  const matchedLocation = (matchedDetails && matchedDetails.location) ? matchedDetails.location : matchedLocationParts.join(', ');
+  const matchedLocation = (matchedDetails && matchedDetails.location) ? locationWithoutPlot(matchedDetails.location, matchedDetails.plot_no) : matchedLocationParts.join(', ');
 
   const mainFields = [
     ['File No:', mainFileNo],
@@ -3092,6 +3578,42 @@ function renderMovePreviewTable(title, rows, tone) {
 }
 
 /**
+ * Summary card for a move: one tile per group (indexing record, file number
+ * registry, property & title, file tracking, parties, linked rows) with its row
+ * count, plus the per-table breakdown underneath. `groups` is the server's
+ * `summary` array; `verb` is the action word on the card ("Snapshot & remove" /
+ * "Archived & removed").
+ */
+function renderMoveSummaryCard(groups, verb) {
+  if (!Array.isArray(groups) || groups.length === 0) {
+    return '';
+  }
+
+  const total = groups.reduce((sum, g) => sum + Number(g.total || 0), 0);
+
+  // Inline styles on purpose: the layout's Tailwind is the v2.2.19 CDN build,
+  // which has no rose palette and no arbitrary sizes, so class-only styling
+  // rendered this card as plain text.
+  const tiles = groups.map(g => `
+    <div style="background:#fff;border:1px solid #fecdd3;border-radius:8px;padding:8px 10px;">
+      <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#64748b;">${escapeHtml(g.group)}</div>
+      <div style="font-size:20px;font-weight:700;color:#be123c;line-height:1.2;">${Number(g.total).toLocaleString()}</div>
+      <div style="font-size:11px;color:#64748b;line-height:1.35;">${(g.tables || []).map(t => `${escapeHtml(t.label)} (${Number(t.count).toLocaleString()})`).join('<br>')}</div>
+    </div>
+  `).join('');
+
+  return `
+    <div style="margin-top:12px;text-align:left;background:#fff1f2;border:1px solid #fda4af;border-radius:12px;padding:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#be123c;">${escapeHtml(verb)}</span>
+        <span style="font-size:11px;font-weight:600;color:#be123c;">${total.toLocaleString()} row(s) in ${groups.length} group(s)</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px;">${tiles}</div>
+    </div>
+  `;
+}
+
+/**
  * Plain-text equivalent of the preview, for the no-SweetAlert fallback.
  */
 function movePreviewToText(rows) {
@@ -3144,6 +3666,293 @@ function pickDuplicateOfFileNumber() {
 }
 
 /**
+ * Move Transaction: take chosen transactions off this file.
+ *
+ * Lists the file's transactions the way View Transactions / Legal Search show
+ * them; rows that cannot move (timeline-generated rows, registered deeds, rows
+ * recorded under another file) are greyed out with the reason. The operator ticks
+ * rows, gives a reason and optionally the file they belong to; the server gives
+ * them one system temp file no (MOV-DUP-#####), snapshots them into
+ * moved_transactions and deletes them from PRA / File History / CofO.
+ *
+ * Styling is inline: the layout's Tailwind v2.2.19 CDN lacks many utilities.
+ */
+async function handleMoveTransaction(button) {
+  const fileId = button.getAttribute('data-file-id');
+  const fileNumber = button.getAttribute('data-file-number') || `File #${fileId}`;
+  if (!fileId) {
+    return;
+  }
+
+  if (typeof window.Swal === 'undefined' || typeof window.Swal.fire !== 'function') {
+    alert('The dialog library did not load. Refresh the page and try again.');
+    return;
+  }
+
+  const base = `${window.location.origin}/api/indexed-files/${encodeURIComponent(fileId)}`;
+
+  const loadRows = async () => {
+    window.Swal.fire({
+      title: 'Loading transactions…',
+      html: `<p style="font-size:14px;color:#475569;">Reading the timeline of <strong>${escapeHtml(fileNumber)}</strong>.</p>`,
+      allowOutsideClick: false,
+      didOpen: () => window.Swal.showLoading()
+    });
+    const response = await fetch(`${base}/transactions-for-move`, {
+      headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.success) {
+      throw new Error(payload.message || 'Could not load the transactions.');
+    }
+    return payload;
+  };
+
+  let payload;
+  try {
+    payload = await loadRows();
+  } catch (error) {
+    await window.Swal.fire({ icon: 'error', title: 'Failed', text: error.message });
+    return;
+  }
+
+  const rows = payload.rows || [];
+  const movable = rows.filter(r => r.movable);
+  const selected = new Set();
+  let reason = '';
+
+
+  const th = 'padding:6px 8px;text-align:left;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#475569;background:#f8fafc;border-bottom:1px solid #e2e8f0;white-space:nowrap;';
+  const td = 'padding:6px 8px;font-size:12px;color:#334155;border-bottom:1px solid #f1f5f9;vertical-align:top;text-align:left;';
+
+  const renderTable = () => {
+    if (!rows.length) {
+      return '<p style="font-size:13px;color:#94a3b8;padding:12px;">This file has no transactions on its timeline.</p>';
+    }
+    const allChecked = movable.length > 0 && movable.every(r => selected.has(r.key));
+    const body = rows.map(r => {
+      const isChecked = r.movable && selected.has(r.key);
+      const rowStyle = r.movable
+        ? (isChecked ? 'background:#fff1f2;' : '')
+        : 'background:#f8fafc;color:#94a3b8;opacity:.75;';
+      const cellStyle = td + (r.movable ? '' : 'color:#94a3b8;');
+      return `
+        <tr style="${rowStyle}">
+          <td style="${cellStyle}">
+            <input type="checkbox" class="mt-row-check" data-key="${escapeHtml(r.key || '')}"
+                   ${r.movable ? '' : 'disabled'} ${isChecked ? 'checked' : ''}
+                   title="${r.movable ? 'Select to move' : escapeHtml(r.blocked_reason || 'Cannot be moved')}">
+          </td>
+          <td style="${cellStyle}">${r.sn}</td>
+          <td style="${cellStyle}">
+            <div style="font-weight:600;">${escapeHtml(r.transaction_type || '—')}</div>
+            ${r.movable ? '' : `<div style="font-size:11px;color:#b45309;margin-top:2px;">${escapeHtml(r.blocked_reason || 'Cannot be moved')}</div>`}
+          </td>
+          <td style="${cellStyle}">${escapeHtml(r.party_1 || '—')}</td>
+          <td style="${cellStyle}">${escapeHtml(r.party_2 || '—')}</td>
+          <td style="${cellStyle}white-space:nowrap;">${escapeHtml(r.reg_no || '—')}</td>
+          <td style="${cellStyle}white-space:nowrap;">${escapeHtml(r.transaction_date || '—')}</td>
+          <td style="${cellStyle}white-space:nowrap;">${escapeHtml(r.source_label || '')}</td>
+        </tr>`;
+    }).join('');
+
+    return `
+      <div style="max-height:46vh;overflow:auto;border:1px solid #e2e8f0;border-radius:10px;">
+        <table style="width:100%;border-collapse:collapse;">
+          <thead style="position:sticky;top:0;z-index:1;">
+            <tr>
+              <th style="${th}"><input type="checkbox" id="mt-check-all" ${allChecked ? 'checked' : ''} ${movable.length ? '' : 'disabled'} title="Select all movable"></th>
+              <th style="${th}">S/N</th>
+              <th style="${th}">Transaction</th>
+              <th style="${th}">Party 1</th>
+              <th style="${th}">Party 2</th>
+              <th style="${th}">Reg. No</th>
+              <th style="${th}">Trans Date</th>
+              <th style="${th}">Source</th>
+            </tr>
+          </thead>
+          <tbody>${body}</tbody>
+        </table>
+      </div>`;
+  };
+
+  // Loops so "Back" on the confirm card returns here with ticks and reason kept.
+  // "Belongs to" (file picker) removed for now (user, 2026-10-24); the server
+  // still accepts belongs_to and moved_transactions keeps the column.
+  for (;;) {
+    const result = await window.Swal.fire({
+      title: 'Move Transaction',
+      width: 980,
+      html: `
+        <p style="font-size:13px;color:#475569;text-align:left;margin-bottom:10px;">
+          Transactions on <strong>${escapeHtml(fileNumber)}</strong>, as the timeline shows them.
+          Tick the ones that are not in this physical file or were entered wrongly. Greyed rows cannot be moved.
+        </p>
+        ${renderTable()}
+        <div id="mt-selected-count" style="font-size:12px;color:#be123c;font-weight:600;text-align:left;margin-top:8px;"></div>
+        <div style="margin-top:12px;text-align:left;">
+          <label style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#475569;">Reason <span style="color:#e11d48;">*</span></label>
+          <textarea id="mt-reason" rows="2" maxlength="500" placeholder="e.g. Not in this physical file / wrongly entered"
+                    style="width:100%;margin-top:4px;border:1px solid #cbd5e1;border-radius:8px;padding:6px 8px;font-size:13px;">${escapeHtml(reason)}</textarea>
+        </div>
+      `,
+      showCancelButton: true,
+      confirmButtonText: 'Move selected',
+      cancelButtonText: 'Cancel',
+      confirmButtonColor: '#e11d48',
+      focusConfirm: false,
+      allowOutsideClick: false,
+      didOpen: (popup) => {
+        const updateCount = () => {
+          const el = popup.querySelector('#mt-selected-count');
+          if (el) {
+            el.textContent = selected.size ? `${selected.size} transaction(s) selected` : '';
+          }
+        };
+        const syncAll = () => {
+          const all = popup.querySelector('#mt-check-all');
+          if (all) {
+            all.checked = movable.length > 0 && movable.every(r => selected.has(r.key));
+          }
+        };
+        const paint = (box) => {
+          const tr = box.closest('tr');
+          if (tr) {
+            tr.style.background = box.checked ? '#fff1f2' : '';
+          }
+        };
+        popup.querySelectorAll('.mt-row-check:not([disabled])').forEach(box => {
+          box.addEventListener('change', () => {
+            const key = box.getAttribute('data-key');
+            if (box.checked) selected.add(key); else selected.delete(key);
+            paint(box);
+            syncAll();
+            updateCount();
+          });
+        });
+        const all = popup.querySelector('#mt-check-all');
+        if (all) {
+          all.addEventListener('change', () => {
+            popup.querySelectorAll('.mt-row-check:not([disabled])').forEach(box => {
+              box.checked = all.checked;
+              const key = box.getAttribute('data-key');
+              if (all.checked) selected.add(key); else selected.delete(key);
+              paint(box);
+            });
+            updateCount();
+          });
+        }
+        const reasonEl = popup.querySelector('#mt-reason');
+        if (reasonEl) {
+          reasonEl.addEventListener('input', () => { reason = reasonEl.value; });
+        }
+        updateCount();
+      },
+      preConfirm: () => {
+        if (selected.size === 0) {
+          window.Swal.showValidationMessage('Tick at least one transaction to move.');
+          return false;
+        }
+        if (reason.trim() === '') {
+          window.Swal.showValidationMessage('Enter the reason for moving.');
+          return false;
+        }
+        return true;
+      }
+    });
+
+    if (!result.isConfirmed) {
+      return;
+    }
+
+    // Summary card of exactly what goes, as the last stop before the delete.
+    const picked = rows.filter(r => r.movable && selected.has(r.key));
+    const list = picked.map(r => `
+      <div style="background:#fff;border:1px solid #fecdd3;border-radius:8px;padding:8px 10px;">
+        <div style="font-size:12px;font-weight:700;color:#0f172a;">${escapeHtml(r.transaction_type || '—')}</div>
+        <div style="font-size:11px;color:#64748b;">${escapeHtml(r.source_label)} · ${escapeHtml(r.transaction_date || '—')} · Reg ${escapeHtml(r.reg_no || '—')}</div>
+        <div style="font-size:11px;color:#64748b;">${escapeHtml(r.party_1 || '—')} → ${escapeHtml(r.party_2 || '—')}</div>
+      </div>`).join('');
+
+    const confirm = await window.Swal.fire({
+      title: 'Move these transactions?',
+      icon: 'warning',
+      width: 640,
+      html: `
+        <div style="text-align:left;background:#fff1f2;border:1px solid #fda4af;border-radius:12px;padding:12px;">
+          <div style="display:flex;justify-content:space-between;gap:8px;">
+            <span style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#be123c;">Snapshot &amp; remove</span>
+            <span style="font-size:11px;font-weight:600;color:#be123c;">${picked.length} transaction(s) off ${escapeHtml(fileNumber)}</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px;">${list}</div>
+        </div>
+        <div style="text-align:left;font-size:12px;color:#475569;margin-top:10px;">
+          <div><strong>Temp file no:</strong> one system number (MOV-DUP-#####) for all of them, assigned on move.</div>
+          <div><strong>Reason:</strong> ${escapeHtml(reason)}</div>
+          <div style="margin-top:6px;color:#be123c;">They are deleted from their tables; the snapshot on the Moved Transactions page is kept.</div>
+        </div>`,
+      showCancelButton: true,
+      confirmButtonText: 'Yes, move them',
+      cancelButtonText: 'Back',
+      confirmButtonColor: '#e11d48',
+      reverseButtons: true
+    });
+
+    if (!confirm.isConfirmed) {
+      continue;
+    }
+    break;
+  }
+
+  const csrfToken = getCsrfToken();
+  if (!csrfToken) {
+    await window.Swal.fire({ icon: 'error', title: 'Missing CSRF Token', text: 'Refresh the page and try again.' });
+    return;
+  }
+
+  try {
+    window.Swal.fire({ title: 'Moving…', allowOutsideClick: false, didOpen: () => window.Swal.showLoading() });
+    const response = await fetch(`${base}/move-transactions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-CSRF-TOKEN': csrfToken,
+        'X-Requested-With': 'XMLHttpRequest'
+      },
+      body: JSON.stringify({ keys: Array.from(selected), reason: reason.trim() })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.success) {
+      throw new Error(result.message || 'The move failed.');
+    }
+
+    const moved = (result.moved || []).map(m => `
+      <div style="font-size:12px;color:#334155;">${escapeHtml(m.source_label)} #${escapeHtml(m.source_id)} — ${escapeHtml(m.transaction_type || '—')}</div>`).join('');
+
+    await window.Swal.fire({
+      icon: 'success',
+      title: 'Moved',
+      width: 560,
+      html: `
+        <p style="font-size:14px;color:#475569;">${escapeHtml(result.message || 'Moved.')}</p>
+        <div style="margin-top:12px;text-align:left;border:1px solid #cbd5e1;background:#f8fafc;border-radius:10px;padding:10px 12px;">
+          <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#64748b;">Temp File No</div>
+          <div style="font-size:18px;font-weight:700;color:#0f172a;font-family:monospace;">${escapeHtml(result.temp_file_no || '')}</div>
+          <div style="margin-top:6px;">${moved}</div>
+        </div>`
+    });
+
+    rowCache.delete(String(fileId));
+    await loadTable();
+    loadStats();
+  } catch (error) {
+    console.error('Move Transaction failed:', error);
+    await window.Swal.fire({ icon: 'error', title: 'Failed', text: error.message });
+  }
+}
+
+/**
  * Move an indexed file to indexing_duplicates. This deletes the record from the
  * indexing, file number, customer and entity tables, so the confirmation first
  * asks the server exactly which tables lose rows — and which record/transaction
@@ -3151,6 +3960,101 @@ function pickDuplicateOfFileNumber() {
  * left untouched — before anything is removed. The operator must also pick the
  * file this one duplicates, via the shared file number selector.
  */
+/**
+ * The block checklist inside the Move to Indexing Duplicates card: one row per file in
+ * the block (S/N, box, File No., Holder, Plot No., District, LGA, Location). `picked`
+ * holds the ticked keys and survives the card re-opening after the file number picker.
+ */
+function renderMoveBlockChecklist(block, picked, fileNumber) {
+  const isLand = block.type === 'land';
+  const rows = block.files.map((f, i) => {
+    const tags = [
+      f.current ? '<span style="margin-left:4px;display:inline-block;padding:1px 6px;border-radius:9999px;background:#ffe4e6;color:#9f1239;font-size:10px;font-weight:700;">This file</span>' : '',
+      f.role ? `<span style="margin-left:4px;display:inline-block;padding:1px 6px;border-radius:9999px;background:#f1f5f9;color:#475569;font-size:10px;font-weight:600;">${escapeHtml(f.role)}</span>` : ''
+    ].join('');
+    return `
+      <tr class="border-t border-slate-100">
+        <td class="px-2 py-1.5 text-slate-500">${i + 1}</td>
+        <td class="px-2 py-1.5"><input type="checkbox" class="move-block-pick" value="${escapeHtml(f.key)}" ${picked.has(f.key) ? 'checked' : ''} aria-label="Move ${escapeHtml(f.file_number || '')}"></td>
+        <td class="px-2 py-1.5 font-semibold text-slate-800 break-all">${escapeHtml(f.file_number || '—')}${tags}</td>
+        <td class="px-2 py-1.5 text-slate-700">${escapeHtml(f.holder || '—')}</td>
+        <td class="px-2 py-1.5 text-slate-700">${escapeHtml(f.plot_number || '—')}</td>
+        <td class="px-2 py-1.5 text-slate-700">${escapeHtml(f.district || '—')}</td>
+        <td class="px-2 py-1.5 text-slate-700">${escapeHtml(f.lga || '—')}</td>
+        <td class="px-2 py-1.5 text-slate-700">${escapeHtml(f.location || '—')}</td>
+      </tr>`;
+  }).join('');
+
+  const note = isLand
+    ? `Tick the files to move. Ticked files go to indexing duplicates, each with its own temp file no
+       (<strong>MOV-DUP-#####</strong>); unticked files stay in the block. Only when every file is ticked does
+       the whole record of <strong>${escapeHtml(fileNumber)}</strong> move, with what the summary below lists.
+       Otherwise the record, its scans, bills and trackers stay with the files left in the block.`
+    : `Tick the files to move. Each ticked file is moved on its own, with its own scans, bills and transactions,
+       and gets its own temp file no (<strong>MOV-DUP-#####</strong>); unticked files stay. The summary below is
+       for <strong>${escapeHtml(fileNumber)}</strong> only.`;
+
+  return `
+    <div class="text-left">
+      <p class="text-sm text-slate-600">
+        <strong>${escapeHtml(fileNumber)}</strong> is in a ${escapeHtml(block.label || 'block')}
+        ${block.block_id ? `(<span class="font-mono">${escapeHtml(block.block_id)}</span>)` : ''} of ${block.files.length} files.
+      </p>
+      <p class="text-xs text-slate-500 mt-1">${note}</p>
+      <div class="mt-2 max-h-64 overflow-auto rounded border border-slate-200">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-50 text-slate-600 sticky top-0"><tr>
+            <th class="px-2 py-1.5">S/N</th>
+            <th class="px-2 py-1.5"><input type="checkbox" id="move-block-all" aria-label="Tick all files"></th>
+            <th class="px-2 py-1.5">File No.</th>
+            <th class="px-2 py-1.5">Holder</th>
+            <th class="px-2 py-1.5">Plot No.</th>
+            <th class="px-2 py-1.5">District</th>
+            <th class="px-2 py-1.5">LGA</th>
+            <th class="px-2 py-1.5">Location</th>
+          </tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <p id="move-block-count" class="text-xs font-semibold mt-1" style="color:#be123c;"></p>
+    </div>`;
+}
+
+function bindMoveBlockChecklist(block, picked) {
+  const boxes = Array.from(document.querySelectorAll('.move-block-pick'));
+  const all = document.getElementById('move-block-all');
+  const count = document.getElementById('move-block-count');
+  const refresh = () => {
+    const n = picked.size;
+    if (all) {
+      all.checked = n > 0 && n === boxes.length;
+      all.indeterminate = n > 0 && n < boxes.length;
+    }
+    if (count) {
+      const kept = block.files.length - n;
+      count.textContent = n === 0
+        ? 'No file ticked yet.'
+        : (block.type === 'land' && kept === 0
+          ? `All ${n} files ticked: the whole block record moves.`
+          : `${n} ticked to move, ${kept} stay in the block.`);
+    }
+  };
+  boxes.forEach(box => box.addEventListener('change', () => {
+    if (box.checked) picked.add(box.value); else picked.delete(box.value);
+    refresh();
+  }));
+  if (all) {
+    all.addEventListener('change', () => {
+      boxes.forEach(box => {
+        box.checked = all.checked;
+        if (all.checked) picked.add(box.value); else picked.delete(box.value);
+      });
+      refresh();
+    });
+  }
+  refresh();
+}
+
 async function handleMoveToIndexingDuplicates(button) {
   const fileId = button.getAttribute('data-file-id');
   const fileNumber = button.getAttribute('data-file-number') || `File #${fileId}`;
@@ -3161,27 +4065,8 @@ async function handleMoveToIndexingDuplicates(button) {
 
   const hasSwal = typeof window.Swal !== 'undefined' && typeof window.Swal.fire === 'function';
 
-  // First gate: a plain yes/no. The detailed impact card (what gets deleted, and
-  // which file this duplicates) is the second confirmation, after the preview
-  // call — no point costing that request for a misclicked menu item.
-  const proceed = hasSwal
-    ? (await window.Swal.fire({
-        title: 'Move to Indexing Duplicates?',
-        text: `Are you sure you want to move ${fileNumber} to indexing duplicates?`,
-        icon: 'question',
-        showCancelButton: true,
-        confirmButtonText: 'Yes',
-        cancelButtonText: 'No',
-        confirmButtonColor: '#e11d48',
-        reverseButtons: true
-      })).isConfirmed
-    : window.confirm(`Move ${fileNumber} to indexing duplicates?`);
-
-  if (!proceed) {
-    closeAllActionMenus();
-    return;
-  }
-
+  // No plain yes/no first: the operator goes straight to the summary card of
+  // what will be snapshotted and removed, which is itself the confirmation.
   let preview = null;
   try {
     if (hasSwal) {
@@ -3247,27 +4132,42 @@ async function handleMoveToIndexingDuplicates(button) {
     return;
   }
 
-  const transactionTotal = Number(preview.transaction_total || 0);
-  const transactionWarning = transactionTotal > 0
-    ? `<p class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded p-2 mt-3 text-left">
-         This file number carries <strong>${transactionTotal.toLocaleString()}</strong> registered transaction record(s).
-         They are <strong>not</strong> deleted — but a file with real dealings is usually the original, not the duplicate.
-       </p>`
-    : '';
-
-  // PRA / CofO rows move with the record, so this one is a stop-and-think.
+  // PRA / CofO / FH rows move with the record, so this one is a stop-and-think.
   const deletedTransactionTotal = Number(preview.deleted_transaction_total || 0);
   const deletedTransactionWarning = deletedTransactionTotal > 0
     ? `<p class="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded p-2 mt-3 text-left">
-         <strong>${deletedTransactionTotal.toLocaleString()}</strong> property/CofO record(s) will be
+         <strong>${deletedTransactionTotal.toLocaleString()}</strong> property / CofO / file history / deed / caveat record(s) will be
          <strong>deleted</strong> along with this file (archived in the snapshot).
-         Make sure this is the duplicate and not the original.
+         A file with real dealings is usually the original — make sure this is the duplicate.
        </p>`
     : '';
+
+  // Scans and bills move with the file too (user, 2026-11-04). Image files on disk stay.
+  const scanTotal = Number(preview.scan_total || 0);
+  const billTotal = Number(preview.bill_total || 0);
+  const scanBillParts = [];
+  if (scanTotal > 0) scanBillParts.push(`<strong>${scanTotal.toLocaleString()}</strong> scanned page(s)`);
+  if (billTotal > 0) scanBillParts.push(`<strong>${billTotal.toLocaleString()}</strong> bill(s)`);
+  const scanBillWarning = scanBillParts.length
+    ? `<p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2 mt-3 text-left">
+         ${scanBillParts.join(' and ')} will move with this file into the archive and leave the live
+         Digital Archive / billing. The image files on disk are not deleted.
+       </p>`
+    : '';
+
+  // Grouped summary card; the flat table is the fallback for a server that
+  // does not send `summary`.
+  const deletionSummary = renderMoveSummaryCard(preview.summary, 'Snapshot & remove')
+    || renderMovePreviewTable('Will be deleted from', deletions, 'delete');
 
   // The file this one duplicates, stored on the archive record so the indexing
   // duplicates page can say what it was a duplicate of.
   let duplicateOf = '';
+
+  // Block files (user, 2026-11-24): a file in a Land or KANGIS block lists the block's
+  // files with a box each; ticked files move, unticked files stay. None ticked to start.
+  const block = preview.block && Array.isArray(preview.block.files) && preview.block.files.length ? preview.block : null;
+  const blockPicked = new Set();
 
   if (hasSwal) {
     const PICK = 'pick-file-number';
@@ -3283,14 +4183,15 @@ async function handleMoveToIndexingDuplicates(button) {
       const confirmation = await window.Swal.fire({
         title: 'Move to Indexing Duplicates?',
         html: `
-          <p class="text-sm text-slate-600 text-left">
+          ${block ? renderMoveBlockChecklist(block, blockPicked, fileNumber) : `<p class="text-sm text-slate-600 text-left">
             <strong>${escapeHtml(fileNumber)}</strong> will be moved to indexing duplicates.
-            The rows below are deleted from the live tables (a full snapshot is archived).
-          </p>
-          ${renderMovePreviewTable('Will be deleted from', deletions, 'delete')}
-          ${renderMovePreviewTable('Kept — still references this file', retained, 'keep')}
+            Everything below is snapshotted into the archive, then removed from the live tables.
+            The file and its transactions get a system temp file no (<strong>MOV-DUP-#####</strong>) on the move.
+          </p>`}
+          ${deletionSummary}
+          ${renderMovePreviewTable('Kept', retained, 'keep')}
           ${deletedTransactionWarning}
-          ${transactionWarning}
+          ${scanBillWarning}
           <div class="mt-4 text-left">
             <p class="text-[11px] font-bold uppercase tracking-wider text-slate-600">Duplicate of</p>
             <div class="mt-1 flex items-center gap-2 rounded border border-slate-200 bg-slate-50 px-3 py-2">
@@ -3303,9 +4204,9 @@ async function handleMoveToIndexingDuplicates(button) {
           </div>
         `,
         icon: 'warning',
-        width: 600,
+        width: block ? 860 : 600,
         showCancelButton: true,
-        confirmButtonText: 'Yes, move it',
+        confirmButtonText: block ? 'Move ticked files' : 'Yes, move it',
         cancelButtonText: 'Cancel',
         confirmButtonColor: '#e11d48',
         focusConfirm: false,
@@ -3315,8 +4216,15 @@ async function handleMoveToIndexingDuplicates(button) {
           if (pickButton) {
             pickButton.addEventListener('click', () => window.Swal.close({ isDismissed: true, dismiss: PICK }));
           }
+          if (block) {
+            bindMoveBlockChecklist(block, blockPicked);
+          }
         },
         preConfirm: () => {
+          if (block && blockPicked.size === 0) {
+            window.Swal.showValidationMessage('Tick the block file(s) to move.');
+            return false;
+          }
           // The whole point of the archive is knowing which file this duplicated,
           // so require it rather than storing an unattributed deletion.
           if (duplicateOf === '') {
@@ -3380,7 +4288,9 @@ async function handleMoveToIndexingDuplicates(button) {
           'X-CSRF-TOKEN': csrfToken,
           'X-Requested-With': 'XMLHttpRequest'
         },
-        body: JSON.stringify({ duplicate_of: duplicateOf })
+        body: JSON.stringify(block
+          ? { duplicate_of: duplicateOf, block_members: Array.from(blockPicked) }
+          : { duplicate_of: duplicateOf })
       }
     );
 
@@ -3390,6 +4300,37 @@ async function handleMoveToIndexingDuplicates(button) {
       const error = new Error(result.message || 'Failed to move the file to indexing duplicates.');
       error.isBlocked = !!result.blocked;
       throw error;
+    }
+
+    // Some of a block's files moved: list each with its temp file no.
+    if (result.block) {
+      const movedRows = (result.block.moved || []).map((m, i) => `
+        <tr class="border-t border-slate-100">
+          <td class="px-2 py-1.5 text-slate-500">${i + 1}</td>
+          <td class="px-2 py-1.5 font-semibold text-slate-800 break-all">${escapeHtml(m.file_number || '')}</td>
+          <td class="px-2 py-1.5 text-slate-700">${escapeHtml(m.holder || '')}</td>
+          <td class="px-2 py-1.5 font-mono text-slate-800">${escapeHtml(m.temp_file_no || '')}</td>
+        </tr>`).join('');
+      const html = `
+        <p class="text-sm text-slate-600 text-left">${escapeHtml(result.message || 'Moved.')}</p>
+        <div class="mt-3 overflow-x-auto rounded border border-slate-200">
+          <table class="w-full text-xs text-left">
+            <thead class="bg-slate-50 text-slate-600"><tr>
+              <th class="px-2 py-1.5">S/N</th><th class="px-2 py-1.5">File No.</th><th class="px-2 py-1.5">Holder</th><th class="px-2 py-1.5">Temp File No</th>
+            </tr></thead>
+            <tbody>${movedRows}</tbody>
+          </table>
+        </div>`;
+      if (hasSwal) {
+        await window.Swal.fire({ icon: result.block.failed ? 'warning' : 'success', title: 'Moved', width: 640, html });
+      } else {
+        alert(result.message || 'Moved to indexing duplicates.');
+      }
+      closeAllActionMenus();
+      rowCache.clear();
+      await loadTable();
+      loadStats();
+      return;
     }
 
     const d = result.details || {};
@@ -3403,8 +4344,15 @@ async function handleMoveToIndexingDuplicates(button) {
       await window.Swal.fire({
         icon: 'success',
         title: 'Moved',
+        width: 600,
         html: `
           <p class="text-sm text-slate-600">${escapeHtml(result.message || 'Moved.')}</p>
+          ${d.temp_file_no ? `<div style="margin-top:12px;text-align:left;border:1px solid #cbd5e1;background:#f8fafc;border-radius:10px;padding:10px 12px;">
+            <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#64748b;">Temp File No (file &amp; transactions)</div>
+            <div style="font-size:18px;font-weight:700;color:#0f172a;font-family:monospace;">${escapeHtml(d.temp_file_no)}</div>
+          </div>` : ''}
+          ${renderMoveSummaryCard(d.summary, 'Archived & removed')}
+          ${d.mls_file_no_retained ? '<p class="text-xs text-slate-500 mt-2 text-left">The commissioning record (mls_file_no) was kept, so the file stays commissioned.</p>' : ''}
           ${registryNote}
         `
       });
@@ -3452,8 +4400,8 @@ function mccDetailRow(label, value) {
 function renderMccLandDetails(row) {
   const el = document.getElementById('mcc-land-details');
   if (!el) return;
-  const locationParts = [row.plot_number, row.district, row.lga].filter(v => v && String(v).trim() !== '' && String(v).trim() !== '-');
-  const location = (row.location && row.location !== '-') ? row.location : locationParts.join(', ');
+  const locationParts = [row.district, row.lga].filter(v => v && String(v).trim() !== '' && String(v).trim() !== '-');
+  const location = (row.location && row.location !== '-') ? locationWithoutPlot(row.location, row.plot_number) : locationParts.join(', ');
   el.innerHTML = [
     mccDetailRow('File No', row.file_number),
     mccDetailRow('File Title', row.file_title),
@@ -3471,11 +4419,10 @@ function renderMccCadastralDetails(fileNumber, details) {
   if (!el) return;
   const locationParts = [];
   if (details) {
-    if (details.plot_no) locationParts.push(details.plot_no);
     if (details.district_name) locationParts.push(details.district_name);
     if (details.lga_name || details.lga) locationParts.push(details.lga_name || details.lga);
   }
-  const location = (details && details.location) ? details.location : locationParts.join(', ');
+  const location = (details && details.location) ? locationWithoutPlot(details.location, details.plot_no) : locationParts.join(', ');
   el.innerHTML = [
     mccDetailRow('File No', fileNumber),
     mccDetailRow('File Title', details ? details.title : ''),
@@ -3720,8 +4667,8 @@ function mppShow(id, show) {
 function renderMppLandDetails(row) {
   const el = document.getElementById('mpp-land-details');
   if (!el) return;
-  const locationParts = [row.plot_number, row.district, row.lga].filter(v => v && String(v).trim() !== '' && String(v).trim() !== '-');
-  const location = (row.location && row.location !== '-') ? row.location : locationParts.join(', ');
+  const locationParts = [row.district, row.lga].filter(v => v && String(v).trim() !== '' && String(v).trim() !== '-');
+  const location = (row.location && row.location !== '-') ? locationWithoutPlot(row.location, row.plot_number) : locationParts.join(', ');
   el.innerHTML = [
     mccDetailRow('File No', row.file_number),
     mccDetailRow('File Title', row.file_title),
@@ -3739,11 +4686,10 @@ function renderMppPpDetails(fileNumber, details) {
   if (!el) return;
   const locationParts = [];
   if (details) {
-    if (details.plot_no) locationParts.push(details.plot_no);
     if (details.district_name) locationParts.push(details.district_name);
     if (details.lga_name || details.lga) locationParts.push(details.lga_name || details.lga);
   }
-  const location = (details && details.location) ? details.location : locationParts.join(', ');
+  const location = (details && details.location) ? locationWithoutPlot(details.location, details.plot_no) : locationParts.join(', ');
   el.innerHTML = [
     mccDetailRow('File No', fileNumber),
     mccDetailRow('File Title', details ? details.title : ''),
@@ -4928,6 +5874,22 @@ function debounce(callback, delay) {
     window.clearTimeout(timeoutId);
     timeoutId = window.setTimeout(() => callback(...args), delay);
   };
+}
+
+// Location is district + LGA (+ state) and never includes the plot number.
+// Older indexings saved "PLOT, DISTRICT, LGA, KANO STATE"; drop that leading
+// plot token for display so the plot is not repeated inside the location.
+function locationWithoutPlot(location, plotNumber) {
+  const text = location === undefined || location === null ? '' : String(location).trim();
+  const plot = plotNumber === undefined || plotNumber === null ? '' : String(plotNumber).trim().toUpperCase();
+  if (text === '' || text === '-' || plot === '' || plot === '-') return text;
+
+  const tokens = text.split(',');
+  const first = tokens[0].trim().toUpperCase().replace(/^PLOT\s*(NO\.?|NUMBER)?\s*/, '');
+  if (tokens.length > 1 && (first === plot || tokens[0].trim().toUpperCase() === plot)) {
+    return tokens.slice(1).join(',').trim();
+  }
+  return text;
 }
 
 function escapeHtml(value) {

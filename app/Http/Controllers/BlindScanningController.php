@@ -27,6 +27,171 @@ class BlindScanningController extends Controller
         $this->pdfToImageService = $pdfToImageService;
     }
 
+    /** Image types a blind-scan folder may hold; everything else (Thumbs.db, desktop.ini, .lnk) is skipped. */
+    private const ALLOWED_EXTENSIONS = ['jpg', 'jpeg', 'png', 'tif', 'tiff', 'bmp', 'gif', 'webp', 'pdf'];
+
+    /** Upload type for large-format pages added to a file: everything goes to its A3 folder. */
+    private const UPLOAD_TYPE_LF = 'lf';
+
+    /** Upload type for scanned property index cards: everything goes to the file's INDEX_CARDS folder (user, 2026-11-11). */
+    private const UPLOAD_TYPE_IC = 'ic';
+    public const INDEX_CARD_FOLDER = 'INDEX_CARDS';
+    public const INDEX_CARD_DOCUMENT_TYPE = 'Property Index Card';
+
+    /** True when a page sits in the file's index-card folder, however it was written locally ("Index Cards"). */
+    public static function isIndexCardPath(?string $relativePath): bool
+    {
+        return (bool) preg_match('#(^|/)INDEX[ _-]?CARDS?/#i', str_replace('\\', '/', (string) $relativePath));
+    }
+
+    /**
+     * Administrators see every user's uploads. Same rule the rest of KLAES
+     * uses: "Supper Admin" (the app's spelling) in users.assign_role.
+     */
+    private function isBlindScanAdmin(): bool
+    {
+        $user = Auth::user();
+        if (!$user) {
+            return false;
+        }
+
+        return collect(explode(',', (string) $user->assign_role))
+            ->map(fn ($role) => strtolower(trim($role)))
+            ->contains('supper admin');
+    }
+
+    /**
+     * Resolve the registry picked on the page to its BLIND_SCAN folder.
+     *
+     * The dropdown sends registries.code (LANDS, CAD, DCIV, ...); older callers
+     * sent "lands"/"cadastral". Before this, anything other than those two words
+     * fell through to Lands, so every upload landed in Lands_Registry_Raw.
+     *
+     * @return array{0:string,1:string,2:string} [folder, registry_type, canonical name]
+     */
+    private function resolveBlindRegistry(?string $value): array
+    {
+        $value = trim((string) $value);
+        $name = $value;
+
+        if ($value !== '') {
+            $row = DB::connection('sqlsrv')->table('registries')
+                ->where('code', $value)
+                ->orWhere('name', $value)
+                ->first(['name']);
+            if ($row) {
+                $name = $row->name;
+            }
+        }
+
+        $paths = app(\App\Services\Edms\EdmsDocumentPathResolver::class);
+        $canonical = $paths->registryName($name !== '' ? $name : 'Lands Registry');
+        $folder = $paths->blindScanRegistryFolder($canonical);
+        $type = strtolower(trim(preg_replace('/\s+registry$/i', '', $canonical)));
+
+        return [$folder, mb_substr($type, 0, 50), $canonical];
+    }
+
+    /** Folder names under BLIND_SCAN that hold registry trees, e.g. Lands_Registry_Raw. */
+    private function isRegistryRawFolder(string $name): bool
+    {
+        return (bool) preg_match('/_Raw$/i', $name);
+    }
+
+    /**
+     * Registry codes (registries.code) that own a file-number series. A scan of one
+     * series uploaded into another of these is put in the wrong place (Kunle,
+     * 2026-11-15: SIT-2001-122 landed in ST_Registry_Raw). Cadastral, Secret, Deeds
+     * and Physical Planning hold other registries' numbers on purpose (the Cadastral
+     * correspondence file shares the land file's number), so they are never checked.
+     */
+    private const SERIES_REGISTRIES = [
+        'Lands Registry' => 'LANDS',
+        'SIT Registry' => 'SIT',
+        'ST Registry' => 'ST',
+        'SLTR Registry' => 'SLTR',
+        'DCIV Registry' => 'DCIV',
+        'Survey Registry' => 'GKN',
+        'KANGIS Registry' => 'KANGIS',
+    ];
+
+    /**
+     * Does this file number belong in the registry picked for it?
+     *
+     * Returns null when it does (or cannot be told), else
+     *   ['level' => 'block'|'warn', 'expected_code', 'expected_name', 'message'].
+     * block: a number from a dedicated series (SIT-, ST-, SLTR-, DCIV-, GKN/LPKN..., KANGIS)
+     *        picked for another series registry -- the upload must go to its own registry.
+     * warn:  a Lands number (RES/COM/CON...) picked for a dedicated-series registry -- some
+     *        are filed there (the SLTR folder holds CON- files), so the user confirms.
+     */
+    private function registryMismatch(string $fileNumber, string $registryInput): ?array
+    {
+        $expectedName = FileIndexing::detectRegistryFromFileNumber($fileNumber);
+        if ($expectedName === null || !isset(self::SERIES_REGISTRIES[$expectedName])) {
+            return null;
+        }
+
+        [, , $canonical] = $this->resolveBlindRegistry($registryInput);
+        $input = strtoupper(trim($registryInput));
+        $chosenCode = in_array($input, self::SERIES_REGISTRIES, true) ? $input : null;
+        if ($chosenCode === null) {
+            foreach (self::SERIES_REGISTRIES as $name => $code) {
+                if (strcasecmp(preg_replace('/\s+/', ' ', trim((string) $canonical)), $name) === 0
+                    || ($code === 'LANDS' && preg_match('/^lands?\s+registry$/i', trim((string) $canonical)))) {
+                    $chosenCode = $code;
+                    break;
+                }
+            }
+        }
+        // Not a series registry (Cadastral, Secret, Deeds, PP): anything may be filed there.
+        if ($chosenCode === null) {
+            return null;
+        }
+
+        $expectedCode = self::SERIES_REGISTRIES[$expectedName];
+        // SIT files are kept under Land (user, 2026-11-15): a SIT number belongs in the Lands
+        // Registry, and the SIT Registry folder (which already holds them) stays accepted too.
+        if ($expectedCode === 'SIT') {
+            if (in_array($chosenCode, ['LANDS', 'SIT'], true)) {
+                return null;
+            }
+            $expectedCode = 'LANDS';
+            $expectedName = 'Lands Registry';
+        }
+        if ($expectedCode === $chosenCode) {
+            return null;
+        }
+
+        // A SIT number elsewhere is still a block, redirected to Lands; only a plain Lands number warns.
+        $isSit = str_starts_with(strtoupper(trim($fileNumber)), 'SIT');
+        $level = $expectedCode === 'LANDS' && !$isSit ? 'warn' : 'block';
+        $chosenName = array_search($chosenCode, self::SERIES_REGISTRIES, true) ?: $canonical;
+
+        return [
+            'level' => $level,
+            'expected_code' => $expectedCode,
+            'expected_name' => $expectedName,
+            'chosen_name' => $chosenName,
+            'message' => $level === 'block'
+                ? "{$fileNumber} is a {$expectedName} file number, so its scans cannot go into the {$chosenName}. Upload it to the {$expectedName}."
+                : "{$fileNumber} is a {$expectedName} file number but the {$chosenName} was picked. Confirm the physical file is kept in the {$chosenName}, or upload it to the {$expectedName}.",
+        ];
+    }
+
+    /**
+     * Whether the current user uploaded anything into this folder
+     * ("Lands_Registry_Raw/RES-1981-141"). Seeks on the status + uploaded_by
+     * index before comparing the (unindexable) path column.
+     */
+    private function userOwnsFolder(string $relativeFolder): bool
+    {
+        return BlindScanning::whereIn('status', [BlindScanning::STATUS_PENDING, BlindScanning::STATUS_CONVERTED, BlindScanning::STATUS_ARCHIVED])
+            ->where('uploaded_by', (string) Auth::id())
+            ->where('local_pc_path', $relativeFolder)
+            ->exists();
+    }
+
     /**
      * Display the blind scanning interface
      */
@@ -431,65 +596,95 @@ class BlindScanningController extends Controller
     }
 
     /**
-     * Handle migration of blind scanning files
+     * Handle migration of blind scanning files.
+     *
+     * The page sends a folder in batches (batch_index / batch_total), so a large
+     * folder never hits the request-size limit and the progress bar is real.
+     * A batch can be retried safely: a file already on the server with the same
+     * size is skipped, never overwritten, and only files written by this request
+     * are recorded in blind_scannings. Adding scans to a file that already has a
+     * folder is allowed — they join it rather than being refused.
      */
     public function migrate(Request $request)
     {
         try {
-            // Validate the request
-            if (empty($request->input('folderName'))) {
-                return response()->json([
-                    'ok' => false,
-                    'error' => 'Missing folderName'
-                ], 400);
+            $rawFileNumber = trim((string) $request->input('folderName'));
+            if ($rawFileNumber === '') {
+                return response()->json(['ok' => false, 'error' => 'Select a file number first.'], 400);
             }
 
-            $folderName = preg_replace('/[^A-Za-z0-9_\-\.]/', '_', $request->input('folderName'));
-            $uploadMethod = $request->input('uploadMethod', 'zip');
-            $registryType = $request->input('registry_type', 'lands');
-
-            if (!in_array($registryType, ['lands', 'cadastral'])) {
-                $registryType = 'lands';
+            $folderName = $this->blindFolderName($rawFileNumber);
+            if ($folderName === '') {
+                return response()->json(['ok' => false, 'error' => 'That file number cannot be used as a folder name.'], 422);
             }
 
-            $registrySubfolder = $registryType === 'cadastral' ? 'Cadastral_Registry_Raw' : 'Lands_Registry_Raw';
+            $uploadMethod = $request->input('uploadMethod', 'direct');
+            $lfOnly = $request->input('uploadType') === self::UPLOAD_TYPE_LF;
+            $icOnly = $request->input('uploadType') === self::UPLOAD_TYPE_IC;
+            if (($lfOnly || $icOnly) && $uploadMethod !== 'direct') {
+                return response()->json(['ok' => false, 'error' => ($icOnly ? 'An index card' : 'An LF scan') . ' upload cannot be sent as a ZIP.'], 422);
+            }
+            $registryInput = $request->input('registry', $request->input('registry_type'));
+            if (trim((string) $registryInput) === '') {
+                return response()->json(['ok' => false, 'error' => 'Select the registry first.'], 422);
+            }
 
-            // Create storage directory structure
+            // The file number's own registry against the one picked (2026-11-15). The
+            // page asks first; this is the guard for anything that skips the page.
+            $mismatch = $this->registryMismatch($rawFileNumber, (string) $registryInput);
+            if ($mismatch && ($mismatch['level'] === 'block' || !$request->boolean('registry_confirmed'))) {
+                return response()->json(['ok' => false, 'error' => $mismatch['message'], 'registry_mismatch' => $mismatch], 409);
+            }
+
+            [$registrySubfolder, $registryType] = $this->resolveBlindRegistry($registryInput);
+
             $storagePath = file_storage_path('app/public/EDMS/BLIND_SCAN/' . $registrySubfolder);
-            if (!is_dir($storagePath)) {
-                if (!mkdir($storagePath, 0775, true)) {
-                    return response()->json([
-                        'ok' => false,
-                        'error' => 'Could not create storage directory'
-                    ], 500);
-                }
+            if (!is_dir($storagePath) && !mkdir($storagePath, 0775, true) && !is_dir($storagePath)) {
+                return response()->json(['ok' => false, 'error' => 'Could not create the registry folder on the server.'], 500);
             }
 
-            // Target directory
             $targetPath = $storagePath . DIRECTORY_SEPARATOR . $folderName;
-            if (is_dir($targetPath)) {
-                return response()->json([
-                    'ok' => false,
-                    'error' => 'Folder already exists on server'
-                ], 409);
+            if (!is_dir($targetPath) && !mkdir($targetPath, 0775, true) && !is_dir($targetPath)) {
+                return response()->json(['ok' => false, 'error' => 'Could not create the file folder on the server.'], 500);
             }
 
-            if (!mkdir($targetPath, 0775, true)) {
-                return response()->json([
-                    'ok' => false,
-                    'error' => 'Could not create target folder'
-                ], 500);
-            }
+            $batchIndex = max(0, (int) $request->input('batch_index', 0));
+            $batchTotal = max(1, (int) $request->input('batch_total', 1));
+            $isFinalBatch = $batchIndex >= $batchTotal - 1;
+            $localPcPath = $registrySubfolder . '/' . $folderName;
 
-            // Handle different upload methods
             if ($uploadMethod === 'direct') {
-                // Handle direct file uploads
-                if (!$this->handleDirectUpload($request, $targetPath)) {
+                $result = $this->handleDirectUpload($request, $targetPath, $lfOnly, $icOnly);
+                if (!$result['saved'] && !$result['skipped']) {
                     return response()->json([
                         'ok' => false,
-                        'error' => 'Failed to upload files directly'
-                    ], 500);
+                        'error' => $result['failed']
+                            ? 'The server could not save: ' . implode(', ', array_slice($result['failed'], 0, 5))
+                            : 'No image files were received.',
+                    ], 422);
                 }
+
+                $registered = $result['saved']
+                    ? $this->saveFilesToDatabase($targetPath, $folderName, $registryType, $localPcPath, $result['saved'], $registrySubfolder)
+                    : 0;
+
+                if ($isFinalBatch) {
+                    $this->logMigration($localPcPath, $targetPath);
+                }
+
+                return response()->json([
+                    'ok' => true,
+                    'message' => $isFinalBatch ? 'Migration completed successfully' : 'Batch saved',
+                    'serverPath' => '/storage/EDMS/BLIND_SCAN/' . $registrySubfolder . '/' . $folderName,
+                    'registryFolder' => $registrySubfolder,
+                    'saved' => count($result['saved']),
+                    'skipped' => count($result['skipped']),
+                    'renamed' => $result['renamed'],
+                    'rejected' => $result['rejected'],
+                    'failed' => $result['failed'],
+                    'registered' => $registered,
+                    'final' => $isFinalBatch,
+                ]);
             } else {
                 // Handle ZIP upload (fallback)
                 if (!$request->hasFile('zip')) {
@@ -510,19 +705,28 @@ class BlindScanningController extends Controller
                 // Extract ZIP file using alternative method
                 $zipPath = $uploadedFile->getPathname();
 
+                // Files already in the folder were recorded earlier; only the
+                // ones the archive adds get rows.
+                $before = array_flip($this->relativeFilesIn($targetPath));
+
                 if (!$this->extractZipFile($zipPath, $targetPath)) {
                     return response()->json([
                         'ok' => false,
                         'error' => 'Failed to extract ZIP file'
                     ], 500);
                 }
+
+                $added = array_values(array_filter(
+                    $this->relativeFilesIn($targetPath),
+                    fn ($relative) => !isset($before[$relative])
+                ));
             }
 
             // Log the migration
-            $this->logMigration($folderName, $targetPath);
+            $this->logMigration($localPcPath, $targetPath);
 
             // Save files to database
-            $this->saveFilesToDatabase($targetPath, $folderName, $registryType, $registrySubfolder . '/' . $folderName);
+            $this->saveFilesToDatabase($targetPath, $folderName, $registryType, $localPcPath, $added ?? [], $registrySubfolder);
 
             // Generate public URL
             $publicUrl = '/storage/EDMS/BLIND_SCAN/' . $registrySubfolder . '/' . $folderName;
@@ -547,9 +751,88 @@ class BlindScanningController extends Controller
     }
 
     /**
-     * Save migrated files to database
+     * What a file already holds, shown before an upload so staff can see that
+     * adding LF pages leaves it alone: pages in its blind-scan folder on disk, and
+     * pages that have moved on into EDMS.
      */
-    private function saveFilesToDatabase($targetPath, $folderName, $registryType = 'lands', $localPcPath = null)
+    public function folderSummary(Request $request)
+    {
+        $rawFileNumber = trim((string) $request->query('folderName'));
+        $folderName = $this->blindFolderName($rawFileNumber);
+        if ($folderName === '' || trim((string) $request->query('registry')) === '') {
+            return response()->json(['ok' => false, 'error' => 'Select a file number and registry first.'], 422);
+        }
+
+        [$registrySubfolder] = $this->resolveBlindRegistry($request->query('registry'));
+        $folder = file_storage_path('app/public/EDMS/BLIND_SCAN/' . $registrySubfolder . '/' . $folderName);
+
+        // Index cards (INDEX_CARDS folder / Property Index Card) are counted apart from the A4 and A3 pages.
+        $blind = ['A4' => 0, 'A3' => 0, 'IC' => 0];
+        foreach ($this->relativeFilesIn($folder) as $relative) {
+            $extension = strtolower(pathinfo($relative, PATHINFO_EXTENSION));
+            if (str_contains(strtolower($relative), '_pdf_originals/') || !in_array($extension, self::ALLOWED_EXTENSIONS, true)) {
+                continue;
+            }
+            $blind[self::isIndexCardPath($relative) ? 'IC' : ($this->detectPaperSizeFromPath($relative) === 'A3' ? 'A3' : 'A4')]++;
+        }
+
+        $edms = ['A4' => 0, 'A3' => 0, 'IC' => 0];
+        $indexingIds = DB::connection('sqlsrv')->table('file_indexings')
+            ->where(fn ($q) => $q->where('file_number', $rawFileNumber)->orWhere('temp_file_no', $rawFileNumber))
+            ->pluck('id');
+        if ($indexingIds->isNotEmpty()) {
+            $sizes = DB::connection('sqlsrv')->table('scannings')
+                ->whereIn('file_indexing_id', $indexingIds)
+                ->select('paper_size', 'document_type', DB::raw('COUNT(*) AS pages'))
+                ->groupBy('paper_size', 'document_type')
+                ->get();
+            foreach ($sizes as $row) {
+                $edms[$row->document_type === self::INDEX_CARD_DOCUMENT_TYPE ? 'IC' : (strtoupper(trim((string) $row->paper_size)) === 'A3' ? 'A3' : 'A4')] += (int) $row->pages;
+            }
+        }
+
+        return response()->json(['ok' => true, 'blind' => $blind, 'edms' => $edms]);
+    }
+
+    /** The file's folder name under BLIND_SCAN; an empty string when it has no usable characters. */
+    private function blindFolderName(string $fileNumber): string
+    {
+        return trim(preg_replace('/[^A-Za-z0-9_\-\.]/', '_', $fileNumber), '._');
+    }
+
+    /**
+     * Every file under a folder, as forward-slash paths relative to it.
+     */
+    private function relativeFilesIn(string $folder): array
+    {
+        if (!is_dir($folder)) {
+            return [];
+        }
+
+        $files = [];
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($folder, \RecursiveDirectoryIterator::SKIP_DOTS)
+        );
+        foreach ($iterator as $file) {
+            if ($file->isFile()) {
+                $files[] = str_replace('\\', '/', substr($file->getPathname(), strlen($folder) + 1));
+            }
+        }
+
+        return $files;
+    }
+
+    /**
+     * Record a folder's files in blind_scannings.
+     *
+     * @param array|null $onlyRelativePaths When given, only these files (paths
+     *        relative to $targetPath) are recorded — the ones this upload wrote.
+     *        That keeps a second upload into an existing folder from recording
+     *        its earlier files again, and keeps PDF page images the conversion
+     *        writes from being recorded twice.
+     * @return int rows inserted
+     */
+    private function saveFilesToDatabase($targetPath, $folderName, $registryType = 'lands', $localPcPath = null, ?array $onlyRelativePaths = null, ?string $registrySubfolder = null)
     {
         try {
             $fileNumber = $this->extractFileNumberFromFolderName($folderName);
@@ -558,7 +841,14 @@ class BlindScanningController extends Controller
                 new \RecursiveDirectoryIterator($targetPath, \RecursiveDirectoryIterator::SKIP_DOTS)
             );
 
-            $registrySubfolder = $registryType === 'cadastral' ? 'Cadastral_Registry_Raw' : 'Lands_Registry_Raw';
+            $registrySubfolder = $registrySubfolder
+                ?: ($registryType === 'cadastral' ? 'Cadastral_Registry_Raw' : 'Lands_Registry_Raw');
+            $onlySet = $onlyRelativePaths === null
+                ? null
+                : array_flip(array_map(fn ($p) => strtolower(str_replace('\\', '/', $p)), $onlyRelativePaths));
+            if ($onlySet !== null && !$onlySet) {
+                return 0;
+            }
             $totalA4Count = 0;
             $totalA3Count = 0;
             $totalPages = 0;
@@ -580,7 +870,14 @@ class BlindScanningController extends Controller
                     continue;
                 }
 
+                if ($onlySet !== null && !isset($onlySet[strtolower($relativePath)])) {
+                    continue;
+                }
+
                 $extension = strtolower($file->getExtension());
+                if (!in_array($extension, self::ALLOWED_EXTENSIONS, true)) {
+                    continue;
+                }
                 if ($extension === 'pdf') {
                     $conversionResult = $this->convertPdfAndQueuePages(
                         $file,
@@ -612,7 +909,7 @@ class BlindScanningController extends Controller
                 $documentPath = 'EDMS/BLIND_SCAN/' . $registrySubfolder . '/' . $folderName . '/' . $relativePath;
 
                 $paperSize = $this->detectPaperSizeFromPath($relativePath);
-                $documentType = $this->detectDocumentType($file->getFilename());
+                $documentType = self::isIndexCardPath($relativePath) ? self::INDEX_CARD_DOCUMENT_TYPE : $this->detectDocumentType($file->getFilename());
 
                 $pageCount = $this->getPageCountFromFile($file);
                 $a4Count = 0;
@@ -673,7 +970,7 @@ class BlindScanningController extends Controller
                 'records_inserted' => $totalInserted
             ]);
 
-            return true;
+            return $totalInserted;
         } catch (\Exception $e) {
             Log::error('Failed to save files to database', [
                 'folder' => $folderName,
@@ -704,7 +1001,7 @@ class BlindScanningController extends Controller
         $relativePath = str_replace($targetPath . DIRECTORY_SEPARATOR, '', $file->getPathname());
         $relativePath = str_replace('\\', '/', $relativePath);
         $paperSize = $this->detectPaperSizeFromPath($relativePath);
-        $documentType = $this->detectDocumentType($file->getFilename());
+        $documentType = self::isIndexCardPath($relativePath) ? self::INDEX_CARD_DOCUMENT_TYPE : $this->detectDocumentType($file->getFilename());
 
         $outputDir = $file->getPath() . DIRECTORY_SEPARATOR . pathinfo($file->getFilename(), PATHINFO_FILENAME);
         $conversion = $this->pdfToImageService->convert($file->getPathname(), $outputDir);
@@ -844,141 +1141,36 @@ class BlindScanningController extends Controller
     }
 
     /**
-     * Synchronize the migration log with folders present on disk
+     * Record folders copied onto the server outside this page (e.g. by Windows
+     * Explorer) that have no blind_scannings rows yet. Admin only.
+     *
+     * Uploads through the page record their own rows, so this is only for
+     * bulk copies. It used to walk all 140k+ folders inside one web request
+     * and was fired automatically by every open page, timing out each time.
+     * Now it hands the work to blind-scan:register for recently added folders;
+     * the scheduler runs the same command every night.
      */
     public function syncMigrationLog(Request $request)
     {
+        if (!$this->isBlindScanAdmin()) {
+            return response()->json(['ok' => false, 'error' => 'Only an administrator can register copied folders.'], 403);
+        }
+
         try {
-            $basePath = file_storage_path('app/public/EDMS/BLIND_SCAN');
+            @set_time_limit(900);
+            $days = max(1, min((int) $request->input('days', 2), 30));
 
-            if (!is_dir($basePath)) {
-                return response()->json([
-                    'ok' => false,
-                    'error' => 'BLIND_SCAN storage path is missing.',
-                    'resolved_path' => $basePath
-                ], 404);
-            }
-
-            $logFile = file_storage_path('app/public/EDMS/BLIND_SCAN/_migrations.json');
-            $existingLogs = [];
-
-            if (file_exists($logFile)) {
-                $content = file_get_contents($logFile);
-                if ($content) {
-                    $existingLogs = json_decode($content, true) ?: [];
-                }
-            }
-
-            $knownFolders = collect($existingLogs)
-                ->pluck('folder')
-                ->filter()
-                ->map(function ($folder) {
-                    return strtolower($folder);
-                })
-                ->values()
-                ->all();
-
-            $newEntries = [];
-            $dbAddedCount = 0;
-            $dbSkippedCount = 0;
-            $errors = [];
-            $scanDirs = [
-                '' => $basePath,
-                'Lands_Registry_Raw' => $basePath . DIRECTORY_SEPARATOR . 'Lands_Registry_Raw',
-                'Cadastral_Registry_Raw' => $basePath . DIRECTORY_SEPARATOR . 'Cadastral_Registry_Raw'
-            ];
-
-            foreach ($scanDirs as $subName => $dirPath) {
-                if (!is_dir($dirPath))
-                    continue;
-
-                $items = scandir($dirPath) ?: [];
-                foreach ($items as $item) {
-                    if ($item === '.' || $item === '..' || $item === '_migrations.json' || str_contains(strtolower($item), 'registry_raw')) {
-                        continue;
-                    }
-
-                    $fullPath = $dirPath . DIRECTORY_SEPARATOR . $item;
-                    if (!is_dir($fullPath))
-                        continue;
-
-                    // Compute relative path for folder identification
-                    $relativeFolder = $subName ? $subName . '/' . $item : $item;
-
-                    if (in_array(strtolower($relativeFolder), $knownFolders, true)) {
-                        continue;
-                    }
-
-                    $timestamp = @filemtime($fullPath) ?: time();
-                    $entry = [
-                        'when' => date('Y-m-d H:i:s', $timestamp),
-                        'folder' => $relativeFolder,
-                        'serverPath' => '/storage/EDMS/BLIND_SCAN/' . ($subName ? $subName . '/' : '') . $item,
-                        'user' => auth()->user()->name ?? 'System'
-                    ];
-
-                    try {
-                        $alreadySynced = BlindScanning::where('local_pc_path', $relativeFolder)->exists();
-
-                        if (!$alreadySynced) {
-                            $registryType = 'lands';
-                            if (str_contains(strtolower($subName), 'cadastral'))
-                                $registryType = 'cadastral';
-
-                            $this->saveFilesToDatabase($fullPath, $item, $registryType, $relativeFolder);
-                            $dbAddedCount++;
-                            $entry['db_status'] = 'synced';
-                        } else {
-                            $dbSkippedCount++;
-                            $entry['db_status'] = 'already_synced';
-                        }
-
-                        $newEntries[] = $entry;
-                    } catch (\Exception $syncException) {
-                        Log::error('Failed to sync blind scan folder to database', [
-                            'folder' => $relativeFolder,
-                            'error' => $syncException->getMessage()
-                        ]);
-
-                        $errors[] = [
-                            'folder' => $relativeFolder,
-                            'message' => $syncException->getMessage()
-                        ];
-                    }
-                }
-            }
-
-            if (empty($newEntries)) {
-                return response()->json([
-                    'ok' => true,
-                    'added' => [],
-                    'added_count' => 0,
-                    'db_added_count' => $dbAddedCount,
-                    'db_skipped_count' => $dbSkippedCount,
-                    'logs' => $existingLogs,
-                    'errors' => $errors,
-                    'message' => empty($errors) ? 'No new folders detected.' : 'No new entries logged. See errors for details.'
-                ]);
-            }
-
-            $combined = array_merge($newEntries, $existingLogs);
-
-            usort($combined, function ($a, $b) {
-                return strcmp($b['when'] ?? '', $a['when'] ?? '');
-            });
-
-            $combined = array_slice($combined, 0, 100);
-
-            file_put_contents($logFile, json_encode($combined, JSON_PRETTY_PRINT));
+            \Illuminate\Support\Facades\Artisan::call('blind-scan:register', [
+                '--registry' => 'all',
+                '--since' => now()->subDays($days)->toDateString(),
+                '--user' => (string) Auth::id(),
+            ]);
+            $output = trim(\Illuminate\Support\Facades\Artisan::output());
 
             return response()->json([
                 'ok' => true,
-                'added' => $newEntries,
-                'added_count' => count($newEntries),
-                'db_added_count' => $dbAddedCount,
-                'db_skipped_count' => $dbSkippedCount,
-                'errors' => $errors,
-                'logs' => $combined
+                'message' => 'Registered folders added in the last ' . $days . ' day(s).',
+                'output' => $output,
             ]);
         } catch (\Exception $e) {
             Log::error('Failed to sync blind scan migration log', [
@@ -1021,25 +1213,43 @@ class BlindScanningController extends Controller
                 ]);
             }
 
-            // Check if user is admin
-            $isAdmin = Auth::check() && Auth::user()->type == 'super admin';
+            $isAdmin = $this->isBlindScanAdmin();
             $currentUserId = Auth::id();
+            // Admins may narrow the browser to their own uploads.
+            $mineOnly = !$isAdmin || $request->boolean('mine');
+            $segments = $subPath === '' ? [] : explode('/', str_replace('\\', '/', $subPath));
 
-            // Get user's allowed folders from database
-            $allowedFolders = [];
-            if (!$isAdmin) {
-                // Get folders uploaded by this user
-                $userFolders = BlindScanning::where('uploaded_by', $currentUserId)
-                    ->select('local_pc_path')
-                    ->distinct()
-                    ->pluck('local_pc_path')
-                    ->toArray();
+            // Inside a file folder: only its uploader (or an admin) may look.
+            if (!$isAdmin && count($segments) >= 2 && $this->isRegistryRawFolder($segments[0])) {
+                if (!$this->userOwnsFolder($segments[0] . '/' . $segments[1])) {
+                    return response()->json(['ok' => false, 'error' => 'You can only open folders you uploaded.'], 403);
+                }
+            }
 
-                $allowedFolders = array_map('strtolower', $userFolders);
+            // A registry folder (Lands_Registry_Raw) holds 140k+ file folders:
+            // never list it from disk. Show recent uploads from the database,
+            // or search the folder names when the user types a file number.
+            if (count($segments) === 1 && $this->isRegistryRawFolder($segments[0])) {
+                return response()->json($this->listRegistryFolder($segments[0], trim((string) $request->get('q', '')), $mineOnly, $isAdmin));
             }
 
             $items = [];
             $files = scandir($fullPath);
+
+            // Inside a file folder: who uploaded each file, from its rows.
+            $fileUploaders = [];
+            $folderUploader = null;
+            if (count($segments) >= 2 && $this->isRegistryRawFolder($segments[0])) {
+                $rows = DB::connection('sqlsrv')->table('blind_scannings')
+                    ->where('local_pc_path', $segments[0] . '/' . $segments[1])
+                    ->get(['document_path', 'uploaded_by']);
+                $userNames = $this->userNames($rows->pluck('uploaded_by'));
+                foreach ($rows as $row) {
+                    $label = $row->uploaded_by === null ? null : ($userNames[(string) $row->uploaded_by] ?? 'User #' . $row->uploaded_by);
+                    $fileUploaders[strtolower(str_replace('\\', '/', (string) $row->document_path))] = $label;
+                    $folderUploader = $folderUploader ?? $label;
+                }
+            }
 
             if ($files) {
                 foreach ($files as $file) {
@@ -1050,38 +1260,25 @@ class BlindScanningController extends Controller
                     $filePath = $fullPath . DIRECTORY_SEPARATOR . $file;
                     $isDir = is_dir($filePath);
 
-                    // Filter directories based on user permissions
-                    if ($isDir && !$isAdmin) {
-                        $lowerFile = strtolower($file);
-                        $relativeItemPath = strtolower(($subPath ? str_replace('\\', '/', $subPath) . '/' : '') . $file);
-
-                        if (empty($subPath)) {
-                            // Root level: Allow system folders, filter others
-                            $isSystemFolder = in_array($lowerFile, ['lands_registry_raw', 'cadastral_registry_raw']);
-                            if (!$isSystemFolder && !in_array($relativeItemPath, $allowedFolders)) {
-                                continue;
-                            }
-                        } else {
-                            // Subfolder level: If inside a system folder, apply filter
-                            $lowerSubPath = strtolower($subPath);
-                            if (in_array($lowerSubPath, ['lands_registry_raw', 'cadastral_registry_raw'])) {
-                                if (!in_array($relativeItemPath, $allowedFolders)) {
-                                    continue;
-                                }
-                            }
-                        }
+                    // At the top level show only the registry folders; stray
+                    // files/folders there are not a user's uploads.
+                    if (empty($subPath) && (!$isDir || !$this->isRegistryRawFolder($file))) {
+                        continue;
                     }
 
                     // Build the public URL for files - storage symlink points to storage/app/public
                     $publicPath = 'storage/EDMS/BLIND_SCAN/' . ($subPath ? $subPath . '/' : '') . $file;
                     $publicUrl = $isDir ? null : url($publicPath);
 
+                    $relativeDoc = strtolower('EDMS/BLIND_SCAN/' . ($subPath ? str_replace('\\', '/', $subPath) . '/' : '') . $file);
                     $items[] = [
                         'name' => $file,
                         'type' => $isDir ? 'dir' : 'file',
                         'size' => $isDir ? null : filesize($filePath),
                         'mtime' => filemtime($filePath),
-                        'href' => $publicUrl
+                        'href' => $publicUrl,
+                        // A subfolder (A4/A3) shows the folder's uploader.
+                        'uploaded_by' => $isDir ? $folderUploader : ($fileUploaders[$relativeDoc] ?? null),
                     ];
                 }
             }
@@ -1112,6 +1309,7 @@ class BlindScanningController extends Controller
                 'crumbs' => $crumbs,
                 'items' => $items,
                 'isAdmin' => $isAdmin,
+                'mineOnly' => $mineOnly,
                 'userId' => $currentUserId
             ]);
 
@@ -1124,54 +1322,124 @@ class BlindScanningController extends Controller
     }
 
     /**
+     * The folders shown for one registry folder (e.g. Lands_Registry_Raw).
+     *
+     * Without a search: the most recently uploaded folders, from the database
+     * (indexed on created_at, so it is quick). With a search: folder names on
+     * disk containing the text, matched by the filesystem itself. Non-admins
+     * only ever get their own folders.
+     */
+    private function listRegistryFolder(string $registryFolder, string $search, bool $mineOnly, bool $isAdmin): array
+    {
+        $limit = 300;
+        $base = file_storage_path('app/public/EDMS/BLIND_SCAN/' . $registryFolder);
+        $items = [];
+        $note = null;
+
+        if ($search !== '') {
+            $needle = preg_replace('/[^A-Za-z0-9_\-\. ]/', '', $search);
+            $matches = $needle === '' ? [] : (glob($base . DIRECTORY_SEPARATOR . '*' . $needle . '*', GLOB_ONLYDIR) ?: []);
+            $names = array_map('basename', $matches);
+            natcasesort($names);
+            $names = array_values($names);
+
+            if ($mineOnly && $names) {
+                $owned = BlindScanning::whereIn('status', [BlindScanning::STATUS_PENDING, BlindScanning::STATUS_CONVERTED, BlindScanning::STATUS_ARCHIVED])
+                    ->where('uploaded_by', (string) Auth::id())
+                    ->where('local_pc_path', 'like', $registryFolder . '/%')
+                    ->distinct()
+                    ->pluck('local_pc_path')
+                    ->map(fn ($p) => strtolower(basename(str_replace('\\', '/', $p))))
+                    ->flip();
+                $names = array_values(array_filter($names, fn ($n) => isset($owned[strtolower($n)])));
+            }
+
+            if (count($names) > $limit) {
+                $note = 'Showing the first ' . $limit . ' of ' . count($names) . ' folders matching "' . $search . '". Type more of the file number to narrow it.';
+                $names = array_slice($names, 0, $limit);
+            }
+
+            // Who uploaded each matching folder (one query for all of them).
+            $uploaders = [];
+            if ($names) {
+                $uploaders = DB::connection('sqlsrv')->table('blind_scannings')
+                    ->whereIn('local_pc_path', array_map(fn ($n) => $registryFolder . '/' . $n, $names))
+                    ->groupBy('local_pc_path')
+                    ->select('local_pc_path', DB::raw('MAX(uploaded_by) AS uploaded_by'))
+                    ->pluck('uploaded_by', 'local_pc_path')
+                    ->mapWithKeys(fn ($u, $p) => [strtolower(basename(str_replace('\\', '/', $p))) => $u])
+                    ->all();
+            }
+            $userNames = $this->userNames(array_values($uploaders));
+
+            foreach ($names as $name) {
+                $path = $base . DIRECTORY_SEPARATOR . $name;
+                $uploader = $uploaders[strtolower($name)] ?? null;
+                $items[] = [
+                    'name' => $name, 'type' => 'dir', 'size' => null, 'mtime' => @filemtime($path) ?: null, 'href' => null,
+                    'uploaded_by' => $uploader === null ? null : ($userNames[(string) $uploader] ?? 'User #' . $uploader),
+                ];
+            }
+        } else {
+            $query = DB::connection('sqlsrv')->table('blind_scannings')
+                ->where('created_at', '>=', now()->subDays(60))
+                ->where('local_pc_path', 'like', $registryFolder . '/%');
+            if ($mineOnly) {
+                $query->whereIn('status', [BlindScanning::STATUS_PENDING, BlindScanning::STATUS_CONVERTED, BlindScanning::STATUS_ARCHIVED])
+                    ->where('uploaded_by', (string) Auth::id());
+            }
+            $rows = $query->groupBy('local_pc_path')
+                ->select('local_pc_path', DB::raw('MAX(created_at) AS last_at'), DB::raw('COUNT(*) AS files'), DB::raw('MAX(uploaded_by) AS uploaded_by'))
+                ->orderByDesc(DB::raw('MAX(created_at)'))
+                ->limit($limit)
+                ->get();
+            $userNames = $this->userNames($rows->pluck('uploaded_by'));
+
+            foreach ($rows as $row) {
+                $name = basename(str_replace('\\', '/', $row->local_pc_path));
+                $items[] = [
+                    'name' => $name,
+                    'type' => 'dir',
+                    'size' => null,
+                    'mtime' => $row->last_at ? strtotime($row->last_at) : null,
+                    'href' => null,
+                    'files' => (int) $row->files,
+                    'uploaded_by' => $row->uploaded_by === null ? null : ($userNames[(string) $row->uploaded_by] ?? 'User #' . $row->uploaded_by),
+                ];
+            }
+            $note = ($mineOnly ? 'Your' : 'All') . ' uploads in the last 60 days, newest first. Search by file number to find older folders.';
+        }
+
+        return [
+            'ok' => true,
+            'root' => '/storage/EDMS/BLIND_SCAN',
+            'sub' => $registryFolder,
+            'crumbs' => [['name' => $registryFolder, 'path' => $registryFolder]],
+            'items' => $items,
+            'note' => $note,
+            'searchable' => true,
+            'isAdmin' => $isAdmin,
+            'mineOnly' => $mineOnly,
+            'userId' => Auth::id(),
+        ];
+    }
+
+    /**
      * API endpoint to get migration logs
      */
-    public function apiLogs()
+    public function apiLogs(Request $request)
     {
         try {
-            $logFile = file_storage_path('app/public/EDMS/BLIND_SCAN/_migrations.json');
-            $logs = [];
-
-            if (file_exists($logFile)) {
-                $content = file_get_contents($logFile);
-                if ($content) {
-                    $logs = json_decode($content, true) ?: [];
-                }
-            }
-
-            // Check if user is admin
-            $isAdmin = Auth::check() && Auth::user()->type == 'super admin';
-            $currentUserId = Auth::id();
-            $currentUserName = Auth::user()->name ?? '';
-
-            // Filter logs based on user permissions
-            if (!$isAdmin) {
-                $logs = array_filter($logs, function ($log) use ($currentUserName, $currentUserId) {
-                    // Match by user name in the log OR by checking BlindScanning records
-                    if (isset($log['user']) && $log['user'] === $currentUserName) {
-                        return true;
-                    }
-
-                    // Check if the folder belongs to the current user
-                    if (isset($log['folder'])) {
-                        $folderExists = BlindScanning::where('local_pc_path', $log['folder'])
-                            ->where('uploaded_by', $currentUserId)
-                            ->exists();
-                        return $folderExists;
-                    }
-
-                    return false;
-                });
-
-                // Re-index array after filtering
-                $logs = array_values($logs);
-            }
+            $isAdmin = $this->isBlindScanAdmin();
+            $mineOnly = !$isAdmin || $request->boolean('mine');
+            $logs = $this->uploadSummary($mineOnly, (int) $request->get('days', 30), 300);
 
             return response()->json([
                 'ok' => true,
                 'logs' => $logs,
                 'isAdmin' => $isAdmin,
-                'userId' => $currentUserId
+                'mineOnly' => $mineOnly,
+                'userId' => Auth::id()
             ]);
 
         } catch (\Exception $e) {
@@ -1185,49 +1453,175 @@ class BlindScanningController extends Controller
     /**
      * API endpoint returning aggregated counts per file_number and paper_size
      */
-    public function aggregates()
+    /**
+     * Per-folder summary of recent uploads: pages by paper size, how many have
+     * already been taken into Scan Upload (status converted), uploader, dates.
+     * Grouped in SQL over the created_at index — this used to load every row
+     * in blind_scannings (1.7M+) into PHP on each page load.
+     */
+    private function uploadSummary(bool $mineOnly, int $days, int $limit): array
+    {
+        $days = max(1, min($days ?: 30, 365));
+
+        $query = DB::connection('sqlsrv')->table('blind_scannings')
+            ->where('created_at', '>=', now()->subDays($days));
+        if ($mineOnly) {
+            $query->whereIn('status', [BlindScanning::STATUS_PENDING, BlindScanning::STATUS_CONVERTED, BlindScanning::STATUS_ARCHIVED])
+                ->where('uploaded_by', (string) Auth::id());
+        }
+
+        $rows = $query->groupBy('local_pc_path')
+            ->select(
+                'local_pc_path',
+                DB::raw('MAX(file_number) AS file_number'),
+                DB::raw('MAX(registry_type) AS registry_type'),
+                DB::raw('MAX(uploaded_by) AS uploaded_by'),
+                DB::raw('COUNT(*) AS files'),
+                DB::raw("SUM(CASE WHEN paper_size = 'A3' THEN 1 ELSE 0 END) AS a3"),
+                DB::raw("SUM(CASE WHEN paper_size = 'A4' OR paper_size IS NULL THEN 1 ELSE 0 END) AS a4"),
+                DB::raw("SUM(CASE WHEN status = 'converted' THEN 1 ELSE 0 END) AS converted"),
+                DB::raw('MIN(created_at) AS first_at'),
+                DB::raw('MAX(created_at) AS last_at')
+            )
+            ->orderByDesc(DB::raw('MAX(created_at)'))
+            ->limit($limit)
+            ->get();
+
+        $userIds = $rows->pluck('uploaded_by')->filter(fn ($id) => is_numeric($id))->unique()->values();
+        $names = $userIds->isEmpty()
+            ? collect()
+            : \App\Models\User::whereIn('id', $userIds->all())->get()->mapWithKeys(fn ($u) => [(string) $u->id => $u->name]);
+
+        return $rows->map(function ($row) use ($names) {
+            $folder = str_replace('\\', '/', (string) $row->local_pc_path);
+            $files = (int) $row->files;
+            $converted = (int) $row->converted;
+
+            return [
+                'folder' => $folder,
+                'file_number' => $row->file_number ?: basename($folder),
+                'registry' => str_contains($folder, '/') ? str_replace('_', ' ', preg_replace('/_Raw$/i', '', explode('/', $folder)[0])) : ucfirst((string) $row->registry_type),
+                'registry_type' => $row->registry_type,
+                'user' => $names[(string) $row->uploaded_by] ?? ($row->uploaded_by ? 'User #' . $row->uploaded_by : 'System'),
+                'files' => $files,
+                'a4' => (int) $row->a4,
+                'a3' => (int) $row->a3,
+                'converted' => $converted,
+                'progress' => $converted === 0 ? 'Awaiting Scan Upload' : ($converted >= $files ? 'Moved to Scan Upload' : "Partly moved ({$converted}/{$files})"),
+                'when' => $row->last_at,
+                'first_at' => $row->first_at,
+                'serverPath' => '/storage/EDMS/BLIND_SCAN/' . $folder,
+            ];
+        })->values()->all();
+    }
+
+    /**
+     * Dashboard figures: pages and file folders uploaded today, this week and
+     * in total, and how many pages are still waiting for Scan Upload. All
+     * served by indexes (created_at, status + uploaded_by), so they are cheap.
+     */
+    private function dashboardStats(bool $mineOnly): array
+    {
+        $base = function () use ($mineOnly) {
+            $query = DB::connection('sqlsrv')->table('blind_scannings');
+            if ($mineOnly) {
+                $query->whereIn('status', [BlindScanning::STATUS_PENDING, BlindScanning::STATUS_CONVERTED, BlindScanning::STATUS_ARCHIVED])
+                    ->where('uploaded_by', (string) Auth::id());
+            }
+            return $query;
+        };
+        $counts = fn ($query) => $query->selectRaw('COUNT(*) AS pages, COUNT(DISTINCT file_number) AS folders')->first();
+
+        $today = $counts($base()->where('created_at', '>=', now()->startOfDay()));
+        $week = $counts($base()->where('created_at', '>=', now()->startOfWeek()));
+        // The all-users total walks 1.7M+ rows for its folder count (~2.5s) and
+        // hardly moves, so it is cached briefly. Personal totals are instant.
+        $total = $mineOnly
+            ? $counts($base())
+            : (object) \Illuminate\Support\Facades\Cache::remember('blind_scan.dashboard.total_all', 300, function () use ($counts, $base) {
+                return (array) $counts($base());
+            });
+        $byStatus = $base()->groupBy('status')->select('status', DB::raw('COUNT(*) AS n'))->pluck('n', 'status');
+
+        $topToday = [];
+        if (!$mineOnly) {
+            $rows = DB::connection('sqlsrv')->table('blind_scannings')
+                ->where('created_at', '>=', now()->startOfDay())
+                ->groupBy('uploaded_by')
+                ->select('uploaded_by', DB::raw('COUNT(*) AS pages'), DB::raw('COUNT(DISTINCT file_number) AS folders'))
+                ->orderByDesc(DB::raw('COUNT(*)'))
+                ->limit(5)
+                ->get();
+            $names = $this->userNames($rows->pluck('uploaded_by'));
+            $topToday = $rows->map(fn ($r) => [
+                'user' => $names[(string) $r->uploaded_by] ?? ($r->uploaded_by ? 'User #' . $r->uploaded_by : 'System'),
+                'pages' => (int) $r->pages,
+                'folders' => (int) $r->folders,
+            ])->all();
+        }
+
+        return [
+            'today' => ['pages' => (int) ($today->pages ?? 0), 'folders' => (int) ($today->folders ?? 0)],
+            'week' => ['pages' => (int) ($week->pages ?? 0), 'folders' => (int) ($week->folders ?? 0)],
+            'total' => ['pages' => (int) ($total->pages ?? 0), 'folders' => (int) ($total->folders ?? 0)],
+            'awaiting' => (int) ($byStatus[BlindScanning::STATUS_PENDING] ?? 0),
+            'moved' => (int) ($byStatus[BlindScanning::STATUS_CONVERTED] ?? 0),
+            'top_today' => $topToday,
+            'scope' => $mineOnly ? 'mine' : 'all',
+        ];
+    }
+
+    /** users.id => display name for the given uploaded_by values. */
+    private function userNames($ids): array
+    {
+        $ids = collect($ids)->filter(fn ($id) => is_numeric($id))->map(fn ($id) => (int) $id)->unique()->values();
+        if ($ids->isEmpty()) {
+            return [];
+        }
+
+        return \App\Models\User::whereIn('id', $ids->all())->get()
+            ->mapWithKeys(fn ($u) => [(string) $u->id => $u->name])
+            ->all();
+    }
+
+    public function aggregates(Request $request)
     {
         try {
-            // Fetch minimal fields to avoid heavy payloads
-            $rows = BlindScanning::select('id', 'file_number', 'paper_size', 'original_filename', 'document_path', 'created_at')
-                ->orderBy('file_number')
-                ->orderBy('created_at', 'desc')
-                ->get();
+            $isAdmin = $this->isBlindScanAdmin();
+            $mineOnly = !$isAdmin || $request->boolean('mine');
 
-            $grouped = [];
-            foreach ($rows as $r) {
-                $fn = $r->file_number ?? 'UNASSIGNED';
-                if (!isset($grouped[$fn])) {
-                    $grouped[$fn] = [
-                        'file_number' => $fn,
-                        'counts' => [],
-                        'total' => 0,
-                        'records' => []
-                    ];
+            // Expanding a row loads that folder's files on demand.
+            $folder = trim(str_replace('\\', '/', (string) $request->get('folder', '')), '/');
+            if ($folder !== '') {
+                if (!$isAdmin && !$this->userOwnsFolder($folder)) {
+                    return response()->json(['success' => false, 'message' => 'You can only view folders you uploaded.'], 403);
                 }
+                // The summary row passes its first upload time so the lookup can
+                // seek on the created_at index; the path column is unindexable.
+                $since = strtotime((string) $request->get('since', '')) ?: null;
+                $records = BlindScanning::where('local_pc_path', $folder)
+                    ->when($since, fn ($q) => $q->where('created_at', '>=', date('Y-m-d H:i:s', $since - 60)))
+                    ->orderBy('id')
+                    ->limit(2000)
+                    ->get(['id', 'original_filename', 'paper_size', 'document_path', 'status', 'created_at'])
+                    ->map(fn ($r) => [
+                        'id' => $r->id,
+                        'original_filename' => $r->original_filename,
+                        'paper_size' => $r->paper_size ?? 'A4',
+                        'document_path' => $r->document_path,
+                        'status' => $r->status,
+                        'created_at' => $r->created_at,
+                    ]);
 
-                $size = $r->paper_size ?? 'A4';
-                if (!isset($grouped[$fn]['counts'][$size])) {
-                    $grouped[$fn]['counts'][$size] = 0;
-                }
-                $grouped[$fn]['counts'][$size]++;
-                $grouped[$fn]['total']++;
-
-                $grouped[$fn]['records'][] = [
-                    'id' => $r->id,
-                    'original_filename' => $r->original_filename,
-                    'paper_size' => $size,
-                    'document_path' => $r->document_path,
-                    'created_at' => $r->created_at,
-                ];
+                return response()->json(['success' => true, 'records' => $records]);
             }
-
-            // Re-index by numeric array preserving order
-            $result = array_values($grouped);
 
             return response()->json([
                 'success' => true,
-                'data' => $result
+                'data' => $this->uploadSummary($mineOnly, (int) $request->get('days', 30), 1000),
+                'stats' => $this->dashboardStats($mineOnly),
+                'isAdmin' => $isAdmin,
+                'mineOnly' => $mineOnly,
             ]);
         } catch (\Exception $e) {
             Log::error('Aggregates endpoint failed', ['error' => $e->getMessage()]);
@@ -1402,110 +1796,669 @@ class BlindScanningController extends Controller
     /**
      * Handle direct file uploads without zipping
      */
-    private function handleDirectUpload(Request $request, $targetPath)
+    /**
+     * Save one batch of uploaded files into the file's folder.
+     *
+     * @return array{saved:array, skipped:array, renamed:array, rejected:array, failed:array}
+     *   saved    relative paths written (these get blind_scannings rows)
+     *   skipped  already on the server with the same size — a retried batch
+     *   renamed  "old => new" when a different file already had the name
+     *   rejected not an image/PDF (Thumbs.db, desktop.ini, shortcuts)
+     *   failed   could not be written
+     */
+    private function handleDirectUpload(Request $request, $targetPath, bool $lfOnly = false, bool $icOnly = false): array
     {
-        try {
-            Log::info('Starting direct file upload', [
-                'target_path' => $targetPath,
-                'files_count' => count($request->allFiles())
-            ]);
+        $result = ['saved' => [], 'skipped' => [], 'renamed' => [], 'rejected' => [], 'failed' => []];
+        $paths = $request->input('paths', []);
+        $files = $request->file('files', []);
+        if (!is_array($files)) {
+            $files = [$files];
+        }
 
-            $files = $request->allFiles();
-            $paths = $request->input('paths', []);
-
-            if (empty($files)) {
-                Log::error('No files found in request');
-                return false;
-            }
-
-            $uploadedCount = 0;
-
-            // Process each uploaded file
-            foreach ($files as $key => $fileArray) {
-                if (is_array($fileArray)) {
-                    foreach ($fileArray as $index => $file) {
-                        $this->processUploadedFile($file, $paths[$index] ?? null, $targetPath);
-                        $uploadedCount++;
-                    }
-                } else {
-                    $this->processUploadedFile($fileArray, $paths[0] ?? null, $targetPath);
-                    $uploadedCount++;
+        foreach ($files as $index => $file) {
+            $path = $paths[$index] ?? null;
+            if ($lfOnly || $icOnly) {
+                $path = $icOnly ? $this->indexCardPath($path, $file) : $this->largeFormatPath($path, $file);
+                if ($path === null) {
+                    $result['rejected'][] = (string) ($paths[$index] ?? '');
+                    continue;
                 }
+            } else {
+                // A full file's own index-card folder ("Index Cards", "index_card") is stored as INDEX_CARDS.
+                $path = preg_replace('#(^|/)INDEX[ _-]?CARDS?/#i', '$1' . self::INDEX_CARD_FOLDER . '/', str_replace('\\', '/', (string) $path));
             }
 
-            Log::info('Direct upload completed', [
-                'uploaded_count' => $uploadedCount,
-                'target_path' => $targetPath
-            ]);
+            $outcome = $this->processUploadedFile($file, $path, $targetPath);
+            $result[$outcome['status']][] = $outcome['status'] === 'renamed'
+                ? $outcome['from'] . ' => ' . $outcome['path']
+                : $outcome['path'];
+            if ($outcome['status'] === 'renamed') {
+                $result['saved'][] = $outcome['path'];
+            }
+        }
 
-            return $uploadedCount > 0;
-
-        } catch (\Exception $e) {
-            Log::error('Direct upload failed', [
-                'error' => $e->getMessage(),
-                'target_path' => $targetPath
+        if ($result['failed'] || $result['renamed']) {
+            Log::warning('Blind scan upload batch had issues', [
+                'target_path' => $targetPath,
+                'failed' => $result['failed'],
+                'renamed' => $result['renamed'],
             ]);
-            return false;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Where an LF page goes: the file's A3 folder, whatever its local folder was
+     * called. Null for a page from an A4 folder, which is not a large-format page
+     * and must not be recorded as one.
+     */
+    private function largeFormatPath($relativePath, $file): ?string
+    {
+        $path = str_replace('\\', '/', (string) ($relativePath ?: ($file ? $file->getClientOriginalName() : '')));
+        $segments = array_values(array_filter(explode('/', $path), fn ($s) => $s !== ''));
+        if (!$segments) {
+            return null;
+        }
+
+        $name = array_pop($segments);
+        foreach ($segments as $segment) {
+            if (strcasecmp($segment, 'A4') === 0) {
+                return null;
+            }
+        }
+
+        return 'A3/' . $name;
+    }
+
+    /**
+     * Where a scanned index card goes: the file's INDEX_CARDS folder, whatever its local folder was called. Null for
+     * a page from an A4 or A3 folder, which is a page of the file, not an index card.
+     */
+    private function indexCardPath($relativePath, $file): ?string
+    {
+        $path = str_replace('\\', '/', (string) ($relativePath ?: ($file ? $file->getClientOriginalName() : '')));
+        $segments = array_values(array_filter(explode('/', $path), fn ($s) => $s !== ''));
+        if (!$segments) {
+            return null;
+        }
+
+        $name = array_pop($segments);
+        foreach ($segments as $segment) {
+            if (strcasecmp($segment, 'A4') === 0 || strcasecmp($segment, 'A3') === 0) {
+                return null;
+            }
+        }
+
+        return self::INDEX_CARD_FOLDER . '/' . $name;
+    }
+
+    /** True when the upload is byte-for-byte the file already at $path. */
+    private function isSameFile(string $path, $file): bool
+    {
+        return filesize($path) === $file->getSize()
+            && md5_file($path) === md5_file($file->getRealPath());
+    }
+
+    /**
+     * Save a single uploaded file.
+     *
+     * Never overwrites: an identical file is a re-send and is skipped, whether it
+     * sits under its own name or an earlier "(2)"; the same name with different
+     * content is kept beside the original as "name (2).jpg".
+     *
+     * @return array{status:string, path:string, from?:string}
+     */
+    private function processUploadedFile($file, $relativePath, $targetPath): array
+    {
+        $name = $file ? $file->getClientOriginalName() : '';
+        $filePath = str_replace('\\', '/', (string) ($relativePath ?: $name));
+        // Strip traversal and drive/absolute prefixes.
+        $segments = array_values(array_filter(explode('/', $filePath), fn ($s) => $s !== '' && $s !== '.' && $s !== '..'));
+        $filePath = implode('/', $segments);
+
+        if (!$file || !$file->isValid() || $filePath === '') {
+            // PHP's own reason (partial upload, size limit, no temp dir...), so a failed page can be diagnosed.
+            Log::warning('Blind scan file rejected by the upload', ['path' => $filePath ?: $name,
+                'error' => $file ? $file->getErrorMessage() : 'no file received']);
+            return ['status' => 'failed', 'path' => $filePath ?: ($name ?: 'unknown')];
+        }
+
+        $extension = strtolower(pathinfo($filePath, PATHINFO_EXTENSION));
+        if (!in_array($extension, self::ALLOWED_EXTENSIONS, true)) {
+            return ['status' => 'rejected', 'path' => $filePath];
+        }
+
+        try {
+            $destinationPath = $targetPath . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $filePath);
+            $destinationDir = dirname($destinationPath);
+            if (!is_dir($destinationDir) && !mkdir($destinationDir, 0775, true) && !is_dir($destinationDir)) {
+                return ['status' => 'failed', 'path' => $filePath];
+            }
+
+            $status = 'saved';
+            $from = $filePath;
+            if (is_file($destinationPath)) {
+                if ($this->isSameFile($destinationPath, $file)) {
+                    return ['status' => 'skipped', 'path' => $filePath];
+                }
+                $base = pathinfo($destinationPath, PATHINFO_FILENAME);
+                $n = 2;
+                while (is_file($candidate = $destinationDir . DIRECTORY_SEPARATOR . $base . ' (' . $n . ').' . $extension)) {
+                    if ($this->isSameFile($candidate, $file)) {
+                        return ['status' => 'skipped', 'path' => $filePath];
+                    }
+                    $n++;
+                }
+                $destinationPath = $candidate;
+                $filePath = (str_contains($filePath, '/') ? dirname($filePath) . '/' : '') . basename($candidate);
+                $status = 'renamed';
+            }
+
+            $file->move($destinationDir, basename($destinationPath));
+
+            return $status === 'renamed'
+                ? ['status' => 'renamed', 'path' => $filePath, 'from' => $from]
+                : ['status' => 'saved', 'path' => $filePath];
+        } catch (\Throwable $e) {
+            Log::error('Blind scan file could not be saved', ['path' => $filePath, 'error' => $e->getMessage()]);
+            return ['status' => 'failed', 'path' => $filePath];
         }
     }
 
     /**
-     * Process a single uploaded file
+     * Delete one uploaded file folder ("Survey_Registry_Raw/CO-1-2022") so it can be uploaded again.
+     * Admin only (user, 2026-10-30). Nothing is erased: the folder is moved to
+     * storage/app/edms-deleted/blind-scan/ with its blind_scannings rows (CSV) and log lines beside it,
+     * as Doc-WARE's Delete File keeps its trash. Refused once any of its pages has moved into Scan Upload.
      */
-    private function processUploadedFile($file, $relativePath, $targetPath)
+    public function apiDeleteFolder(Request $request)
     {
+        if (!$this->isBlindScanAdmin()) {
+            return response()->json(['ok' => false, 'error' => 'Only an administrator can delete a folder.'], 403);
+        }
+
+        $folder = trim(str_replace('\\', '/', (string) $request->input('folder', '')), '/');
+        $folder = preg_replace('#^(storage/)?(EDMS/)?BLIND_SCAN/#i', '', $folder);
+        $segments = array_values(array_filter(explode('/', $folder), fn ($s) => $s !== ''));
+        // Exactly {Registry}_Raw/{file folder}: never a registry folder or anything above it.
+        if (count($segments) !== 2 || !$this->isRegistryRawFolder($segments[0]) || in_array($segments[1], ['.', '..'], true)) {
+            return response()->json(['ok' => false, 'error' => 'Pick a file folder inside a registry.'], 422);
+        }
+
+        $root = realpath(file_storage_path('app/public/EDMS/BLIND_SCAN'));
+        $dir = realpath(file_storage_path('app/public/EDMS/BLIND_SCAN/' . $segments[0] . '/' . $segments[1]));
+        if (!$root || !$dir || !is_dir($dir) || strpos(str_replace('\\', '/', $dir), str_replace('\\', '/', $root) . '/') !== 0) {
+            return response()->json(['ok' => false, 'error' => 'That folder is not on the server.'], 404);
+        }
+
+        $prefix = 'EDMS/BLIND_SCAN/' . $segments[0] . '/' . $segments[1] . '/';
+        $rows = BlindScanning::where('document_path', 'like', str_replace(['[', '%', '_'], ['[[]', '[%]', '[_]'], $prefix) . '%')->get();
+        $converted = $rows->where('status', BlindScanning::STATUS_CONVERTED)->count();
+        if ($converted) {
+            return response()->json(['ok' => false, 'error' => "{$converted} page(s) of this folder are already in Scan Upload. Remove them there first."], 409);
+        }
+
+        $trash = file_storage_path('app/edms-deleted/blind-scan/' . now()->format('Ymd_His') . '_' . $segments[0] . '_' . preg_replace('/[^A-Za-z0-9._-]+/', '_', $segments[1]));
+        if (!@mkdir($trash, 0775, true)) {
+            return response()->json(['ok' => false, 'error' => 'Could not prepare the deleted-files folder. Nothing was changed.'], 500);
+        }
+
+        // Keep what is removed: the rows and the folder's log lines.
+        $csv = fopen($trash . '/blind_scannings_rows.csv', 'w');
+        foreach ($rows as $i => $row) {
+            $a = $row->getAttributes();
+            if ($i === 0) fputcsv($csv, array_keys($a));
+            fputcsv($csv, array_values($a));
+        }
+        fclose($csv);
+
+        $logFile = file_storage_path('app/public/EDMS/BLIND_SCAN/_migrations.json');
+        $entries = is_file($logFile) ? (json_decode((string) file_get_contents($logFile), true) ?: []) : [];
+        $ours = fn ($e) => strcasecmp((string) ($e['folder'] ?? ''), $segments[0] . '/' . $segments[1]) === 0;
+        file_put_contents($trash . '/migration_log_entries_removed.json', json_encode(array_values(array_filter($entries, $ours)), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+
+        $fileCount = iterator_count(new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS)));
+        if (!@rename($dir, $trash . '/' . $segments[1])) {
+            return response()->json(['ok' => false, 'error' => 'The folder could not be moved (is a file open?). Nothing was changed.'], 500);
+        }
+
+        $deleted = BlindScanning::whereIn('id', $rows->pluck('id'))->delete();
+        if ($entries) {
+            file_put_contents($logFile, json_encode(array_values(array_filter($entries, fn ($e) => !$ours($e))), JSON_PRETTY_PRINT));
+        }
+
+        $user = Auth::user();
+        $who = $user ? (trim((string) ($user->first_name . ' ' . $user->last_name)) ?: $user->email) : 'unknown';
+        file_put_contents($trash . '/MANIFEST.txt', "Deleted " . now()->format('Y-m-d H:i:s') . " by {$who} from Blind Scanning.\n"
+            . "Folder: {$segments[0]}/{$segments[1]} ({$fileCount} files, {$deleted} records).\n"
+            . "To restore: move the folder back to EDMS/BLIND_SCAN/{$segments[0]}/ and re-insert blind_scannings_rows.csv.\n");
+        Log::warning('Blind scan folder deleted', ['folder' => $segments[0] . '/' . $segments[1], 'files' => $fileCount, 'rows' => $deleted, 'kept_in' => $trash, 'user' => $who]);
         try {
-            if (!$file || !$file->isValid()) {
-                Log::warning('Invalid file skipped', ['relative_path' => $relativePath]);
-                return false;
-            }
+            app(\App\Services\AuditService::class)->logAction('Blind Scan Folder Deleted', 'BlindScanning', null,
+                ['folder' => $segments[0] . '/' . $segments[1], 'files' => $fileCount, 'rows' => $deleted], ['kept_in' => $trash],
+                "Blind scan folder {$segments[1]} deleted ({$fileCount} files); kept in edms-deleted");
+        } catch (\Throwable $e) {
+            // The delete is done and logged above; the audit trail is best-effort.
+        }
 
-            // Use the relative path if provided, otherwise use the original name
-            $filePath = $relativePath ?: $file->getClientOriginalName();
+        return response()->json(['ok' => true, 'folder' => $segments[1], 'files' => $fileCount, 'rows' => $deleted]);
+    }
 
-            // Sanitize the file path to prevent directory traversal
-            $filePath = str_replace(['../', '..\\'], '', $filePath);
-            $filePath = ltrim($filePath, '/\\');
+    /**
+     * Move to NR: a file folder goes from one registry's blind-scan folder to
+     * another's (Lands_Registry_Raw/RES-1 -> Cadastral_Registry_Raw/RES-1), with
+     * its rows. The same registry check as an upload applies (user, 2026-11-24).
+     */
+    public function apiMoveFolder(Request $request)
+    {
+        $source = $this->blindFileFolder($request->input('folder'));
+        if (isset($source['error'])) {
+            return response()->json(['ok' => false, 'error' => $source['error']], $source['status']);
+        }
+        [$fromRegistry, $folderName] = $source['segments'];
 
-            // Create the full destination path
-            $destinationPath = $targetPath . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $filePath);
+        $registryInput = trim((string) $request->input('registry'));
+        if ($registryInput === '') {
+            return response()->json(['ok' => false, 'error' => 'Select the registry to move it to.'], 422);
+        }
+        [$toRegistry, $registryType, $canonical] = $this->resolveBlindRegistry($registryInput);
+        if (strcasecmp($toRegistry, $fromRegistry) === 0) {
+            return response()->json(['ok' => false, 'error' => "{$folderName} is already in the {$canonical}."], 422);
+        }
 
-            // Create directory structure if it doesn't exist
-            $destinationDir = dirname($destinationPath);
-            if (!is_dir($destinationDir)) {
-                if (!mkdir($destinationDir, 0775, true)) {
-                    Log::error('Failed to create directory', ['dir' => $destinationDir]);
-                    return false;
+        $fileNumber = $this->folderFileNumber($fromRegistry, $folderName);
+        $mismatch = $this->registryMismatch($fileNumber, $registryInput);
+        if ($mismatch && ($mismatch['level'] === 'block' || !$request->boolean('registry_confirmed'))) {
+            return response()->json(['ok' => false, 'error' => $mismatch['message'], 'registry_mismatch' => $mismatch], 409);
+        }
+
+        return $this->relocateBlindFolder($fromRegistry, $folderName, $toRegistry, $folderName, [
+            'registry_type' => $registryType,
+        ], 'Blind Scan Folder Moved to Registry', trim((string) $request->input('reason')), true);
+    }
+
+    /**
+     * Move to NR into a registry that already has a folder of that name (user, 2026-11-24).
+     * Pages are compared by content (SHA-1), not by name:
+     *   - every page already there: nothing moves; the reply lists the pages and where
+     *     each one already is, for the page to show;
+     *   - otherwise the pages not already there are added to the existing folder (same
+     *     sub-folder, A4 / INDEX_CARDS ...; a different page under a name already taken
+     *     gets _2, _3 ...) with their rows. Pages already there stay in the old folder
+     *     and are listed, so nothing is deleted. Old sub-folders left empty are removed.
+     * Rows go to a CSV first; if the database update fails the pages are moved back.
+     */
+    private function mergeBlindFolder(string $fromRegistry, string $name, string $toRegistry, array $rowChanges, string $auditAction, string $reason)
+    {
+        $base = file_storage_path('app/public/EDMS/BLIND_SCAN');
+        $fromDir = $base . DIRECTORY_SEPARATOR . $fromRegistry . DIRECTORY_SEPARATOR . $name;
+        $toDir = $base . DIRECTORY_SEPARATOR . $toRegistry . DIRECTORY_SEPARATOR . $name;
+        $from = $fromRegistry . '/' . $name;
+        $to = $toRegistry . '/' . $name;
+        if (!is_dir($toDir)) {
+            return response()->json(['ok' => false, 'error' => "{$toRegistry} already has a file named {$name} that is not a folder. Nothing was changed."], 409);
+        }
+
+        $prefix = 'EDMS/BLIND_SCAN/' . $from . '/';
+        $rows = BlindScanning::where(function ($q) use ($prefix, $from) {
+            $q->where('document_path', 'like', str_replace(['[', '%', '_'], ['[[]', '[%]', '[_]'], $prefix) . '%')
+                ->orWhere('local_pc_path', $from);
+        })->get();
+        $converted = $rows->where('status', BlindScanning::STATUS_CONVERTED)->count();
+        if ($converted) {
+            return response()->json(['ok' => false, 'error' => "{$converted} page(s) of this folder are already in Scan Upload. Move or reassign the file there instead."], 409);
+        }
+
+        $list = function (string $dir): array {
+            $out = [];
+            foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS)) as $f) {
+                if ($f->isFile()) {
+                    $out[str_replace('\\', '/', substr($f->getPathname(), strlen($dir) + 1))] = $f->getPathname();
                 }
             }
-
-            // Capture file metadata before moving, as the temp file will be gone after move
-            $fileSize = $file->getSize();
-            $originalName = $file->getClientOriginalName();
-
-            // Move the uploaded file to its destination
-            if ($file->move($destinationDir, basename($destinationPath))) {
-                Log::info('File uploaded successfully', [
-                    'original_name' => $originalName,
-                    'destination' => $destinationPath,
-                    'size' => $fileSize
-                ]);
-                return true;
-            } else {
-                Log::error('Failed to move file', [
-                    'original_name' => $originalName,
-                    'destination' => $destinationPath
-                ]);
-                return false;
-            }
-
-        } catch (\Exception $e) {
-            Log::error('Error processing uploaded file', [
-                'error' => $e->getMessage(),
-                'relative_path' => $relativePath
-            ]);
-            return false;
+            ksort($out, SORT_NATURAL | SORT_FLAG_CASE);
+            return $out;
+        };
+        $sourceFiles = $list($fromDir);
+        $targetFiles = $list($toDir);
+        $targetByHash = [];
+        foreach ($targetFiles as $rel => $path) {
+            $targetByHash[sha1_file($path)] ??= $rel;
         }
+        $taken = array_change_key_case(array_fill_keys(array_keys($targetFiles), true));
+
+        $same = [];
+        $plan = [];
+        foreach ($sourceFiles as $rel => $path) {
+            $hash = sha1_file($path);
+            if (isset($targetByHash[$hash])) {
+                $same[] = ['file' => $rel, 'same_as' => $targetByHash[$hash]];
+                continue;
+            }
+            $dest = $rel;
+            if (isset($taken[strtolower($dest)])) {
+                $info = pathinfo($rel);
+                $dir = ($info['dirname'] ?? '.') === '.' ? '' : $info['dirname'] . '/';
+                $ext = isset($info['extension']) ? '.' . $info['extension'] : '';
+                for ($n = 2; isset($taken[strtolower($dest)]); $n++) {
+                    $dest = $dir . $info['filename'] . '_' . $n . $ext;
+                }
+            }
+            $taken[strtolower($dest)] = true;
+            $targetByHash[$hash] = $dest; // a page twice in the old folder is added once
+            $plan[] = ['from' => $rel, 'to' => $dest];
+        }
+
+        if (!$plan) {
+            return response()->json([
+                'ok' => false,
+                'already_there' => true,
+                'to' => $to,
+                'files' => $same,
+                'error' => "{$to} already has every page of this folder (" . count($same) . ' page(s), same content). Nothing was moved.',
+            ], 409);
+        }
+
+        $backupDir = storage_path('app/backups/blind_scan_folder_changes');
+        if (!is_dir($backupDir) && !@mkdir($backupDir, 0775, true) && !is_dir($backupDir)) {
+            return response()->json(['ok' => false, 'error' => 'Could not prepare the backup folder. Nothing was changed.'], 500);
+        }
+        $backup = $backupDir . '/' . now()->format('Ymd_His') . '_' . preg_replace('/[^A-Za-z0-9._-]+/', '_', $fromRegistry . '_' . $name . '__merged_into__' . $toRegistry) . '.csv';
+        $csv = fopen($backup, 'w');
+        fputcsv($csv, ['from_folder', $from, 'merged_into', $to]);
+        foreach ($plan as $p) {
+            fputcsv($csv, ['page', $p['from'], 'to', $p['to']]);
+        }
+        foreach ($rows as $i => $row) {
+            $a = $row->getAttributes();
+            if ($i === 0) fputcsv($csv, array_keys($a));
+            fputcsv($csv, array_values($a));
+        }
+        fclose($csv);
+
+        // Move the pages; on any failure put back the ones already moved.
+        $moved = [];
+        $putBack = function () use (&$moved, $fromDir, $toDir) {
+            $ok = true;
+            foreach (array_reverse($moved) as $p) {
+                $ok = @rename($toDir . DIRECTORY_SEPARATOR . $p['to'], $fromDir . DIRECTORY_SEPARATOR . $p['from']) && $ok;
+            }
+            return $ok;
+        };
+        foreach ($plan as $p) {
+            $dest = $toDir . DIRECTORY_SEPARATOR . $p['to'];
+            $parent = dirname($dest);
+            if ((!is_dir($parent) && !@mkdir($parent, 0775, true) && !is_dir($parent))
+                || !@rename($fromDir . DIRECTORY_SEPARATOR . $p['from'], $dest)) {
+                $restored = $putBack();
+                return response()->json(['ok' => false, 'error' => $restored
+                    ? "{$p['from']} could not be moved (is a file open?), so the pages already moved were put back. Nothing was changed."
+                    : "{$p['from']} could not be moved and some pages could not be put back. Tell the administrator (backup: " . basename($backup) . ').'], 500);
+            }
+            $moved[] = $p;
+        }
+
+        try {
+            DB::connection('sqlsrv')->transaction(function () use ($rows, $prefix, $to, $rowChanges, $moved) {
+                $byOld = [];
+                foreach ($moved as $p) {
+                    $byOld[strtolower($prefix . $p['from'])] = 'EDMS/BLIND_SCAN/' . $to . '/' . $p['to'];
+                }
+                foreach ($rows as $row) {
+                    $newPath = $byOld[strtolower(str_replace('\\', '/', (string) $row->document_path))] ?? null;
+                    if ($newPath === null) {
+                        continue; // a page already in the existing folder: its row stays with it
+                    }
+                    DB::connection('sqlsrv')->table('blind_scannings')->where('id', $row->id)->update($rowChanges + [
+                        'document_path' => $newPath,
+                        'local_pc_path' => $to,
+                        'updated_at' => now(),
+                    ]);
+                }
+            });
+        } catch (\Throwable $e) {
+            $restored = $putBack();
+            Log::error('Blind scan folder merge failed', ['from' => $from, 'to' => $to, 'restored' => $restored, 'error' => $e->getMessage()]);
+
+            return response()->json(['ok' => false, 'error' => $restored
+                ? 'The records could not be updated, so the pages were put back. Nothing was changed.'
+                : 'The records could not be updated and some pages could not be put back. Tell the administrator (backup: ' . basename($backup) . ').'], 500);
+        }
+
+        // Sub-folders the move emptied go; the old folder itself only when nothing is left in it.
+        $dirs = [];
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($fromDir, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST) as $f) {
+            if ($f->isDir()) {
+                $dirs[] = $f->getPathname();
+            }
+        }
+        foreach ($dirs as $d) {
+            @rmdir($d); // fails, harmlessly, while the folder still holds something
+        }
+        $sourceRemoved = @rmdir($fromDir);
+
+        if ($sourceRemoved) {
+            // The upload log links to the folder: follow it, as a move does.
+            $logFile = $base . DIRECTORY_SEPARATOR . '_migrations.json';
+            $entries = is_file($logFile) ? (json_decode((string) file_get_contents($logFile), true) ?: []) : [];
+            $touched = false;
+            foreach ($entries as &$entry) {
+                if (strcasecmp((string) ($entry['folder'] ?? ''), $from) === 0) {
+                    $entry['folder'] = $to;
+                    $entry['serverPath'] = '/storage/EDMS/BLIND_SCAN/' . $to;
+                    $touched = true;
+                }
+            }
+            unset($entry);
+            if ($touched) {
+                file_put_contents($logFile, json_encode($entries, JSON_PRETTY_PRINT));
+            }
+        }
+
+        $renamed = array_values(array_filter($moved, fn ($p) => $p['from'] !== $p['to']));
+        $user = Auth::user();
+        $who = $user ? (trim((string) ($user->first_name . ' ' . $user->last_name)) ?: $user->email) : 'unknown';
+        Log::info($auditAction . ' (merged)', ['from' => $from, 'to' => $to, 'added' => count($moved), 'already_there' => count($same), 'renamed' => $renamed, 'reason' => $reason, 'backup' => $backup, 'user' => $who]);
+        try {
+            app(\App\Services\AuditService::class)->logAction($auditAction, 'BlindScanning', null,
+                ['folder' => $from], ['folder' => $to, 'merged' => true, 'added' => $moved, 'already_there' => $same, 'reason' => $reason, 'backup' => $backup],
+                "Blind scan folder {$from} merged into existing {$to} (" . count($moved) . ' page(s) added, ' . count($same) . ' already there)' . ($reason !== '' ? ": {$reason}" : ''));
+        } catch (\Throwable $e) {
+            // The change is done and logged above; the audit trail is best-effort.
+        }
+
+        return response()->json([
+            'ok' => true,
+            'merged' => true,
+            'from' => $from,
+            'to' => $to,
+            'files' => count($moved),
+            'added' => $moved,
+            'renamed' => $renamed,
+            'already_there' => $same,
+            'source_removed' => $sourceRemoved,
+        ]);
+    }
+
+    /**
+     * Assign FileNo: the folder was scanned under the wrong file number, so it is
+     * renamed to the number picked in the file number selector, and its rows
+     * carry the new number. It stays in its registry (user, 2026-11-24).
+     */
+    public function apiAssignFolderFileNo(Request $request)
+    {
+        $source = $this->blindFileFolder($request->input('folder'));
+        if (isset($source['error'])) {
+            return response()->json(['ok' => false, 'error' => $source['error']], $source['status']);
+        }
+        [$registryFolder, $folderName] = $source['segments'];
+
+        $fileNumber = trim((string) $request->input('file_number'));
+        $newName = $this->blindFolderName($fileNumber);
+        if ($fileNumber === '' || $newName === '') {
+            return response()->json(['ok' => false, 'error' => 'Select a file number first.'], 422);
+        }
+        if (strcasecmp($newName, $folderName) === 0) {
+            return response()->json(['ok' => false, 'error' => "The folder is already named {$folderName}."], 422);
+        }
+
+        // The new number must still belong in this registry, as on upload.
+        $registryName = str_replace('_', ' ', preg_replace('/_Raw$/i', '', $registryFolder));
+        $mismatch = $this->registryMismatch($fileNumber, $registryName);
+        if ($mismatch && ($mismatch['level'] === 'block' || !$request->boolean('registry_confirmed'))) {
+            return response()->json(['ok' => false, 'error' => $mismatch['message'], 'registry_mismatch' => $mismatch], 409);
+        }
+
+        return $this->relocateBlindFolder($registryFolder, $folderName, $registryFolder, $newName, [
+            'file_number' => $fileNumber,
+        ], 'Blind Scan Folder FileNo Assigned', trim((string) $request->input('reason')));
+    }
+
+    /**
+     * A {Registry}_Raw/{file folder} path from the page, checked: it must exist,
+     * and only an administrator or the folder's uploader may change it.
+     *
+     * @return array{segments:array{0:string,1:string}}|array{error:string,status:int}
+     */
+    private function blindFileFolder($input): array
+    {
+        $folder = trim(str_replace('\\', '/', (string) $input), '/');
+        $folder = preg_replace('#^(storage/)?(EDMS/)?BLIND_SCAN/#i', '', $folder);
+        $segments = array_values(array_filter(explode('/', $folder), fn ($s) => $s !== ''));
+        if (count($segments) !== 2 || !$this->isRegistryRawFolder($segments[0]) || in_array($segments[1], ['.', '..'], true)) {
+            return ['error' => 'Pick a file folder inside a registry.', 'status' => 422];
+        }
+
+        $root = realpath(file_storage_path('app/public/EDMS/BLIND_SCAN'));
+        $dir = realpath(file_storage_path('app/public/EDMS/BLIND_SCAN/' . $segments[0] . '/' . $segments[1]));
+        if (!$root || !$dir || !is_dir($dir) || strpos(str_replace('\\', '/', $dir), str_replace('\\', '/', $root) . '/') !== 0) {
+            return ['error' => 'That folder is not on the server.', 'status' => 404];
+        }
+
+        if (!$this->isBlindScanAdmin() && !$this->userOwnsFolder($segments[0] . '/' . $segments[1])) {
+            return ['error' => 'Only an administrator or the person who uploaded this folder can change it.', 'status' => 403];
+        }
+
+        return ['segments' => $segments];
+    }
+
+    /** The file number a folder's rows carry, else the one its name spells. */
+    private function folderFileNumber(string $registryFolder, string $folderName): string
+    {
+        $stored = BlindScanning::where('local_pc_path', $registryFolder . '/' . $folderName)
+            ->whereNotNull('file_number')
+            ->value('file_number');
+
+        return trim((string) $stored) !== '' ? trim((string) $stored) : $this->extractFileNumberFromFolderName($folderName);
+    }
+
+    /**
+     * Rename BLIND_SCAN/{fromRegistry}/{fromName} to {toRegistry}/{toName} and
+     * re-point its blind_scannings rows. Never merges into an existing folder and
+     * never touches pages already taken into Scan Upload. The rows are kept in a
+     * CSV first; if the database update fails the folder is renamed back.
+     */
+    private function relocateBlindFolder(string $fromRegistry, string $fromName, string $toRegistry, string $toName, array $rowChanges, string $auditAction, string $reason, bool $mergeIfExists = false)
+    {
+        $base = file_storage_path('app/public/EDMS/BLIND_SCAN');
+        $fromDir = $base . DIRECTORY_SEPARATOR . $fromRegistry . DIRECTORY_SEPARATOR . $fromName;
+        $toParent = $base . DIRECTORY_SEPARATOR . $toRegistry;
+        $toDir = $toParent . DIRECTORY_SEPARATOR . $toName;
+        $from = $fromRegistry . '/' . $fromName;
+        $to = $toRegistry . '/' . $toName;
+
+        // Move to NR adds to a folder already there (user, 2026-11-24); Assign FileNo still refuses.
+        if ($mergeIfExists && $fromName === $toName && file_exists($toDir)) {
+            return $this->mergeBlindFolder($fromRegistry, $fromName, $toRegistry, $rowChanges, $auditAction, $reason);
+        }
+
+        if (file_exists($toDir)) {
+            return response()->json(['ok' => false, 'error' => "{$toRegistry} already has a folder named {$toName}. Nothing was changed; open that folder and sort the pages by hand."], 409);
+        }
+
+        $prefix = 'EDMS/BLIND_SCAN/' . $from . '/';
+        $rows = BlindScanning::where(function ($q) use ($prefix, $from) {
+            $q->where('document_path', 'like', str_replace(['[', '%', '_'], ['[[]', '[%]', '[_]'], $prefix) . '%')
+                ->orWhere('local_pc_path', $from);
+        })->get();
+        $converted = $rows->where('status', BlindScanning::STATUS_CONVERTED)->count();
+        if ($converted) {
+            return response()->json(['ok' => false, 'error' => "{$converted} page(s) of this folder are already in Scan Upload. Move or reassign the file there instead."], 409);
+        }
+
+        $backupDir = storage_path('app/backups/blind_scan_folder_changes');
+        if (!is_dir($backupDir) && !@mkdir($backupDir, 0775, true) && !is_dir($backupDir)) {
+            return response()->json(['ok' => false, 'error' => 'Could not prepare the backup folder. Nothing was changed.'], 500);
+        }
+        $backup = $backupDir . '/' . now()->format('Ymd_His') . '_' . preg_replace('/[^A-Za-z0-9._-]+/', '_', $fromRegistry . '_' . $fromName . '__to__' . $toRegistry . '_' . $toName) . '.csv';
+        $csv = fopen($backup, 'w');
+        fputcsv($csv, ['from_folder', $from, 'to_folder', $to]);
+        foreach ($rows as $i => $row) {
+            $a = $row->getAttributes();
+            if ($i === 0) fputcsv($csv, array_keys($a));
+            fputcsv($csv, array_values($a));
+        }
+        fclose($csv);
+
+        if (!is_dir($toParent) && !@mkdir($toParent, 0775, true) && !is_dir($toParent)) {
+            return response()->json(['ok' => false, 'error' => 'Could not create the registry folder on the server. Nothing was changed.'], 500);
+        }
+
+        $fileCount = iterator_count(new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($fromDir, \FilesystemIterator::SKIP_DOTS)));
+        if (!@rename($fromDir, $toDir)) {
+            return response()->json(['ok' => false, 'error' => 'The folder could not be moved (is a file open?). Nothing was changed.'], 500);
+        }
+
+        $newPrefix = 'EDMS/BLIND_SCAN/' . $to . '/';
+        try {
+            DB::connection('sqlsrv')->transaction(function () use ($rows, $prefix, $newPrefix, $to, $rowChanges) {
+                foreach ($rows as $row) {
+                    $path = str_replace('\\', '/', (string) $row->document_path);
+                    $changes = $rowChanges + ['local_pc_path' => $to, 'updated_at' => now()];
+                    if (stripos($path, $prefix) === 0) {
+                        $changes['document_path'] = $newPrefix . substr($path, strlen($prefix));
+                    }
+                    DB::connection('sqlsrv')->table('blind_scannings')->where('id', $row->id)->update($changes);
+                }
+            });
+        } catch (\Throwable $e) {
+            $restored = @rename($toDir, $fromDir);
+            Log::error('Blind scan folder change failed', ['from' => $from, 'to' => $to, 'restored' => $restored, 'error' => $e->getMessage()]);
+
+            return response()->json(['ok' => false, 'error' => $restored
+                ? 'The records could not be updated, so the folder was put back. Nothing was changed.'
+                : "The records could not be updated and the folder could not be put back: it is now {$to}. Tell the administrator (backup: " . basename($backup) . ').'], 500);
+        }
+
+        // The upload log is history, but it links to the folder: follow the move.
+        $logFile = $base . DIRECTORY_SEPARATOR . '_migrations.json';
+        $entries = is_file($logFile) ? (json_decode((string) file_get_contents($logFile), true) ?: []) : [];
+        $touched = false;
+        foreach ($entries as &$entry) {
+            if (strcasecmp((string) ($entry['folder'] ?? ''), $from) === 0) {
+                $entry['folder'] = $to;
+                $entry['serverPath'] = '/storage/EDMS/BLIND_SCAN/' . $to;
+                $touched = true;
+            }
+        }
+        unset($entry);
+        if ($touched) {
+            file_put_contents($logFile, json_encode($entries, JSON_PRETTY_PRINT));
+        }
+
+        $user = Auth::user();
+        $who = $user ? (trim((string) ($user->first_name . ' ' . $user->last_name)) ?: $user->email) : 'unknown';
+        Log::info($auditAction, ['from' => $from, 'to' => $to, 'files' => $fileCount, 'rows' => $rows->count(), 'reason' => $reason, 'backup' => $backup, 'user' => $who]);
+        try {
+            app(\App\Services\AuditService::class)->logAction($auditAction, 'BlindScanning', null,
+                ['folder' => $from], ['folder' => $to, 'files' => $fileCount, 'rows' => $rows->count(), 'reason' => $reason, 'backup' => $backup],
+                "Blind scan folder {$from} changed to {$to} ({$fileCount} files)" . ($reason !== '' ? ": {$reason}" : ''));
+        } catch (\Throwable $e) {
+            // The change is done and logged above; the audit trail is best-effort.
+        }
+
+        return response()->json(['ok' => true, 'from' => $from, 'to' => $to, 'files' => $fileCount, 'rows' => $rows->count()]);
     }
 
     /**

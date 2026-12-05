@@ -7,6 +7,7 @@ use App\Models\PageTyping;
 use App\Models\Scanning;
 use App\Services\Edms\EdmsDocumentPathResolver;
 use App\Services\Edms\EdmsFileType;
+use App\Services\Edms\ScanSource;
 use App\Services\ScanUploads\BlindScanIngestionService;
 use App\Services\ScanUploads\ScanReassignmentService;
 use Illuminate\Http\Request;
@@ -44,6 +45,8 @@ class ScanUploadsController extends Controller
 
         $stats = $this->getDashboardStats();
         $uploadsPaginator = $this->buildUploadsPaginator($request);
+        $activeSource = ScanSource::tab($request->query('source'));
+        $sourceCounts = ScanSource::fileCounts();
 
         $payload = [
             'stats' => $stats,
@@ -64,7 +67,9 @@ class ScanUploadsController extends Controller
             'PageTitle',
             'PageDescription',
             'payload',
-            'uploadsPaginator'
+            'uploadsPaginator',
+            'activeSource',
+            'sourceCounts'
         ));
     }
 
@@ -72,10 +77,16 @@ class ScanUploadsController extends Controller
     {
         $validated = $request->validate([
             'file_number' => 'required|string|max:255',
+            'file_indexing_id' => 'nullable|integer',
+            'registry' => 'nullable|string|max:100',
         ]);
 
         try {
-            $manifest = $this->blindScanIngestionService->discover($validated['file_number']);
+            // Index cards saved under the file's name are found too (CR 141102026 item 2).
+            $fileIndexing = $this->resolveFileIndexing($validated);
+            $titles = $this->blindScanTitles($fileIndexing);
+            $manifest = $this->blindScanIngestionService->discover($validated['file_number'], $validated['registry'] ?? null, $titles);
+            $manifest['title_cards'] = $this->titleCardSummary($manifest['files'] ?? [], $fileIndexing);
 
             return response()->json([
                 'success' => true,
@@ -99,7 +110,7 @@ class ScanUploadsController extends Controller
         $validated = $request->validate([
             'file_number' => 'required|string|max:255',
             'file_indexing_id' => 'nullable|integer|exists:sqlsrv.file_indexings,id',
-            'registry' => 'required|string|in:Lands Registry,Cadastral Registry,DCIV Registry,Secret Registry,KANGIS Registry,SLTR Registry,ST Registry,Deeds Registry',
+            'registry' => 'required|string|in:Lands Registry,Cadastral Registry,DCIV Registry,Secret Registry,KANGIS Registry,SLTR Registry,ST Registry,Deeds Registry,Survey Registry',
             'edms_file_type' => 'nullable|string|' . EdmsFileType::validationRule(),
             'files' => 'nullable|array',
             'files.*.relative_path' => 'required_with:files|string|max:1024',
@@ -118,7 +129,11 @@ class ScanUploadsController extends Controller
                 ], 404);
             }
 
-            $selectedFiles = (isset($validated['files']) && $validated['files'] !== null) ? $validated['files'] : [];
+            if ($refused = $this->registryRefusal($request, $fileIndexing->file_number, $validated['registry'])) {
+                return $refused;
+            }
+
+            $selectedFiles =(isset($validated['files']) && $validated['files'] !== null) ? $validated['files'] : [];
 
             // Same rule as a direct upload: the operator's pick wins, otherwise the
             // file keeps whatever master folder it is already classified under.
@@ -130,7 +145,8 @@ class ScanUploadsController extends Controller
                 $selectedFiles,
                 $fileIndexing->id,
                 $validated['registry'] ?? null,
-                $fileType
+                $fileType,
+                $this->blindScanTitles($fileIndexing)
             );
 
             if ($fileType !== null && EdmsFileType::normalize($fileIndexing->edms_file_type) !== $fileType) {
@@ -239,6 +255,25 @@ class ScanUploadsController extends Controller
     }
 
     /**
+     * The file number's own registry against the one picked (user, 2026-11-16: ST files were
+     * going into other registries' folders). The page asks first; this refuses anything that
+     * skips it. A warning passes once the user confirmed (registry_confirmed=1).
+     */
+    private function registryRefusal(Request $request, ?string $fileNumber, ?string $registry)
+    {
+        $mismatch = \App\Support\RegistrySeries::mismatch($fileNumber, $registry);
+        if (!$mismatch || ($mismatch['level'] === 'warn' && $request->boolean('registry_confirmed'))) {
+            return null;
+        }
+
+        return response()->json([
+            'success' => false,
+            'message' => $mismatch['message'],
+            'registry_mismatch' => $mismatch,
+        ], 409);
+    }
+
+    /**
      * Handle single file upload.
      */
     public function upload(Request $request)
@@ -255,7 +290,7 @@ class ScanUploadsController extends Controller
             'parent_scan_id' => 'nullable|integer|exists:sqlsrv.scannings,id',
             'is_pdf_converted' => 'sometimes|boolean',
             'original_filename' => 'nullable|string|max:255',
-            'registry' => 'required|string|in:Lands Registry,Cadastral Registry,DCIV Registry,Secret Registry,KANGIS Registry,SLTR Registry,ST Registry,Deeds Registry',
+            'registry' => 'required|string|in:Lands Registry,Cadastral Registry,DCIV Registry,Secret Registry,KANGIS Registry,SLTR Registry,ST Registry,Deeds Registry,Survey Registry',
             // The EDMS master folder this file belongs in. Optional: a file whose
             // cover carries no instruction stays unclassified and keeps the legacy
             // layout directly under its registry.
@@ -281,6 +316,10 @@ class ScanUploadsController extends Controller
                     'success' => false,
                     'message' => 'Unable to find the specified indexed file.',
                 ], 404);
+            }
+
+            if ($refused = $this->registryRefusal($request, $fileIndexing->file_number, $payload['registry'])) {
+                return $refused;
             }
 
             // Extract file metadata
@@ -784,6 +823,12 @@ class ScanUploadsController extends Controller
             $query->where('document_type', $request->input('document_type'));
         }
 
+        // Source tab: Scanned Files (the default) or Module Uploads. A lookup for one
+        // file number without a tab still returns every page of that file.
+        if ($request->filled('source') || !$request->filled('file_number')) {
+            ScanSource::apply($query, ScanSource::tab($request->input('source')));
+        }
+
         return $query;
     }
 
@@ -1008,6 +1053,50 @@ class ScanUploadsController extends Controller
     /**
      * Resolve a FileIndexing record from payload parameters.
      */
+    /** The names a file's index cards may have been saved under: its File Title and its holders. */
+    private function blindScanTitles(?FileIndexing $fileIndexing): array
+    {
+        if (! $fileIndexing) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(array_map(
+            fn ($v) => trim((string) $v),
+            [$fileIndexing->file_title, $fileIndexing->original_holder, $fileIndexing->current_holder]
+        ), fn ($v) => $v !== '')));
+    }
+
+    /**
+     * Per name the cards were found under: how many cards, and how many OTHER indexed files carry the same name.
+     * A shared name means a card may belong to another file, so the officer checks it before adding.
+     */
+    private function titleCardSummary(array $files, ?FileIndexing $fileIndexing): array
+    {
+        $byTitle = collect($files)->where('title_card', true)->groupBy('matched_title');
+        if ($byTitle->isEmpty()) {
+            return [];
+        }
+
+        return $byTitle->map(function ($cards, $title) use ($fileIndexing) {
+            $others = 0;
+            try {
+                $others = (int) DB::connection('sqlsrv')->table('file_indexings')->lock('WITH (NOLOCK)')
+                    ->where(fn ($q) => $q->where('file_title', $title)->orWhere('original_holder', $title)->orWhere('current_holder', $title))
+                    ->where('file_number', '!=', (string) ($fileIndexing->file_number ?? ''))
+                    ->distinct()->count('file_number');
+            } catch (Throwable $e) {
+                Log::warning('Blind scan title-card count failed', ['error' => $e->getMessage()]);
+            }
+
+            return [
+                'title' => $title,
+                'cards' => $cards->count(),
+                'new_cards' => $cards->whereNull('duplicate_of')->count(),
+                'other_files' => $others,
+            ];
+        })->values()->all();
+    }
+
     protected function resolveFileIndexing(array $payload)
     {
         if (!empty($payload['file_indexing_id'])) {

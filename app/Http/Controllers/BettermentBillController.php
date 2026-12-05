@@ -74,6 +74,19 @@ class BettermentBillController extends Controller
             ], 422);
         }
 
+        // The ST bill on Bills & Payments is charged on the ST JSI's Recommended Site Measurement
+        // (user, 2026-11-20): refuse it until the JSI has one.
+        if ($request->input('area_basis') === 'st_recommended') {
+            $stId = (int) ($request->input('sub_application_id') ?: $request->input('application_id'));
+            $stType = $request->input('sub_application_id') ? 'unit' : ($request->input('file_type') === 'sua' ? 'unit' : 'primary');
+            if (!$stId || \App\Services\PhysicalPlanningBillSources::stRecommendedArea($stId, $stType) === null) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'The Recommended Site Measurement is missing on this ST JSI. Complete the JSI before raising the betterment bill.',
+                ], 422);
+            }
+        }
+
         try {
             // Log incoming request data for debugging
             \Log::info('Betterment bill store request:', $request->all());

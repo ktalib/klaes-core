@@ -1,0 +1,484 @@
+ 
+
+So, but physical planning is any application outside that 10 kilometers buffer. Yes. mm, Yes. And not inside 10 kilometers buffer from urban centers. Urban centers na LGA center. Na in Okay. physical planning dey do. Yes. Anyone wey dey inside 10 kilometers radius, inside 10 kilometers radius and inside 10 kilometers radius from in urban urban center na in kama dey do. So Okay. dey do planning recommendation or planning advice. Yes. So we are going to carry all those GSIs. GSI for conversion, Yes. GSI for SLTR. No, but SLTR naturally might not follow by, but we'll just carry it. GSI for conversion, GSI for SLTR. That's all those GSI, master GSI, because they do master GSI too. Yes. So you're going to carry all GSIs. Yes. That billing, bills, and payments, Yes. you're carrying it. Okay. Because remember, from cadastra there's a part where they will Yes. send to PS will send to them Yes. if it And falls. So that's continuation of what you bring that workflow there, but it okay. will come from PS. PS. hmm? Okay. Yes. To come from PS to them, Okay. then it will now go within their own workflow. From I don't give you the workflow, Yes. then it will go back from their MD back to PS. To PS. But in any of these GSIs, and then this betterment, this, and then you put reports for them. So then for CADCA, you must have a land file. Yes. This one maintains this one. That's the reason. So this explains why up till now, for physical planning shadow file Yes. that we have now is less than 2,000 Okay. that we've been able to match. Yes. The chunk of the files are in Kama. Okay. So once once we um, we are going to do a small for we are going to do DMS DMS DMS. hmm, Yes. for an MDC exercise for them. Okay. So this DMS will entail SEB indexing, but the indexing, so you can pause this thing. Okay.
+
+So once they select a file number, Yes. it's going to bring the indexing record from our Indexing. indexing. Okay. They will now do has shadow file kind of thing, and then it will now go and update the shadow file under our own indexing, and Okay. then bring that indexing record to their own indexing table. Okay. Okay? Yes. Then we're going to do blind scanning, scan upload, and then page typing. Okay. Mhm. Yes. So now, um, hmm, then this indexing stroke shadow file commission. Hmm? Yes. So that's for camera. Now Okay. for Katka, there must be a land file approved Approved. based on land use. Okay. So those forms I sent to you for Katka, Yes. the application form, Yes. once you do an interface, the person has submitted. So you see the workflow. The person submits the building plan approval and submits application form. Yes. As the assessment station, there is going to be, this one is a new thing that we're creating. This one too, apart from this, we're replicating what we have here Yes. under the Online. using and then the GSI. Yes. But here is a fresh thing that we're creating. Okay. So there will be application, there will be these sidebars. Yes. I forgot to do sidebar. I'll do the sidebar. So Okay. there will be applications. Sorry, what's the assessment stage. The what is assessment stage in application form. Yes. Now under that application form, there will be where the person will upload the video plan approval, or if the person. So now that we've gotten an edge with this survey, the person can submit the um, soft copy. So again, part of what we need to include in this our stuff is how to bring in an AutoCAD format drawing, the DXF. Performance is D. that where they can either upload a scanned, it's a booklet. Yes. I don't know if you say you do it out now. The architect will draw, it's like a booklet that they do, like A3. Yes. They will submit it. So either the person will scan it, or the person will bring soft copy, or they will scan it at the post at the Okay. cost of collecting it, or the person will submit the DDSS or the region. Okay. But there's a trick here. You must select the file number. Yes. It must be existing. Yes. So when it comes, you Yes. must now compare it with what that person is applying. If the person is applying for residential building, it Yes. must be res. Yes. Yes. If the person is applying for commercial and is res, then you flat it. Yes. Hmm? Yes. Now, another thing is these guys, they for each building plan file, where is their own file commissioning? It's at this point that they commission, at the point after the person pays. So the file will not be commissioned here. It's just application here. Okay. Yes. It's like the opposite of sectional titling where you first commission file Okay. before you enter the application. This one you Application do the application first. before community before. Yes, so once you at this application stage, you will see the bill, application bill here. That's Yes. the first bill. Hmm? Yes. Then they will now send the file. You will now see this art department. So we'll call it um, architectural architectural design or so. That's the name of the sidebar. Then under it, the there will be that's where they will commission the file. They will after payment, Yes. they will now commission the file. So now there's a nomenclature. BP is the prefix, the Okay. year, and serial number. That's your number. And that reminds me, by the time we get to December 31st and we Yes. enter January 1st, 2027, I hope those guys will automatically reset. Yes, they will reset automatically. automatically. Yes, I use MPTA. So because say we're not going to be around 1st of Yes. January, me, I know we dey every day, but I'm not going to be around. And I know them now. Yes. So you commission the file, then just like what we did under Kadasha, Yes. Send to you'll see director arc department Yes. Recommendation. Then you see DD arc department recommendation. Then zonal office. Under zonal office there will be an officer input where the person will be they will assign to the person. Yes. So there will be a form for assigning a task, just like I2S. Yes. To select the officer. So they'll give us the list of the officers who profile them. So when the zonal officer at the head is select, you assign That's any tax the money. task to the person will go to it. So we're going to do an app Okay. for them. Okay. So but there's an app, there are two apps here. I'm going to come back to this place. Okay. And that even reminds me, we're supposed to do app. I don't know if we're going to do app or maintain web, because the reason why they've not complained on physical planning is because they use tab and they Okay. can use web. And so what that tab they can take it to the site. To decide So yes. I think we should create an app for both of them Okay. that they can go. But here, both places they first go to um, site Yes. to take pictures. Yes. That's the first site assessment that they go to do Okay. to take pictures, and that's those pictures. You know how to do geocoded pictures. Yes. Uh-huh. So the second one is now the main site assessment, where they will now take measurements, all those things. Okay. So we have to do two apps, but this one two apps. So at this point where the person will go for inspection, Yes. he will use the app, take pictures, do all those things, and now come back and do his report. Okay. And they will now generate compliance at the tail end. Hmm? Okay. Now, there's one bill attached to, in case when the person gets to the field on both sides and there's a building there already Yes. that is not, the person did not take approval for. Any Okay. building where they see there Okay. is going to be times 4 of the normal price that the person is supposed to pay. Okay. So, and then they will have monitoring and evaluation. So I'll send you the sidebar. Sidebar. Mm. So that's the framework. Okay. So here, two apps. So that two apps, sorry, one app that can do two things. Yes. Because there's an initial visit, site visit, then site access, and same thing here. One app, initial site visit, site access, and here too. Mhm. Initial site visits and then inspection. This one I think it has to be two apps because inspection app and then Okay. so that's the framework. Now my question to you is, we have KLS score here. This one is KLS metro. This one is KLS card. Normally we can put this camera as a sidebar entirely under this, but I don't want them to launch it and have a feeling that they are using KLS score. Okay. Let's go. Yes. I want them to have a feeling that they are Using using their their own own system. system. In the sense that when they launch it, that thing, they are still going to have that thing where they move, that loading page. Yes. But that banner, we are not going to use screenshot land. Yes. We are going to use their own picture of their own. Yes. That's number one. Then on that login,
+
+So what I did because this will be the file server here. Okay. It's ready for storage. So now there you will point, even if you are using this server or app DB, you are going to point the path for their files to the server, to this server. Yes. But LAN files to the main server. You understand? Yes. So I now reserved this. So I was thinking that what if we make this server to the file server and we make this their own app server, but DB server will be KLS and DB server. So connection will be for now via internet. And then here, so this will be the app server here. This will be the file server, app server too, and DB server, internet. I don't know. So I don't know if this architecture makes sense, but we want us to maintain. You know, there's another. Let's server. If they're having their own two servers in their own own place, connecting to our own server, we may need to expose it to internet. Okay, if we are going to have their own app server. Yes, and also the app server cannot connect. Okay, except we have direct connection, not through internet. Yes, no, our own DB server doesn't have internet, but it's connected using local area network to our own app server. So, but if we are using our own app server, we don't need that internet. Yes. But we need internet here. Yes. Okay. So now we are talking about domain. So, are you going to register the two different domains for the two different places? Because you are not using that URL that we are using for. KLS core. You need to register two new domains for them. Is it going to be a subdomain of this or is it separate? Separate. And but registration is the same thing you did for this one now. You are not buying anything. No. Then that reminds me. Sorry, I forgot to mention. We are going to do the portal for this camera. For applications? Yes. Portal where people can submit their building plans. When it gets approved, you can monitor your progress. And then as you build, you can upload this in schedule site inspection kind when they want them to come, like that. Okay. So this one is only going to have a portal. Yes. So now back to waiting with the talk. So we need a domain, either katka.ng and kama.ng or .com.ng, anyone. Are they paying for it? Yes, sir. Eh? Yes, sir. The same way they bought these KLS. But if you buy it now, we registered under their this thing. So they can do the same and give us the link, then we can use it. And so tell me what you need now so that I can, but temporarily, because we need to start this thing. We can use a temporary URL for now. Waiting for the main domain. Waiting for the main domain.
+
+
+fulll
+
+**Full Raw Transcript**
+
+---
+
+### Audio 1: New Recording 55.m4a (duration 230.89s)
+
+[speaker_0 0:00 - 0:06] You don't do the corrections on survey everything, you see, But, but those are checking.  
+[speaker_0 0:06 - 0:09] So, this Kama thing  
+[speaker_1 0:09 - 0:09] is,  
+[speaker_0 0:09 - 0:14] it is very easy, but they are all interconnected.  
+[speaker_0 0:14 - 0:17] So, this is land, okay?  
+[speaker_0 0:20 - 0:21] This is Kama here,  
+[speaker_1 0:21 - 0:24] okay?  
+[speaker_0 0:24 - 0:25] And then this is Katka here.  
+[speaker_0 0:27 - 0:32] So, what Kama does, the same thing with physical planning they do,  
+[speaker_1 0:32 - 0:34] okay?  
+[speaker_0 0:34 - 0:37] Physical planning.  
+[speaker_0 0:40 - 0:47] So, but physical planning is any application outside that ten  
+[speaker_0 0:47 - 0:56] kilometers buffer, And not inside  
+[speaker_0 0:58 - 1:06] ten kilometers both are from urban centres urban  
+[speaker_0 1:06 - 1:14] centres na L G A centre any  
+[speaker_0 1:15 - 1:24] one with with the inside ten kilometers radius inside ten kilometers radius  
+[speaker_0 1:26 - 1:34] and inside Twenty kilometers radius from in Urban  
+[speaker_0 1:35 - 1:40] Urban Centre.  
+[speaker_1 1:40 - 1:40] So  
+[speaker_0 1:40 - 1:49] they do planning recommendation or  
+[speaker_0 1:49 - 1:49] planning advice.  
+[speaker_0 1:51 - 1:58] So we are going to carry all those GSI's GSI for conversion  
+[speaker_1 1:58 - 1:58] we will  
+[speaker_0 1:58 - 2:05] GSI for S L T R, no but S L T R, no, naturally might not follow by what we just carried, G S I for conversion, G S I for,  
+[speaker_0 2:05 - 2:10] but S L T R, you know, that's all those G S I, master G S I, because we do master G S I too.  
+[speaker_0 2:11 - 2:14] So you're going to carry all G S I's.  
+[speaker_0 2:16 - 2:20] That, that's billing, bills, and payments.  
+[speaker_0 2:21 - 2:22] You are carrying it.  
+[speaker_0 2:23 - 2:29] Because remember from cadastra, there's a part where they will send to P S, P S will send to them,  
+[speaker_1 2:29 - 2:30] to give its  
+[speaker_0 2:30 - 2:34] false, so that's continuation of royalty, bring that workflow there,  
+[speaker_1 2:34 - 2:34] but it  
+[speaker_0 2:34 - 2:35] will come from P S.  
+[speaker_0 2:36 - 2:37] To come from P S to them.  
+[speaker_1 2:38 - 2:39] Then  
+[speaker_0 2:39 - 2:43] it will now go within their own workflow from, I don't give you the workflow,  
+[speaker_1 2:43 - 2:44] then  
+[speaker_0 2:44 - 2:47] it will go back from their M D, back to P S.  
+[speaker_0 2:48 - 2:54] But in, in any of these G S I's, then this betterment, this thing, then you put your For them.  
+[speaker_0 2:55 - 3:00] So then for CAD card, you must have a land file.  
+[speaker_0 3:01 - 3:09] You know this one maintains, this one, that our, that's the reason, so this explains why up till now, for physical  
+[speaker_0 3:09 - 3:13] planning shadow file that we have now is less than  
+[speaker_1 3:13 - 3:13] two thousand.  
+[speaker_1 3:13 - 3:14] Okay.  
+[speaker_0 3:14 - 3:15] That we've been able to match.  
+[speaker_0 3:16 - 3:16] Okay.  
+[speaker_0 3:16 - 3:19] The chunk of the files are in common.  
+[speaker_1 3:19 - 3:20] Okay.  
+[speaker_0 3:21 - 3:28] So once we, once we, we're going to do a small for, we  
+[speaker_0 3:28 - 3:29] are going to do a DMS.  
+[speaker_0 3:30 - 3:30] DMS.  
+[speaker_0 3:33 - 3:35] For an MDC exercise for them.  
+[speaker_0 3:35 - 3:35] Okay.  
+[speaker_0 3:36 - 3:43] So this DMS will entail SCB indexing, but the indexing.  
+[speaker_0 3:45 - 3:47] So you can pause this thing.  
+[speaker_0 3:48 - 3:49] At this session or, hello.
+
+---
+
+### Audio 2: New Recording 56.m4a (duration 1352.92s)
+
+[speaker_0 0:00 - 0:04] Indexing, and it's going to be matching.  
+[speaker_0 0:04 - 0:11] So once we select the file number, it's going to bring the indexing record from our  
+[speaker_0 0:12 - 0:19] indexing, and they will now do, you know, has shadow file kind of thing, and then it will now go and update the shadow file  
+[speaker_0 0:19 - 0:20] under our own indexing,  
+[speaker_1 0:20 - 0:21] and then  
+[speaker_0 0:21 - 0:24] bring that indexing record to their own indexing table.  
+[speaker_0 0:24 - 0:32] Then, we're going to do blind scanning, scan  
+[speaker_0 0:32 - 0:34] upload, and then page tagging.  
+[speaker_0 0:38 - 0:46] so now, then this indexing stroke shadow  
+[speaker_0 0:48 - 0:49] file commission.  
+[speaker_0 0:56 - 0:57] so that's for CAR.  
+[speaker_0 0:58 - 1:06] Now for CADCA, there must be a land file approved based  
+[speaker_0 1:06 - 1:06] on land use.  
+[speaker_0 1:07 - 1:14] So those forms I sent to you for CADCA, the application form, once you do an interface, the person has submitted,  
+[speaker_0 1:15 - 1:22] so you see workflow, the person submits a building plan application form at the assessment station,  
+[speaker_0 1:22 - 1:29] there's going to be, you know this one is a new thing that we're creating, this one too, apart from this, we're replicating what we have here,  
+[speaker_1 1:29 - 1:30] and then  
+[speaker_0 1:30 - 1:31] the DSI.  
+[speaker_0 1:32 - 1:34] But here is a fresh thing that we're creating.  
+[speaker_0 1:35 - 1:40] So there will be application, there will be, these sidebars.  
+[speaker_0 1:41 - 1:43] I forgot to do sidebar, I'll do the sidebar.  
+[speaker_1 1:44 - 1:44] So there  
+[speaker_0 1:44 - 1:49] will be application, application, sorry.  
+[speaker_0 1:50 - 1:57] the stage assessment stage you call it assessment stage in application form now  
+[speaker_0 1:57 - 2:04] under the application form there will be where the person will upload the bidding plan approval or if the person so now  
+[speaker_0 2:04 - 2:11] that we've gotten an edge with this survey the person can submit the soft copy so again  
+[speaker_0 2:12 - 2:19] part of what we need to include in this our stuff is how to bring in an  
+[speaker_0 2:20 - 2:23] AutoCAD format drawing the the D X F  
+[speaker_1 2:23 - 2:24] format is the  
+[speaker_0 2:24 - 2:27] D X F Is part of the format style you put the export format now.  
+[speaker_1 2:27 - 2:28] Okay.  
+[speaker_1 2:28 - 2:28] Where you  
+[speaker_0 2:28 - 2:29] now bring in D X F or D W G.  
+[speaker_0 2:29 - 2:29] Okay.  
+[speaker_1 2:30 - 2:31] It's  
+[speaker_0 2:31 - 2:32] like those two formats.  
+[speaker_1 2:32 - 2:34] Okay.  
+[speaker_0 2:34 - 2:41] So that the so in that application form, you are going to add where they can either upload, scan, you  
+[speaker_0 2:41 - 2:42] know, is a booklet.  
+[speaker_0 2:43 - 2:43] Okay.  
+[speaker_0 2:43 - 2:49] I don't know if you, maybe you say you build house now, the architect will draw, it's like a booklet that is doing like eight digits.  
+[speaker_0 2:49 - 2:50] They will submit it.  
+[speaker_0 2:50 - 2:57] So either the person will scan it, or the person will bring soft copy, or they will scan it at the post, at the post of collecting  
+[speaker_0 2:57 - 3:00] it, or the person will submit the D D D X S or D W G.  
+[speaker_0 3:00 - 3:00] Okay.  
+[speaker_0 3:01 - 3:03] But there's a trick here.  
+[speaker_0 3:05 - 3:07] You must select the file number.  
+[speaker_0 3:09 - 3:09] Okay.  
+[speaker_0 3:09 - 3:10] It must be existing.  
+[speaker_0 3:10 - 3:10] Yeah.  
+[speaker_0 3:11 - 3:13] So when it comes,  
+[speaker_1 3:13 - 3:13] you  
+[speaker_0 3:13 - 3:19] must now copy it with what that person Is a plan if the person is a plan for residential building  
+[speaker_1 3:19 - 3:19] it must  
+[speaker_0 3:19 - 3:27] be less if the person is a plan for commercial and is less then it floods it now another  
+[speaker_0 3:28 - 3:35] thing is these guys they for each building plan file where is their own file commission is at this point that the commission  
+[speaker_0 3:35 - 3:42] at the point after the person pays so the file would not be commissioned here it's just application here it's like the opposite  
+[speaker_0 3:42 - 3:44] of sectional title where you first commission file  
+[speaker_1 3:44 - 3:45] before you  
+[speaker_0 3:45 - 3:47] enter the application this one you fill the application  
+[speaker_1 3:47 - 3:49] first  
+[speaker_0 3:49 - 3:57] yes so once you at this application stage you will see the bill application  
+[speaker_0 3:57 - 3:58] bill  
+[speaker_1 3:58 - 3:58] here that's  
+[speaker_0 3:58 - 4:09] the first bill then they will now send the file they will now see this architectural  
+[speaker_0 4:11 - 4:16] architectural, we call it architectural design also.  
+[speaker_0 4:18 - 4:25] That's the name of the design, but then under it, the, there will be, that's where  
+[speaker_0 4:25 - 4:26] they will commission the file.  
+[speaker_0 4:26 - 4:28] They will, they will, after payments,  
+[speaker_1 4:28 - 4:29] they  
+[speaker_0 4:29 - 4:33] will now commission the file.  
+[speaker_0 4:33 - 4:36] So now there's a nomenclature, B P is the prefix.  
+[speaker_1 4:36 - 4:37] Okay.  
+[speaker_0 4:38 - 4:38] Yeah.  
+[speaker_0 4:38 - 4:39] And serial number.  
+[speaker_0 4:41 - 4:48] And that reminds me, by the time we get to December thirty first, and we enter January first, 2027, I hope  
+[speaker_0 4:48 - 4:50] those guys will automatically reset.  
+[speaker_0 4:51 - 4:51] Automatically.  
+[speaker_0 4:55 - 5:01] So because we, you know say we're not gonna be around first of January, me I'm not gonna be around, and I know you know them now.  
+[speaker_0 5:03 - 5:08] So you commission the file, then just like what we did on that cadastral.  
+[speaker_0 5:08 - 5:16] Then send to you see director arc department who have  
+[speaker_0 5:16 - 5:23] a recommendation then you see D D arc department recommendation you know then  
+[speaker_0 5:23 - 5:31] zonal zonal office under zonal office there will be an officer input  
+[speaker_0 5:31 - 5:39] where the person will be they will assign to the person so there will be a form for assigning the task just like I  
+[speaker_0 5:39 - 5:46] two S you select the officer so they will give us the list of the officers who profile them so when the zonal officer the  
+[speaker_0 5:46 - 5:48] head is selected assign  
+[speaker_1 5:48 - 5:49] the  
+[speaker_0 5:49 - 5:56] task to the person the person will go to which so we're going to do an app for them so but there's  
+[speaker_0 5:56 - 6:03] an app there are two apps here I'm going to come back to this place and that that even reminds me we're supposed to do app I  
+[speaker_0 6:03 - 6:10] don't know if we're going to do app or maintain Because you know the reason why they not complain on the physical planning is because they use tab  
+[speaker_1 6:10 - 6:11] and they can  
+[speaker_0 6:11 - 6:15] use web so that tab they can take it to the site  
+[speaker_1 6:15 - 6:15] so I  
+[speaker_0 6:15 - 6:22] think we should create an app for both of them that they can go but here both places they first go to  
+[speaker_0 6:24 - 6:31] site to take pictures that's the first site assessment that they go to do to  
+[speaker_0 6:31 - 6:38] take pictures and that's those pictures you know how to do your coded pictures yes so the second one  
+[speaker_0 6:39 - 6:46] is now the million site assessments where they will now take measurements  
+[speaker_0 6:46 - 6:48] all those all those things  
+[speaker_1 6:48 - 6:49] so  
+[speaker_0 6:49 - 6:56] we have to do two apps but this one two two apps so at this point where the person will go for inspection he  
+[speaker_0 6:56 - 7:01] will use the app take pictures All those things and now come back and do his reports.  
+[speaker_1 7:01 - 7:02] Okay.  
+[speaker_0 7:02 - 7:06] And they they'll now generate convenience at the tail end.  
+[speaker_1 7:09 - 7:09] okay.  
+[speaker_0 7:09 - 7:17] Now, there's one bill attached to, in case when the person gets to the field on both sides  
+[speaker_0 7:17 - 7:18] and there's a building there already.  
+[speaker_1 7:18 - 7:18] Yeah.  
+[speaker_0 7:19 - 7:21] That is not, the person did not take approval for,  
+[speaker_1 7:21 - 7:22] for any building  
+[speaker_0 7:22 - 7:22] within C.  
+[speaker_0 7:22 - 7:23] Okay.  
+[speaker_0 7:23 - 7:27] It's going to be times for the normal price that the person supposed to pay.  
+[speaker_0 7:27 - 7:27] Okay.  
+[speaker_0 7:29 - 7:36] so, and then they will  
+[speaker_0 7:36 - 7:39] have monitoring and evaluation.  
+[speaker_0 7:39 - 7:41] So I will send you the site plan.  
+[speaker_0 7:41 - 7:41] so  
+[speaker_1 7:41 - 7:45] that's the,  
+[speaker_0 7:45 - 7:46] that's the framework.  
+[speaker_0 7:49 - 7:51] So here, two apps.  
+[speaker_0 7:57 - 8:00] So now two apps, sorry, one app that can do two things.  
+[speaker_1 8:02 - 8:03] Because  
+[speaker_0 8:03 - 8:10] there's an initial visit, site visits, then site access,  
+[speaker_0 8:12 - 8:20] and same thing here, one app, initial, site  
+[speaker_0 8:21 - 8:30] visits, site access, here too, initial,  
+[speaker_0 8:33 - 8:35] site visits, and then inspection.  
+[speaker_0 8:37 - 8:44] This one I think it has two apps, cause inspection app, and then, so  
+[speaker_0 8:45 - 8:46] that's the framework.  
+[speaker_0 8:46 - 8:50] Now, my question to you is, you know we have clear score here.  
+[speaker_0 8:54 - 9:02] Based on the scalers measure, based on the scalers  
+[speaker_0 9:02 - 9:09] characters, normally we can put this camera as a sidebar entirely under  
+[speaker_0 9:09 - 9:13] this, but I don't want them to launch it and have a feeling that they are using scalers  
+[speaker_1 9:13 - 9:15] core.  
+[speaker_0 9:15 - 9:18] I want them to have a feeling that they are using their own system.  
+[speaker_0 9:19 - 9:26] In the sense that when they launch it, that thing, they are still going to have that thing where they move, that login page, but that banner,  
+[speaker_0 9:27 - 9:32] we are not going to use measure of land, we are going to use their own picture of their own place.  
+[speaker_0 9:33 - 9:34] That's number one.  
+[speaker_0 9:34 - 9:42] Then on that login page, it's not going to carry scalers core logo, it's going to be camera,  
+[speaker_0 9:42 - 9:43] it's going to be character, use character.  
+[speaker_1 9:43 - 9:45] Then  
+[speaker_0 9:45 - 9:49] that thing, that welcome screen,  
+[speaker_1 9:49 - 9:49] you know  
+[speaker_0 9:49 - 9:52] that welcome screen, Speaks to port  
+[speaker_1 9:52 - 9:53] to Korea  
+[speaker_0 9:53 - 10:00] but it's now going to be come up for the person logging in for come up going to be cut cut for the person logging in but those five we arrange here will still be like that  
+[speaker_1 10:00 - 10:00] then  
+[speaker_0 10:00 - 10:07] when you now log in you know clear score logo is on top of the sidebar  
+[speaker_1 10:07 - 10:07] sidebar yes  
+[speaker_0 10:07 - 10:09] it's not going to be clear score logo  
+[speaker_1 10:09 - 10:10] it should be based on the two  
+[speaker_0 10:10 - 10:12] based on the any one of the two  
+[speaker_1 10:12 - 10:14] yes  
+[speaker_0 10:14 - 10:16] but that large sees logo at the bottom will be still  
+[speaker_1 10:16 - 10:17] there  
+[speaker_0 10:17 - 10:25] value maps will still be there then the name you know on the dashboard there's this this foundation  
+[speaker_0 10:26 - 10:32] is now speaking to clear stock it should now speak to you know the camera whatever  
+[speaker_1 10:32 - 10:34] and so  
+[speaker_0 10:34 - 10:41] I don't know how you intend to do it even though I was even thinking we are using the same database  
+[speaker_0 10:42 - 10:42] have  
+[speaker_1 10:42 - 10:42] we we  
+[speaker_0 10:42 - 10:49] are not creating different databases which one do you think would be better to create their own database  
+[speaker_1 10:49 - 10:56] Using send our baseboards, they want from the card card and come out with three fix, each of each of their tables, in case you have a table, the table have a three  
+[speaker_1 10:56 - 10:56] fix.  
+[speaker_1 10:58 - 11:05] So the organizer identify where the table is coming from, and also if the table, if they are sending data to any, any of the careless four table, there will be source  
+[speaker_1 11:05 - 11:06] where it will be coming from.  
+[speaker_0 11:07 - 11:14] Okay, you say this is same, this is bots, the app, are they going to have, have their own app server in  
+[speaker_0 11:14 - 11:17] their design, or they are using the careless four app server?  
+[speaker_1 11:17 - 11:20] They can use the careless four app server.  
+[speaker_0 11:21 - 11:23] they are not using their own app server?  
+[speaker_1 11:24 - 11:24] Yeah, they can still use this one.  
+[speaker_1 11:24 - 11:28] The only thing we need, we need two supplements.  
+[speaker_0 11:28 - 11:35] No, no, if we do app server, if they buy their own server and we do app server on their side, and we connect it from there to,  
+[speaker_1 11:36 - 11:37] to careless,  
+[speaker_0 11:37 - 11:39] careless database as backend database,  
+[speaker_1 11:39 - 11:40] but  
+[speaker_0 11:40 - 11:41] what would, how would the connection be through internet?  
+[speaker_0 11:42 - 11:43] Can it work through internet?  
+[speaker_0 11:46 - 11:53] Because the reason why I'm telling you is, Now, over there, what I propose is two servers.  
+[speaker_0 12:03 - 12:04] Okay.  
+[speaker_0 12:06 - 12:10] Server one, server  
+[speaker_2 12:10 - 12:17] two, please.  
+[speaker_0 12:18 - 12:18] For karma.  
+[speaker_2 12:18 - 12:24] Server  
+[speaker_0 12:24 - 12:24] one. Server two.  
+[speaker_0 12:24 - 12:26] So,  
+[speaker_2 12:26 - 12:31] imagine.  
+[speaker_0 12:31 - 12:39] Right. Why I just, I just added, no, remember  
+[speaker_0 12:39 - 12:44] I just added, what I did because this will be the file server here.  
+[speaker_0 12:48 - 12:49] Ready for storage.  
+[speaker_0 12:49 - 12:56] So now there you will point, even if you are using this server for app DB, you are going to point the packs  
+[speaker_0 12:58 - 13:00] for their files  
+[speaker_1 13:00 - 13:00] to  
+[speaker_0 13:01 - 13:01] this server.  
+[speaker_0 13:02 - 13:06] But land files to the main  
+[speaker_1 13:06 - 13:06] server.  
+[speaker_0 13:06 - 13:07] You understand?  
+[speaker_0 13:08 - 13:09] So I now reserved this.  
+[speaker_0 13:09 - 13:16] So I was thinking that what if we make this server to the file server, and we make this  
+[speaker_0 13:16 - 13:20] their own app server, but DB server.  
+[speaker_0 13:24 - 13:24] Okay.  
+[speaker_0 13:24 - 13:32] Okay, let's, okay, let's, D B server.  
+[speaker_0 13:33 - 13:40] So connection will be for now via internet.  
+[speaker_0 13:42 - 13:47] And then here, so, this will be the app server here.  
+[speaker_0 13:49 - 13:50] This will be their file server.  
+[speaker_0 13:53 - 13:54] App server also.  
+[speaker_0 13:55 - 13:57] And D B server.  
+[speaker_0 14:00 - 14:00] Internet.  
+[speaker_0 14:04 - 14:11] I don't know, so I don't know if this architecture makes sense, but we, we, we want us to maintain, you know, there's another  
+[speaker_0 14:12 - 14:15] keyless app.  
+[speaker_0 14:17 - 14:21] So,  
+[speaker_1 14:21 - 14:27] if they are having their own server and  
+[speaker_0 14:27 - 14:27] their own  
+[speaker_1 14:27 - 14:32] place, connect to our own server, we need to expose it to internet.  
+[speaker_0 14:35 - 14:39] Okay, if we are going to have their  
+[speaker_1 14:39 - 14:40] own app server,  
+[speaker_0 14:40 - 14:45] the app server cannot connect, okay, except we have direct connection, not through internet.  
+[speaker_1 14:45 - 14:52] Yes, no, our own DB server do not have internet, but it is connected using local network to our own app server.  
+[speaker_0 14:52 - 14:55] So, but if we are using our own app server, we don't need that internet.  
+[speaker_1 14:55 - 14:55] Yes.  
+[speaker_0 14:56 - 14:57] But we need internet here.  
+[speaker_1 14:57 - 14:58] Yes.  
+[speaker_0 14:59 - 15:00] Okay.  
+[speaker_0 15:00 - 15:07] So, now we are talking about domain, so are you going to register, there are two different domains for the two different spaces,  
+[speaker_1 15:07 - 15:07] because  
+[speaker_0 15:07 - 15:14] we are not using that URL that we are using for, keyless, keyless call.  
+[speaker_1 15:15 - 15:19] Register to two new domains for them.  
+[speaker_0 15:19 - 15:21] And is it going to be a sub domain or this or is it separate?  
+[speaker_1 15:21 - 15:23] Separate.  
+[speaker_0 15:23 - 15:26] And but registration is the same thing you did for this one no?  
+[speaker_0 15:26 - 15:27] You are not buying anything.  
+[speaker_1 15:28 - 15:28] Then  
+[speaker_0 15:28 - 15:36] that reminds me, sorry I forgot to mention, we are going to do a portal for this come out, card  
+[speaker_0 15:36 - 15:36] card.  
+[speaker_1 15:37 - 15:38] For application?  
+[speaker_0 15:38 - 15:38] Yes.  
+[speaker_0 15:40 - 15:44] Portal where people can submit  
+[speaker_1 15:44 - 15:45] their  
+[speaker_0 15:45 - 15:50] building plans, when it gets approved, you can monitor your your progress.  
+[speaker_0 15:51 - 15:58] And then as you build, you can upload this in schedule site inspection time when  
+[speaker_0 15:58 - 16:00] they want them to call like  
+[speaker_1 16:00 - 16:03] that  
+[speaker_0 16:03 - 16:04] like that.  
+[speaker_0 16:04 - 16:06] Okay.  
+[speaker_0 16:06 - 16:08] So now back to waiting with the talk.  
+[speaker_1 16:09 - 16:09] We need the domain.  
+[speaker_1 16:10 - 16:16] Data, Tata dot A G, Kanga dot A G, or dot com dot A G, anyone.  
+[speaker_0 16:16 - 16:17] Are they paying for it  
+[speaker_1 16:17 - 16:18] in their account,  
+[speaker_0 16:18 - 16:18] yeah?  
+[speaker_1 16:18 - 16:21] In their account, the same way they, they bought this careless.  
+[speaker_0 16:22 - 16:25] But they didn't buy it now, they had, we registered Honda their this thing, I don't.  
+[speaker_0 16:25 - 16:25] So  
+[speaker_1 16:25 - 16:28] they can, they can do the same and give us the new money you see.  
+[speaker_0 16:30 - 16:35] And so tell me what you need now, so that I can, but temporarily, because we need to start this thing.  
+[speaker_0 16:36 - 16:36] We can,  
+[speaker_1 16:36 - 16:37] we can use it temporarily, you are ready for now.  
+[speaker_1 16:39 - 16:40] Waiting for the new year.  
+[speaker_0 16:41 - 16:41] Waiting  
+[speaker_1 16:41 - 16:44] for, waiting for the main domain,  
+[speaker_0 16:44 - 16:47] what you say.  
+[speaker_0 16:47 - 16:47] So any other question?  
+[speaker_0 16:49 - 16:55] And we're doing QR code, you know, for their files, these files here, so QR code.  
+[speaker_0 16:58 - 17:00] QR code, and we're doing file tracking.  
+[speaker_0 17:05 - 17:12] And please you know for karma we're maintaining the same nomenclature as this land  
+[speaker_0 17:12 - 17:19] fire so when tracking don't let it mix with so we  
+[speaker_0 17:19 - 17:26] need something to add and to separate this tracking here you understand what I'm saying so fire  
+[speaker_0 17:26 - 17:36] tracking fire movements and male movements There  
+[speaker_0 17:36 - 17:44] something I remember there.  
+[speaker_0 17:44 - 17:47] I will find out their registers, the number of registers that they have.  
+[speaker_1 17:49 - 17:49] K F two,  
+[speaker_0 17:49 - 17:53] the same thing, K F two, so full package.  
+[speaker_0 17:53 - 18:02] But for now, they have, what we're starting with, they have, they said they have backlog of applications, like five hundred of them, of, that  
+[speaker_0 18:02 - 18:07] they need to do in convenience, and it's under  
+[speaker_1 18:07 - 18:07] this,  
+[speaker_0 18:07 - 18:10] This one, I told you, we are replacing, we are bringing all the GSIs, U S  
+[speaker_1 18:10 - 18:13] here.  
+[speaker_0 18:13 - 18:18] That's the, Director of Physical Planning, this will be empty.  
+[speaker_0 18:19 - 18:19] M D  
+[speaker_1 18:19 - 18:22] Kamak  
+[speaker_0 18:22 - 18:22] okay  
+[speaker_1 18:22 - 18:23] so  
+[speaker_0 18:23 - 18:30] everywhere you have director scoop learning M D Kamak so but here I  
+[speaker_0 18:30 - 18:38] have sent you the forms so it might be a lot of backfilling for  
+[speaker_0 18:38 - 18:42] them because they they fast through all this  
+[speaker_1 18:42 - 18:42] they are  
+[speaker_0 18:42 - 18:49] here some might be in between cause most of them are here this convenience so they are giving me this convenience  
+[speaker_0 18:49 - 18:56] template so that we can design put this in system you know with the logo I don't send the new logo I don't  
+[speaker_0 18:56 - 19:06] want to use them any question and then I told you now say this  
+[speaker_0 19:06 - 19:13] even payments for this scale score they told me to package it into this so I'm going back  
+[speaker_0 19:14 - 19:21] to the office today to sit to sit down with him said I submitted  
+[speaker_0 19:21 - 19:28] the bill said the accounts do they want to negotiate blah blah next next call the approver is going to come out and  
+[speaker_0 19:28 - 19:36] they are going to sorts for payment so I don't know when that will be but obviously it's going to come out so  
+[speaker_0 19:36 - 19:44] as you are doing it you can work since I you've given me the payment for this but I told you to update because  
+[speaker_0 19:44 - 19:49] the scope is increase so what I suggest is just do a new bill  
+[speaker_1 19:49 - 19:50] okay  
+[speaker_0 19:50 - 19:55] and then we can do plus and minus for this for this and for this  
+[speaker_1 19:55 - 19:56] and do a new  
+[speaker_0 19:56 - 20:20] bill for for them so that you know you know  
+[speaker_1 20:20 - 20:25] I'm going to travel first week first weekend of next month next  
+[speaker_0 20:25 - 20:26] week of the fifth  
+[speaker_1 20:26 - 20:27] next week of the fifth  
+[speaker_0 20:27 - 20:31] of  
+[speaker_1 20:31 - 20:32] the fifth  
+[speaker_0 20:32 - 20:34] which one of them  
+[speaker_1 20:34 - 20:44] that was supposed to go parents and family family on the thirteenth thirteenth  
+[speaker_1 20:46 - 20:53] of December but because I will go on thirteenth I will go on twelfth of December I won't  
+[speaker_1 20:53 - 21:01] make it so I think I will think I will go on the fifth of December so that on Sunday I will have time to work on train  
+[speaker_1 21:01 - 21:03] request for Monday  
+[speaker_0 21:03 - 21:05] like you are going on Sunday  
+[speaker_1 21:05 - 21:07] yes on on Saturday  
+[speaker_0 21:07 - 21:09] by road  
+[speaker_1 21:09 - 21:10] Yes.  
+[speaker_0 21:10 - 21:11] You are going from here to Benin City to  
+[speaker_1 21:11 - 21:12] Benin City.  
+[speaker_1 21:12 - 21:13] You are not going  
+[speaker_0 21:13 - 21:13] to Abuja.  
+[speaker_1 21:13 - 21:14] No sir.  
+[speaker_1 21:15 - 21:15] No sir.  
+[speaker_1 21:15 - 21:16] We went to Makodji.  
+[speaker_0 21:19 - 21:20] so why do you want to go by road?  
+[speaker_1 21:20 - 21:22] There's no flight from here to Makodji.  
+[speaker_0 21:23 - 21:25] but there's flights from here to Ubi J.  
+[speaker_1 21:25 - 21:26] Yes.  
+[speaker_1 21:27 - 21:29] Okay.  
+[speaker_1 21:29 - 21:30] For the bridges to Makodji is not far.  
+[speaker_0 21:32 - 21:35] You've not gone to Makodji from Ubi J before.  
+[speaker_1 21:35 - 21:35] No.  
+[speaker_1 21:42 - 21:49] And so I would like to I will I will if I go back inside now I will start making making the the flights  
+[speaker_1 21:49 - 21:51] and need and also going to set up Y W X C for the sidewalk.  
+[speaker_1 21:51 - 21:52] I'm going to the sidewalk now.  
+[speaker_0 21:52 - 21:56] Which flights do you need?  
+[speaker_1 21:56 - 21:58] No I don't need I don't need flights I just say my own flights I will.  
+[speaker_1 21:58 - 21:59] Have you  
+[speaker_0 21:59 - 22:00] sent the workload to you?  
+[speaker_1 22:00 - 22:01] Yeah I have it.  
+[speaker_1 22:01 - 22:04] I mean my own flights I'll be working on the workspace.  
+[speaker_0 22:05 - 22:05] Okay.  
+[speaker_0 22:08 - 22:13] But most importantly I don't know find time do your do  
+[speaker_1 22:13 - 22:13] the  
+[speaker_0 22:13 - 22:15] so you don't go
+
+---
+
+### Handwritten Diagram (raw reading from image)
+
+Top right side:
+KLARIS-CORE  
+LAND
+
+DMS (MDC) Presto  
+SCR Input → Shadow file commissioning  
+QR Code
+
+Middle right:
+KAMA  
+Inside 10km radius & 20km from Urban Centre  
+→ Planning Recom Advice  
+→ Apps...
+
+CADCA  
+Apps...  
+→ Architec-Des  
+→ Comm File  
+→ DD Arc D  
+→ Portal / Zonal Office  
+→ 1. Initial Site Visit  
+→ 2. Inspection / Site Assessment
+
+Left side:
+Phy Planning  
+Outside 10km buffer  
+Not inside 10km from Urban Centres (LGA)  
+→ Apps  
+1 App – Initial Site Visit  
+→ Site Assessment
+
+Bottom notes:
+- Initial Site Visit  
+- Site Assessment  
+- Convenience  
+Nomenclature  
+Can use same...
+
+
+extral
+KAMMA Bulk SMS will be
+
+KLAES-METRO
+KAMMA
+KADCA Bulk SMS will be 
+
+KLAES-CONTROL
+KADCA
+KAMMA Bulk SMS will be
+
+KLAES-METRO
+KAMMA
+KADCA Bulk SMS will be 
+
+KLAES-CONTROL
+KADCA
+But how will the KAMMA or KADCA System administrator get access to the System Admin????
+They will have their our System Admin, but as Sub Admin , which be controlled in KLAES-CORE by the supper admin
+
+
+in  kamma   that thing is not JSI. The reason why we call it JSI under physical planning is because it's a joint uh stuff. Okay.  So we're going to remove that joint site inspection. It's going to be KSI, Kamaa site inspection. Okay, okay.

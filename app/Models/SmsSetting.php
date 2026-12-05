@@ -43,10 +43,29 @@ class SmsSetting extends Model
     public const KEY_ROFO_GENERATED = 'rofo_generated';
     public const KEY_FILE_REQUEST_RECEIVED = 'file_request_received';
     public const KEY_FILE_REQUEST_LOGGED = 'file_request_logged';
+    public const KEY_FILE_RETURNED = 'file_returned';
     public const KEY_DEED_REGISTERED = 'deed_registered';
     public const KEY_CAVEAT_PLACED = 'caveat_placed';
     public const KEY_CAVEAT_LIFTED = 'caveat_lifted';
     public const KEY_CAVEAT_AUTO_LIFTED = 'caveat_auto_lifted';
+
+    /*
+     | KLAES REV-M bill notices (App\Services\Billing\BillNotifier): a bill is
+     | generated, a payment is received, the next payment of a recurring bill is
+     | due (bills:cycle, daily).
+     */
+    public const KEY_BILL_GENERATED = 'bill_generated';
+    public const KEY_BILL_PAYMENT = 'bill_payment_received';
+    public const KEY_BILL_DUE = 'bill_payment_due';
+
+    /*
+     | Special Assignment (SPAS) contravention notices. Sent by SpaNoticeService
+     | and spa:trigger-second-service, not by KlaesSmsDispatcher -- the notice
+     | row records its own sms_sent. Here so the wording, the switch and the
+     | sender are managed on the same page as every other message.
+     */
+    public const KEY_SPA_FIRST_SERVE = 'spa_first_serve';
+    public const KEY_SPA_SECOND_SERVE = 'spa_second_serve';
 
     /*
      | Staff attendance. These two are dispatched by StaffAttendanceSmsService,
@@ -65,6 +84,24 @@ class SmsSetting extends Model
      | would have to undo that is on the far side of the gate.
      */
     public const KEY_PHONE_OTP = 'phone_otp';
+
+    // Surveyor General's Office portal (CR 03112026 items 18-21).
+    public const KEY_SURVEY_PORTAL_REGISTERED = 'survey_portal_registered';
+    public const KEY_SURVEY_PORTAL_ACTIVE = 'survey_portal_active';
+    public const KEY_SURVEY_PORTAL_DECLINED = 'survey_portal_declined';
+    public const KEY_SURVEY_COMPANY_APPROVED = 'survey_company_approved';
+    /** Manual Assign Beacon Prefix (user, 2026-12-02: the company "should get sms or email"). */
+    public const KEY_SURVEY_COMPANY_PREFIX_CHANGED = 'survey_company_prefix_changed';
+    /** A beacon request deleted by the SG/DSG (Kunle, 2026-12-02 "Beacon delete update"): the requester is told why. */
+    public const KEY_SURVEY_BEACON_DELETED = 'survey_beacon_deleted';
+    public const KEY_SURVEY_BEACON_REQUEST = 'survey_beacon_request';
+    public const KEY_SURVEY_BEACON_RECEIVED = 'survey_beacon_received';
+    public const KEY_SURVEY_BEACON_READY = 'survey_beacon_ready';
+    public const KEY_SURVEY_BEACON_DECLINED = 'survey_beacon_declined';
+    public const KEY_SURVEY_FARM_CAPTURED = 'survey_farm_captured';
+    // To the SG phone (Configurable Entries > Surveyor Portal) when someone registers (user, 2026-11-09).
+    public const KEY_SURVEY_PORTAL_REGISTERED_SG = 'survey_portal_registered_sg';
+    public const KEY_SURVEY_COMPANY_REGISTERED_SG = 'survey_company_registered_sg';
 
     private const CACHE_KEY = 'klaes_sms.settings';
 

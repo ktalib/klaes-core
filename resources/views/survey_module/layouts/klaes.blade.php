@@ -31,6 +31,8 @@
     <div class="p-6 flex-1">
         <div class="survey-proto">
             @yield('survey-content')
+            {{-- Entry panels marked data-sv-modal open as modals. --}}
+            @include('survey_module.partials._entry_modal')
         </div>
     </div>
 
@@ -43,3 +45,6 @@
     @include('survey_module.partials._address_builder_js')
     @include('survey_module.partials._scripts')
 @endpush
+
+{{-- Every long dropdown on a Survey page is type-to-search. --}}
+@include('survey_module.partials._searchable_selects')

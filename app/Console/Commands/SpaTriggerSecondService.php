@@ -78,6 +78,13 @@ class SpaTriggerSecondService extends Command
                         });
                     });
             })
+            // The First Serve promises a second "if there is no response" — so a
+            // notice whose allottee has responded is never escalated.
+            ->when(\App\Models\SpaNoticeResponse::supported(), fn ($q) => $q->whereNotExists(function ($query) {
+                $query->select(DB::raw(1))
+                    ->from('spa_notice_responses as snr')
+                    ->whereColumn('snr.spa_notice_id', 'spa_notices.id');
+            }))
             ->with('application')
             ->get();
 
@@ -144,7 +151,11 @@ class SpaTriggerSecondService extends Command
                 $smsSent = false;
 
                 try {
-                    $smsSent = $sms->send($first->phone, SpaNotice::smsBody('second'));
+                    // Wording, switch and sender from SMS Management (KANOMLPP).
+                    $smsSent = SpaNotice::smsEnabled('second')
+                        && $sms->send($first->phone,
+                            SpaNotice::smsBody('second', ['Name' => (string) $first->recipient_name, 'FileNo' => (string) $first->file_number]),
+                            SpaNotice::smsSender('second'));
                 } catch (\Throwable $e) {
                     Log::warning('SPAS auto-second-serve SMS failed', [
                         'phone' => $first->phone,

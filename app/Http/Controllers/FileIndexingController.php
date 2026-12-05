@@ -30,7 +30,10 @@ use App\Services\IndexingStorageSummaryService;
 use App\Services\FileRangeTrackingService;
 use App\Services\EdmsScanUploadFolderService;
 use App\Services\FileSnapshotService;
+use App\Services\RecordVersions\FcRecordVersions;
 use App\Support\FileIndexingYearPolicy;
+use App\Services\FileIndexing\KangisBlockIndexing;
+use App\Services\FileIndexing\RelatedFileSightings;
 
 class FileIndexingController extends Controller
 {
@@ -578,6 +581,8 @@ class FileIndexingController extends Controller
                         'indexed' => (int) $group['indexed'],
                         'transactions' => (int) $group['transactions'],
                         'weight' => rtrim(rtrim(number_format((float) $group['weight'], 1), '0'), '.'),
+                        // Indexing piece-rate pay for the same dates (Supervisor Monitor).
+                        'earned' => (float) ($group['earned'] ?? 0),
                     ];
                 })
                 ->values();
@@ -694,6 +699,32 @@ class FileIndexingController extends Controller
             $relatedLinks = DB::connection('sqlsrv')->table('file_indexing_links')
                 ->where('file_indexing_id', $id)
                 ->get();
+
+            // Land Block Indexing: the block's own files (one entry per holder / plot) are not
+            // related files. They all carry the block's number, so keyed by file number below
+            // they collapsed into one, and the form opened the block as a single file; saving
+            // it then lost the rest (RES-2014-205, user 2026-11-18). Hand them to the form as
+            // the block's files instead.
+            $isBlockEntry = fn ($link) => (string) ($link->indexing_type ?? '') === 'Block' && (int) ($link->mfile ?? 0) === 1;
+            $blockEntries = $relatedLinks->filter($isBlockEntry)->sortBy('id')->values();
+            $relatedLinks = $relatedLinks->reject($isBlockEntry)->values();
+            if (($record->indexing_type ?? null) === 'Block' && $blockEntries->isNotEmpty()) {
+                $record->block_files = $blockEntries->map(fn ($l) => [
+                    'title' => $l->file_title,
+                    'plot_number' => $l->plot_number,
+                    'district' => $l->district,
+                    'lga' => $l->lga,
+                    'location' => $l->location,
+                    'land_use_type' => $l->land_use_type,
+                    'plot_size' => $l->plot_size,
+                    'tp_number' => $l->tp_no,
+                    'lpkn_no' => $l->lpkn_no,
+                    'phone' => $l->phone ?? null,
+                    'residence_address' => $l->residence_address ?? null,
+                    'nin' => $l->nin ?? null,
+                    'dob' => $l->dob ?? null,
+                ])->all();
+            }
 
             // Base related details from the link table, keyed by file number so the
             // DCIV / indexed backfills below can extend or enrich them without dupes.
@@ -1024,11 +1055,30 @@ class FileIndexingController extends Controller
             return [];
         }
 
+        // LGA was an OP Type until 2026-10-15 and is a Source now. A permit saved the old
+        // way reopens as Source = LGA with a blank Type; saving it moves the value over.
+        $opSource = $record->op_source ?? null;
+        $opType = $record->op_type ?? null;
+        if (strtoupper(trim(preg_replace('/^OP\s+/i', '', (string) $opType))) === 'LGA') {
+            $opSource = $opSource ?: 'LGA';
+            $opType = null;
+        }
+
+        // A Kano MDAs permit keeps its MDA in op_source_other: it reopens on the MDA
+        // select, or as MDA Other + the text when the name is not listed.
+        [$opSourceMda, $opSourceMdaOther] = \App\Support\OpSource::mdaFormValues($opSource, $record->op_source_other ?? null);
+
         return [
             'occupancy_permit_instrument_type' => $record->instrument_type ?? 'Occupancy Permit',
-            'occupancy_permit_op_type' => $record->op_type ?? null,
+            'occupancy_permit_op_source' => $opSource,
+            'occupancy_permit_op_source_mda' => $opSourceMda,
+            'occupancy_permit_op_source_other' => $opSource === \App\Support\OpSource::MDA ? $opSourceMdaOther : ($record->op_source_other ?? null),
+            'occupancy_permit_op_type' => $opType,
+            'occupancy_permit_op_type_other' => $record->op_type_other ?? null,
             'occupancy_permit_op_category' => $record->instrument_category ?? null,
             'occupancy_permit_op_serial_number' => $record->op_serial_number ?? null,
+            // A system-generated serial reopens with "This OP has no serial number" ticked.
+            'occupancy_permit_op_serial_generated' => !empty($record->op_serial_generated),
             'occupancy_permit_date' => $this->formatDateForForm($record->transaction_date ?? null),
             'occupancy_permit_file_number' => $record->mlsFNo ?? $fileNumber,
             'occupancy_permit_land_use' => $record->land_use ?? null,
@@ -1101,6 +1151,17 @@ class FileIndexingController extends Controller
                 }
             }
 
+            // KANGIS Block Indexing: only land files newly added to this record are checked.
+            $kangisBlock = $this->kangisBlockCheck($request, $existingRecord);
+            if ($kangisBlock instanceof \Illuminate\Http\JsonResponse) {
+                return $kangisBlock;
+            }
+            $this->applyKangisIndexingType($request, $existingRecord);
+
+            if ($sightingRefusal = $this->relatedSightingRefusal($request)) {
+                return $sightingRefusal;
+            }
+
             $validated = $request->validate([
                 'file_number' => 'required|string|max:255',
                 'file_title' => 'required', // Allow array or string
@@ -1135,7 +1196,7 @@ class FileIndexingController extends Controller
                 'has_transaction' => 'nullable|boolean',
                 'is_problematic' => 'nullable|boolean',
                 'is_co_owned_plot' => 'nullable|boolean',
-                'indexing_type' => 'nullable|string|in:Regular,Block',
+                'indexing_type' => 'nullable|string|in:Regular,Block,KANGIS Block',
                 'file_classification' => 'nullable|string|max:50',
                 'file_classification_remarks' => 'nullable|string',
                 'shelf_label_id' => 'nullable|integer',
@@ -1208,9 +1269,13 @@ class FileIndexingController extends Controller
                 // Occupancy Permit fields
                 'has_occupancy_permit' => 'nullable|boolean',
                 'occupancy_permit_instrument_type' => 'nullable|string|max:255',
+                'occupancy_permit_op_source' => 'nullable|in:Ministry,KANGIS,LGA,Kano MDAs,Other',
+                'occupancy_permit_op_source_other' => 'nullable|string|max:100',
+                'occupancy_permit_op_source_mda' => 'nullable|string|max:255',
                 'occupancy_permit_op_type' => 'nullable|string|max:100',
+                'occupancy_permit_op_type_other' => 'nullable|string|max:100',
                 'occupancy_permit_op_category' => 'nullable|string|max:100',
-                'occupancy_permit_op_serial_number' => \App\Support\OpSerial::rulesWhenEnabled($request->input('has_occupancy_permit', false)),
+                'occupancy_permit_op_serial_number' => \App\Support\OpSerial::rulesWhenEnabled(filter_var($request->input('has_occupancy_permit', false), FILTER_VALIDATE_BOOLEAN) && !filter_var($request->input('occupancy_permit_op_serial_none', false), FILTER_VALIDATE_BOOLEAN)),
                 'occupancy_permit_date' => 'nullable|date',
                 'occupancy_permit_file_number' => 'nullable|string|max:255',
                 'occupancy_permit_land_use' => 'nullable|string|max:255',
@@ -1278,7 +1343,7 @@ class FileIndexingController extends Controller
                 'ground_rent_receipt_date' => 'nullable|array',
             ], [
                 'land_use_type.required' => 'Please select a Land Use Type.',
-                'root_of_title.required' => 'Please enter the Root of Title.',
+                'root_of_title.required' => $this->isSltrSubmission($request) ? 'Please enter the Root of Ownership.' : 'Please enter the Root of Title.',
                 'kangis_fileno_placeholder.required' => 'KANGIS FileNo Placeholder is required when KANGIS Registry is selected.',
                 'new_kangis_file_no.required' => 'New KANGIS File No is required when "Has New KANGIS FileNo" is checked.',
             ]);
@@ -1348,6 +1413,19 @@ class FileIndexingController extends Controller
                 $validated['temp_file_no'] = null;
             }
 
+            // Re-pointing this record at a file number another record already holds would
+            // trip UX_file_indexings_file_number mid-transaction and show the user raw SQL.
+            // Refuse it here, before cascadeFileNumberRename() touches any related table.
+            $fileNumberConflict = $this->findFileNumberConflict((int) $id, $validated['file_number'] ?? null);
+            if ($fileNumberConflict) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $this->fileNumberTakenMessage($validated['file_number'], $fileNumberConflict),
+                    'error_type' => 'file_number_taken',
+                    'conflicting_record' => (array) $fileNumberConflict,
+                ], 422);
+            }
+
             $awaitingFileNoInput = Arr::pull($validated, 'awaiting_file_no');
 
             // Set updated metadata
@@ -1402,6 +1480,31 @@ class FileIndexingController extends Controller
 
             DB::connection('sqlsrv')->transaction(function () use (&$validated, $id, $existingRecord, $request, $resolvedTestControl, $requestHasCofo, $normalizedPropId, $skipEntityCustomerUpdates, $isKangisRegistry) {
                 $updatePayload = Arr::only($validated, FileIndexing::columnWhitelist());
+                // The Registry box is auto-filled in the browser and often posts blank on an
+                // edit. A blank must never wipe the stored registry: from 2026-10-19 every
+                // edited SLTR file lost 'SLTR' and fell off the SLTR Indexed count.
+                if (array_key_exists('registry', $updatePayload) && trim((string) $updatePayload['registry']) === '' && trim((string) ($existingRecord->registry ?? '')) !== '') {
+                    $updatePayload['registry'] = $existingRecord->registry;
+                }
+                // The KANGIS Indexed Files page lists by registry; KN files arrive with none.
+                if (array_key_exists('registry', $updatePayload) && trim((string) $updatePayload['registry']) === '' && ($validated['general_registry'] ?? null) === KangisBlockIndexing::REGISTRY) {
+                    $updatePayload['registry'] = 'KANGIS';
+                }
+
+                // Land Block edited from its file tabs (one per holder / plot): the per-file
+                // values are the block's entries (syncBlockEntries), not the main record's. Taking
+                // the first one renamed the file to its first holder and cut its plot list to
+                // one plot (user, 2026-11-18), so the main title and plot stay as they are.
+                $editedAsBlock = ($existingRecord->indexing_type ?? null) === 'Block'
+                    && is_array($request->input('file_title'))
+                    && count(array_filter($request->input('file_title'), fn ($t) => trim((string) $t) !== '')) >= 2;
+                if ($editedAsBlock) {
+                    foreach (['file_title', 'plot_number'] as $blockKey) {
+                        if (array_key_exists($blockKey, $updatePayload)) {
+                            $updatePayload[$blockKey] = $existingRecord->{$blockKey};
+                        }
+                    }
+                }
 
                 // Flatten any array values in updatePayload (SQL Server columns expect strings)
                 // Pick the first value for most fields, except those we want as JSON.
@@ -1435,10 +1538,51 @@ class FileIndexingController extends Controller
                     $updatePayload['related_fileno'] = json_encode($updatePayload['related_fileno']);
                 }
 
+                // KANGIS Block Indexing (user, 2026-10-20): editing a shared land file changes
+                // only its own title / first plot; the KANGIS holders' names and plots stay.
+                if (!KangisBlockIndexing::isKangisRegistry($existingRecord->general_registry ?? null)) {
+                    $updatePayload = app(KangisBlockIndexing::class)->keepKangisAdditions((int) $id, $updatePayload);
+                }
+
+                // Record State Versions on the FC table (Kunle, 2026-11-15): an indexing edit
+                // copies title / plot / location onto the file's FC (fileNumber) rows, so their
+                // state before this edit is captured here and a version is written after the
+                // sync below -- only where a value the FC table shows actually changed.
+                $fcVersions = app(FcRecordVersions::class);
+                $fcVersionsBefore = [];
+                foreach ($this->fcVersionTargets($existingRecord) as $fcId) {
+                    $fcVersionsBefore[$fcId] = $fcVersions->capture(FcRecordVersions::FILE_NUMBER, $fcId);
+                }
+
+                // Registry from the file number (config/file_ranges.php), same rules as the FileIndexing model and
+                // `registry:fix-file-indexings`: this raw update skips the model, and the form's dropdown sends
+                // registries.name "Land  Registry", which re-broke ~730 rows a day after each fix (user 2026-11-25).
+                $registryFix = app(\App\Services\FileIndexingRegistryRules::class)->corrections(
+                    $updatePayload['file_number'] ?? $existingRecord->file_number ?? null,
+                    $updatePayload['temp_file_no'] ?? $existingRecord->temp_file_no ?? null,
+                    $updatePayload['mls_file_no'] ?? $existingRecord->mls_file_no ?? null,
+                    array_key_exists('registry', $updatePayload) ? $updatePayload['registry'] : ($existingRecord->registry ?? null),
+                    array_key_exists('general_registry', $updatePayload) ? $updatePayload['general_registry'] : ($existingRecord->general_registry ?? null),
+                    array_key_exists('physical_registry', $updatePayload) ? $updatePayload['physical_registry'] : ($existingRecord->physical_registry ?? null),
+                );
+                $updatePayload = array_merge($updatePayload, $registryFix['updates']);
+
                 // Update the main file indexing record
                 DB::connection('sqlsrv')->table('file_indexings')
                     ->where('id', $id)
                     ->update($updatePayload);
+
+                // The file's cadastral cases keep their own copy of title / plot / district / LGA (2026-11-19).
+                $savedIndexing = DB::connection('sqlsrv')->table('file_indexings')->where('id', $id)
+                    ->first(['file_number', 'file_title', 'plot_number', 'district', 'lga']);
+                if ($savedIndexing) {
+                    app(\App\Services\CadastralDept\CadastralCaseSync::class)->sync(
+                        [$savedIndexing->file_number, $existingRecord->file_number],
+                        ['file_title' => $savedIndexing->file_title, 'plot_no' => $savedIndexing->plot_number,
+                         'district' => $savedIndexing->district, 'lga' => $savedIndexing->lga],
+                        (int) $id
+                    );
+                }
 
                 // Capture old/new file numbers once and reuse for all downstream syncs.
                 $oldFileNumber = trim((string) $existingRecord->file_number);
@@ -1477,6 +1621,10 @@ class FileIndexingController extends Controller
                     !$skipEntityCustomerUpdates,
                     false  // $allowInserts = false during edit
                 );
+
+                foreach ($fcVersionsBefore as $fcId => $fcBefore) {
+                    $fcVersions->record(FcRecordVersions::FILE_NUMBER, (int) $fcId, $fcBefore);
+                }
 
                 // Handle related file links for update
                 $rawRelatedFiles = $validated['related_fileno'] ?? null;
@@ -1548,12 +1696,26 @@ class FileIndexingController extends Controller
                         $relatedDetails,
                         $explicitRelatedSubmission
                     );
+                    $this->syncBlockEntries($fileIndexingModel, $request);
                     $this->syncMasterDcivLinks($fileIndexingModel, $relatedFileNos, $relatedDetails);
+                    $this->syncRelatedSightings($request, $fileIndexingModel, $relatedFileNos);
 
                     // Keep the related_file_number register in step with the edit. Pruning is
                     // allowed only on an explicit submission (same rule as the links above),
                     // and only ever removes the untyped rows this form owns.
-                    app(\App\Services\RelatedFileNumberRegistrar::class)->sync(
+                    // KANGIS Registry: the land file's row lists this KANGIS file, no row of its own (user, 2026-10-20).
+                    if (KangisBlockIndexing::isKangisRegistry($fileIndexingModel->general_registry ?? null)) {
+                        $kangisLands = KangisBlockIndexing::landFilesFrom($relatedFileNos);
+                        $kangisLandKeys = array_map([KangisBlockIndexing::class, 'key'], $kangisLands);
+                        app(\App\Services\RelatedFileNumberRegistrar::class)->attachKangis(
+                            (string) $fileIndexingModel->file_number,
+                            (int) $fileIndexingModel->id,
+                            $kangisLands,
+                            $explicitRelatedSubmission
+                                ? array_values(array_filter(KangisBlockIndexing::landFilesFrom($existingRecord->related_fileno ?? null), fn ($n) => !in_array(KangisBlockIndexing::key($n), $kangisLandKeys, true)))
+                                : []
+                        );
+                    } else app(\App\Services\RelatedFileNumberRegistrar::class)->sync(
                         $fileIndexingModel->id,
                         $fileIndexingModel->file_number,
                         $fileIndexingModel->file_title,
@@ -1630,6 +1792,11 @@ class FileIndexingController extends Controller
                 'file_number' => $updatedRecord->file_number ?? 'unknown'
             ]);
 
+            // KANGIS Block Indexing: the box's Yes and the live KANGIS count on the land file.
+            $this->applyKangisBlock($kangisBlock, (int) $id);
+            // A block keeps its own Block ID, used to track it (user, 2026-11-18).
+            app(\App\Services\FileIndexing\BlockTrackingGroup::class)->assignFor((int) $id);
+
             // Same "where did this record go?" card as the create path — an update
             // fans out across the same tables, so the operator sees the current state.
             $storageSummary = $billFileIndexing
@@ -1670,11 +1837,67 @@ class FileIndexingController extends Controller
                 'trace' => $e->getTraceAsString()
             ]);
 
+            // The pre-check above covers this; the index still catches a concurrent save.
+            if ($this->isFileNumberUniqueViolation($e)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $this->fileNumberTakenMessage((string) $request->input('file_number', '')),
+                    'error_type' => 'file_number_taken',
+                ], 422);
+            }
+
             return response()->json([
                 'success' => false,
                 'message' => $e->getMessage()
             ], 500);
         }
+    }
+
+    /**
+     * The other file_indexings row holding $fileNumber, or null when it is free.
+     *
+     * Same test as UX_file_indexings_file_number: one row per file number, compared
+     * under the column's case-insensitive collation, decommissioned rows included.
+     */
+    protected function findFileNumberConflict(int $id, ?string $fileNumber): ?object
+    {
+        $fileNumber = trim((string) $fileNumber);
+        if ($fileNumber === '') {
+            return null;
+        }
+
+        return DB::connection('sqlsrv')->table('file_indexings')
+            ->select('id', 'file_number', 'file_title', 'registry_batch_no', 'is_decommissioned')
+            ->where('file_number', $fileNumber)
+            ->where('id', '<>', $id)
+            ->first();
+    }
+
+    protected function fileNumberTakenMessage(string $fileNumber, ?object $conflict = null): string
+    {
+        $fileNumber = trim($fileNumber);
+
+        if (!$conflict) {
+            return "File number {$fileNumber} is already indexed to another record. "
+                . 'Pick a different file number, or correct that record first.';
+        }
+
+        $details = array_filter([
+            "record #{$conflict->id}",
+            trim((string) ($conflict->registry_batch_no ?? '')) !== '' ? "batch {$conflict->registry_batch_no}" : null,
+            !empty($conflict->is_decommissioned) ? 'decommissioned' : null,
+        ]);
+        $title = trim((string) ($conflict->file_title ?? ''));
+        $owner = ($title !== '' ? $title . ' ' : '') . '(' . implode(', ', $details) . ')';
+
+        return "File number {$fileNumber} is already indexed to {$owner}. "
+            . 'Pick a different file number, or correct that record first.';
+    }
+
+    protected function isFileNumberUniqueViolation(\Throwable $e): bool
+    {
+        return $e instanceof \Illuminate\Database\QueryException
+            && str_contains($e->getMessage(), 'UX_file_indexings_file_number');
     }
 
     public function transactions(FileIndexing $fileIndexing)
@@ -2162,6 +2385,54 @@ class FileIndexingController extends Controller
                     'error' => $e->getMessage(),
                 ]);
             }
+        }
+    }
+
+    /**
+     * The FC (fileNumber) rows an indexing edit will write to, found the way
+     * updateFileNumberTable() finds them: the file number's spelling variants in any
+     * number column, or the temp number for a temp-only file, else the tracking id.
+     *
+     * @return int[]
+     */
+    protected function fcVersionTargets($existingRecord): array
+    {
+        try {
+            $number = trim((string) ($existingRecord->file_number ?? ''));
+            if ($number === '') {
+                $number = trim((string) ($existingRecord->temp_file_no ?? ''));
+            }
+            $variants = $number !== '' ? array_values(array_unique($this->buildFileNumberVariants($number))) : [];
+            $trackingId = trim((string) ($existingRecord->tracking_id ?? ''));
+            if (!$variants && $trackingId === '') {
+                return [];
+            }
+            $hasFileno = Schema::connection('sqlsrv')->hasColumn('fileNumber', 'fileno');
+
+            $ids = DB::connection('sqlsrv')->table('fileNumber')
+                ->where(function ($q) use ($variants, $hasFileno, $trackingId) {
+                    if ($variants) {
+                        $q->whereIn('st_file_no', $variants)
+                            ->orWhereIn('mlsfNo', $variants)
+                            ->orWhereIn('kangisFileNo', $variants)
+                            ->orWhereIn('NewKANGISFileNo', $variants);
+                        if ($hasFileno) {
+                            $q->orWhereIn('fileno', $variants);
+                        }
+                    }
+                    if ($trackingId !== '') {
+                        $q->orWhereRaw('UPPER(LTRIM(RTRIM(tracking_id))) = UPPER(?)', [$trackingId]);
+                    }
+                })
+                ->limit(20)
+                ->pluck('id')
+                ->map(fn ($v) => (int) $v)
+                ->all();
+
+            return array_values(array_unique($ids));
+        } catch (\Throwable $e) {
+            Log::warning('fcVersionTargets failed', ['id' => $existingRecord->id ?? null, 'error' => $e->getMessage()]);
+            return [];
         }
     }
 
@@ -2746,6 +3017,17 @@ class FileIndexingController extends Controller
     /**
      * Check if a file number has already been indexed
      */
+    /**
+     * A plain KN number ("KN 3547" / "KN3547", no ML/GP letters), uppercased with its
+     * spacing kept (runs of spaces collapsed to one); null for anything else.
+     */
+    public static function strictKnFileNumber(?string $fileno): ?string
+    {
+        $value = strtoupper(trim((string) $fileno));
+
+        return preg_match('/^KN\s*\d+$/', $value) ? preg_replace('/\s+/', ' ', $value) : null;
+    }
+
     public function checkIndexed(Request $request)
     {
         $fileno = trim((string) $request->query('fileno', ''));
@@ -2765,6 +3047,13 @@ class FileIndexingController extends Controller
             return preg_replace('/[^A-Z0-9]/', '', strtoupper((string) $value));
         }, $variants);
         $normalizedVariants = array_values(array_unique(array_filter($normalizedVariants)));
+
+        // "KN 3547" (land file) and "KN3547" (KANGIS) are different files, so a plain KN
+        // number matches with its spacing intact, never by the separator-stripped key.
+        if ($strictKn = self::strictKnFileNumber($fileno)) {
+            $variants = [$strictKn];
+            $normalizedVariants = [];
+        }
 
         try {
             $query = DB::connection('sqlsrv')->table('file_indexings');
@@ -2942,6 +3231,8 @@ class FileIndexingController extends Controller
                 'customer_property_address' => $record->customer_property_address ?? $record->property_address ?? null,
                 'customer_id' => $record->customer_id ?? null,
                 'has_rofo' => (int) ($record->has_rofo ?? 0),
+                // Physical File Sighted answers per related file (opens the form answered).
+                'related_file_sightings' => app(RelatedFileSightings::class)->forRecord(isset($record->id) ? (int) $record->id : null),
             ];
 
             // Enrich with RoFO details from PRA table
@@ -3192,8 +3483,9 @@ class FileIndexingController extends Controller
                     $archiveRecord = DB::connection('sqlsrv')
                         ->table('file_indexings')
                         ->where('id', $indexingId)
-                        ->whereHas('pagetypings')
-                        ->whereHas('scannings')
+                        // A plain table query has no whereHas (it became "[has] = pagetypings"): EXISTS instead.
+                        ->whereExists(fn ($x) => $x->selectRaw('1')->from('pagetypings')->whereColumn('pagetypings.file_indexing_id', 'file_indexings.id'))
+                        ->whereExists(fn ($x) => $x->selectRaw('1')->from('scannings')->whereColumn('scannings.file_indexing_id', 'file_indexings.id'))
                         ->whereColumn(
                             DB::raw('(SELECT COUNT(*) FROM pagetypings WHERE pagetypings.file_indexing_id = file_indexings.id)'),
                             '>=',
@@ -3241,8 +3533,9 @@ class FileIndexingController extends Controller
                                 $q->whereRaw('1 = 0');
                             }
                         })
-                        ->whereHas('pagetypings')
-                        ->whereHas('scannings')
+                        // A plain table query has no whereHas (it became "[has] = pagetypings"): EXISTS instead.
+                        ->whereExists(fn ($x) => $x->selectRaw('1')->from('pagetypings')->whereColumn('pagetypings.file_indexing_id', 'file_indexings.id'))
+                        ->whereExists(fn ($x) => $x->selectRaw('1')->from('scannings')->whereColumn('scannings.file_indexing_id', 'file_indexings.id'))
                         ->whereColumn(
                             DB::raw('(SELECT COUNT(*) FROM pagetypings WHERE pagetypings.file_indexing_id = file_indexings.id)'),
                             '>=',
@@ -3456,6 +3749,18 @@ class FileIndexingController extends Controller
      * The automated scanning importer is exempt outright: it has no registry
      * question and no root to give, the same exemption gender carries.
      */
+    /**
+     * Is this an SLTR indexing save? Same registry test rootOfTitleIsRequired()
+     * uses for its SLTR half, and isSltrRegistry() in create-indexing-dialog.js.
+     */
+    private function isSltrSubmission(Request $request): bool
+    {
+        $norm = fn ($v) => strtoupper(trim((string) $v));
+
+        return str_contains($norm($request->input('general_registry')), 'SLTR')
+            || str_contains($norm($request->input('physical_registry')), 'SLTR');
+    }
+
     private function rootOfTitleIsRequired(Request $request): bool
     {
         if ($request->input('source') === 'scanning_upload') {
@@ -3512,6 +3817,24 @@ class FileIndexingController extends Controller
                     'message' => $yearRefusal,
                     'error_type' => 'blocked_year',
                 ], 422);
+            }
+
+            // KANGIS Block Indexing: one land file per KANGIS file unless flagged.
+            $kangisBlock = $this->kangisBlockCheck($request);
+            if ($kangisBlock instanceof \Illuminate\Http\JsonResponse) {
+                return $kangisBlock;
+            }
+            $this->applyKangisIndexingType($request);
+
+            if ($sightingRefusal = $this->relatedSightingRefusal($request)) {
+                return $sightingRefusal;
+            }
+
+            // A file is indexed only once its pages exist: Digital Archive, Blind Scan or, as a
+            // fallback, the raw scans on the records server (user, 2026-11-01; empty folders do
+            // not count). Off with config fileindexing.scan_check.block_create.
+            if ($scanRefusal = app(\App\Http\Controllers\Scanning\ScanCheckController::class)->refusal($request->input('file_number'))) {
+                return $scanRefusal;
             }
 
             // Check for duplicate file number before processing
@@ -3722,7 +4045,7 @@ class FileIndexingController extends Controller
                 'customer_code' => 'nullable|string|max:255',
                 'customer_status' => 'nullable|string|max:50',
                 'property_address' => 'nullable|string',
-                'indexing_type' => 'nullable|string|in:Regular,Block',
+                'indexing_type' => 'nullable|string|in:Regular,Block,KANGIS Block',
                 'file_classification' => 'nullable|string|max:50',
                 'file_classification_remarks' => 'nullable|string',
                 // RoFO fields
@@ -3738,9 +4061,13 @@ class FileIndexingController extends Controller
                 // Occupancy Permit fields
                 'has_occupancy_permit' => 'nullable|boolean',
                 'occupancy_permit_instrument_type' => 'nullable|string|max:255',
+                'occupancy_permit_op_source' => 'nullable|in:Ministry,KANGIS,LGA,Kano MDAs,Other',
+                'occupancy_permit_op_source_other' => 'nullable|string|max:100',
+                'occupancy_permit_op_source_mda' => 'nullable|string|max:255',
                 'occupancy_permit_op_type' => 'nullable|string|max:100',
+                'occupancy_permit_op_type_other' => 'nullable|string|max:100',
                 'occupancy_permit_op_category' => 'nullable|string|max:100',
-                'occupancy_permit_op_serial_number' => \App\Support\OpSerial::rulesWhenEnabled($request->input('has_occupancy_permit', false)),
+                'occupancy_permit_op_serial_number' => \App\Support\OpSerial::rulesWhenEnabled(filter_var($request->input('has_occupancy_permit', false), FILTER_VALIDATE_BOOLEAN) && !filter_var($request->input('occupancy_permit_op_serial_none', false), FILTER_VALIDATE_BOOLEAN)),
                 'occupancy_permit_date' => 'nullable|date',
                 'occupancy_permit_file_number' => 'nullable|string|max:255',
                 'occupancy_permit_land_use' => 'nullable|string|max:255',
@@ -3807,7 +4134,7 @@ class FileIndexingController extends Controller
                 'ground_rent_receipt_date' => 'nullable|array',
             ], [
                 'land_use_type.required' => 'Please select a Land Use Type.',
-                'root_of_title.required' => 'Please enter the Root of Title.',
+                'root_of_title.required' => $this->isSltrSubmission($request) ? 'Please enter the Root of Ownership.' : 'Please enter the Root of Title.',
                 'kangis_fileno_placeholder.required' => 'KANGIS FileNo Placeholder is required when KANGIS Registry is selected.',
                 'new_kangis_file_no.required' => 'New KANGIS File No is required when "Has New KANGIS FileNo" is checked.',
             ]);
@@ -4051,6 +4378,15 @@ class FileIndexingController extends Controller
 
             $trackingId = $grouping->tracking_id ?? ($validated['tracking_id'] ?? null);
 
+            // A File Extension ("X AND EXTENSION") matched the MOTHER's grouping row above
+            // (for batch / shelf details), but it is its own file: it keeps its own tracking
+            // ID — the one it was commissioned with, or a fresh one — and leaves the mother's
+            // grouping row untouched below (Change Request 22102026, item 23).
+            $isExtensionIndexing = \App\Support\FileExtensionTracking::isExtensionNumber($validated['file_number'] ?? null);
+            if ($isExtensionIndexing) {
+                $trackingId = \App\Support\FileExtensionTracking::resolveFor($validated['file_number'], $request->input('tracking_id'));
+            }
+
             // KANGIS variant: only clone the grouping row when the base file number
             // already exists in file_indexings (collision). When it is the first time
             // this file number is indexed the record keeps its bare file_number and
@@ -4070,6 +4406,11 @@ class FileIndexingController extends Controller
                 // renaming afterwards (what resolveAndSave does) fails on the INSERT.
                 $kangisBaseFileNo = trim((string) ($baseFileNo ?? ''));
                 if ($kangisBaseFileNo !== '') {
+                    $repeatSave = $this->recentKangisRepeatSave($kangisBaseFileNo, $request, $validated);
+                    if ($repeatSave instanceof \Illuminate\Http\JsonResponse) {
+                        return $repeatSave;
+                    }
+
                     $kangisPreResolve = app(KangisFileNoPlaceholderService::class)
                         ->resolveForNewRecord($kangisBaseFileNo);
                     $kangisResolvedFileNo = $kangisPreResolve['resolved'];
@@ -4223,13 +4564,27 @@ class FileIndexingController extends Controller
 
             $groupingAwaiting = $grouping->awaiting_fileno ?? $awaitingFileNo;
             $groupingIndexingMls = $grouping->indexing_mls_fileno ?? null;
-            $propIdForStore = $this->resolveTrustedPropId(
-                $request->input('prop_id'),
-                $validated['file_number'] ?? null,
-                $validated['related_fileno'] ?? null,
-                $groupingAwaiting,
-                $groupingIndexingMls
-            );
+            // With no prop_id from the form, resolveTrustedPropId would match on related_fileno
+            // too and could hand a child its parent's id. Resolve from the file's own number,
+            // and SAVE it: until 2026-10-19 this value reached the CofO/RofO/OP syncs but never
+            // the row itself, which is how thousands of rows ended up NULL.
+            $propIdForStore = $this->normalizePropIdInput($request->input('prop_id')) === null
+                ? $this->propertyIdAllocationService->resolveOwnPropId(
+                    $validated['file_number'] ?? null,
+                    $validated['temp_file_no'] ?? null,
+                    $validated['parent_prop_id'] ?? null
+                )
+                : $this->resolveTrustedPropId(
+                    $request->input('prop_id'),
+                    $validated['file_number'] ?? null,
+                    $validated['related_fileno'] ?? null,
+                    $groupingAwaiting,
+                    $groupingIndexingMls
+                );
+
+            if ($propIdForStore !== null) {
+                $validated['prop_id'] = $propIdForStore;
+            }
 
             $groupingSyncPayload = [
                 'tracking_id' => $trackingId,
@@ -4347,6 +4702,10 @@ class FileIndexingController extends Controller
 
             $fileIndexing = null;
             $persistableData = Arr::only($validated, FileIndexing::columnWhitelist());
+            // The KANGIS Indexed Files page lists by registry; KN files arrive with none.
+            if (trim((string) ($persistableData['registry'] ?? '')) === '' && ($validated['general_registry'] ?? null) === KangisBlockIndexing::REGISTRY) {
+                $persistableData['registry'] = 'KANGIS';
+            }
             if ($tempCandidate !== null) {
                 $persistableData['file_number'] = null;
             }
@@ -4376,7 +4735,12 @@ class FileIndexingController extends Controller
             }
             $persistableData = $this->normalizeBillColumns($persistableData);
 
-            // Also flatten the same fields in the main $validated array because it's used 
+            // Indexing piece-rate pay (docs/plans/INDEXING_PIECE_RATE_PAYROLL_PLAN.md): who indexed
+            // this file and when. Beside created_by (the name), never instead of it.
+            $persistableData['indexed_by_user_id'] = Auth::id();
+            $persistableData['indexed_at'] = now();
+
+            // Also flatten the same fields in the main $validated array because it's used
             // in subsequent operations like syncFileNumberTracking which use query builder.
             foreach ($validated as $key => $value) {
                 if (is_array($value) && !in_array($key, ['current_holder', 'original_holder', 'related_fileno'])) {
@@ -4384,13 +4748,21 @@ class FileIndexingController extends Controller
                 }
             }
 
-            DB::connection('sqlsrv')->transaction(function () use (&$fileIndexing, &$grouping, &$kangisPlaceholderResult, $isKangisVariant, $kangisGroupingCloned, $groupingTable, $kangisResolvedFileNo, $kangisBaseFileNo, $persistableData, $groupingIdValue, $groupingSyncPayload, $sourceFileId, $fileNumberForUpdate, $trackingId, $resolvedTestControl, $validated, $indexingType, $rawFileTitles, $relatedFileNos, $relatedDetails, $request, $resolvedDistrictInput, $existingTempRecord) {
+            DB::connection('sqlsrv')->transaction(function () use (&$fileIndexing, &$grouping, &$kangisPlaceholderResult, $isKangisVariant, $isExtensionIndexing, $kangisGroupingCloned, $groupingTable, $kangisResolvedFileNo, $kangisBaseFileNo, $persistableData, $groupingIdValue, $groupingSyncPayload, $sourceFileId, $fileNumberForUpdate, $trackingId, $resolvedTestControl, $validated, $indexingType, $rawFileTitles, $relatedFileNos, $relatedDetails, $request, $resolvedDistrictInput, $existingTempRecord) {
                 // Create Main Record or Update Existing Temporary Record
                 if ($existingTempRecord) {
                     $fileIndexing = $existingTempRecord;
                     $persistableData['file_number'] = $validated['file_number'];
                     $persistableData['has_temp_file'] = 1;
                     $persistableData['temp_file_no'] = $existingTempRecord->temp_file_no;
+                    // A temp record that already has its identity keeps it.
+                    if ($existingTempRecord->prop_id !== null && $existingTempRecord->prop_id !== '') {
+                        unset($persistableData['prop_id']);
+                    }
+                    // Completing a temp record is indexing it, unless someone already has.
+                    if (!empty($existingTempRecord->indexed_by_user_id)) {
+                        unset($persistableData['indexed_by_user_id'], $persistableData['indexed_at']);
+                    }
                     $fileIndexing->update($persistableData);
                 } else {
                     $fileIndexing = FileIndexing::create($persistableData);
@@ -4477,7 +4849,7 @@ class FileIndexingController extends Controller
                                 'tracking_id' => $trackingId,
                             ]);
                     }
-                } elseif (!$isKangisVariant) {
+                } elseif (!$isKangisVariant && !$isExtensionIndexing) {
                     $lockedGrouping = Grouping::on('sqlsrv')
                         ->where('id', $groupingIdValue)
                         ->lockForUpdate()
@@ -4564,6 +4936,9 @@ class FileIndexingController extends Controller
                         FileIndexingLink::create($linkData);
                     }
 
+                    // The block's own Block ID, used to track it (user, 2026-11-18).
+                    app(\App\Services\FileIndexing\BlockTrackingGroup::class)->assignFor((int) $fileIndexing->id);
+
                     // 2. Create Links for Related Files (mfile = 0)
                     foreach ($relatedDetails as $detail) {
                         $rFileNo = $detail['file_number'] ?? null;
@@ -4620,6 +4995,9 @@ class FileIndexingController extends Controller
                 throw new \RuntimeException('Failed to persist file indexing record.');
             }
 
+            // KANGIS Block Indexing: the box's Yes and the live KANGIS count on the land file.
+            $this->applyKangisBlock($kangisBlock, (int) $fileIndexing->id);
+
             if ($validated['general_registry'] !== 'DCIV Registry') {
                 $this->syncCofORecord($fileIndexing, $request, $resolvedTestControl, $requestHasCofo ?? false, $propIdForStore);
             }
@@ -4652,11 +5030,19 @@ class FileIndexingController extends Controller
             // indexed file is itself a DCIV (its related files become links) or an
             // ordinary file whose related number points at a DCIV.
             $this->syncMasterDcivLinks($fileIndexing, $relatedFileNos, $relatedDetails);
+            $this->syncRelatedSightings($request, $fileIndexing, $relatedFileNos);
 
             // Register the same numbers in related_file_number. file_indexings.related_fileno
             // is the row's own JSON list; the register is what Legal Search and the Related
             // File Numbers page read, and indexing never wrote to it before.
-            app(\App\Services\RelatedFileNumberRegistrar::class)->sync(
+            // KANGIS Registry: the land file's row lists this KANGIS file, no row of its own (user, 2026-10-20).
+            if (KangisBlockIndexing::isKangisRegistry($fileIndexing->general_registry ?? null)) {
+                app(\App\Services\RelatedFileNumberRegistrar::class)->attachKangis(
+                    (string) ($fileIndexing->file_number ?? ''),
+                    (int) ($fileIndexing->id ?? 0),
+                    KangisBlockIndexing::landFilesFrom($relatedFileNos)
+                );
+            } else app(\App\Services\RelatedFileNumberRegistrar::class)->sync(
                 $fileIndexing->id ?? null,
                 $fileIndexing->file_number ?? null,
                 $fileIndexing->file_title ?? null,
@@ -5314,10 +5700,41 @@ class FileIndexingController extends Controller
 
     protected function syncOccupancyPermitRecord(FileIndexing $fileIndexing, Request $request, ?string $testControl = null, ?int $propId = null): void
     {
-        \App\Support\OpSerial::require($request->input('occupancy_permit_op_serial_number'), 'occupancy_permit_op_serial_number');
+        // The OP serial is settled further down, once the existing permit row is known:
+        // "This OP has no serial number" keeps / generates a system serial
+        // (App\Services\OpSerialGenerator), otherwise the typed one must be valid.
+        $noOpSerial = filter_var($request->input('occupancy_permit_op_serial_none', false), FILTER_VALIDATE_BOOLEAN);
+        // Source is required on every permit: Other needs its "specify" text, and an LGA
+        // one must name one of the 44 Local Governments as grantor.
+        $opSourceErrors = \App\Support\OpSource::errors(
+            $request->input('occupancy_permit_op_source'),
+            $request->input('occupancy_permit_op_source_other'),
+            $request->input('occupancy_permit_grantor'),
+            'occupancy_permit_op_source', 'occupancy_permit_op_source_other', 'occupancy_permit_grantor',
+            $request->input('occupancy_permit_op_source_mda'), 'occupancy_permit_op_source_mda'
+        );
+        $opSourceErrors += \App\Support\OpType::errors(
+            $request->input('occupancy_permit_op_type'),
+            $request->input('occupancy_permit_op_type_other'),
+            'occupancy_permit_op_type_other'
+        );
+        if ($opSourceErrors) {
+            throw \Illuminate\Validation\ValidationException::withMessages($opSourceErrors);
+        }
         $permitPayload = [
             'instrument_type' => $this->normalizeValue($request->input('occupancy_permit_instrument_type')),
+            // Ministry / KANGIS / LGA. LGA was an OP Type until 2026-10-15.
+            'op_source' => $this->normalizeValue($request->input('occupancy_permit_op_source')),
+            'op_source_other' => \App\Support\OpSource::otherFor(
+                $request->input('occupancy_permit_op_source'),
+                $request->input('occupancy_permit_op_source_other'),
+                $request->input('occupancy_permit_op_source_mda')
+            ),
             'op_type' => $this->normalizeValue($request->input('occupancy_permit_op_type')),
+            'op_type_other' => \App\Support\OpType::otherFor(
+                $request->input('occupancy_permit_op_type'),
+                $request->input('occupancy_permit_op_type_other')
+            ),
             // Old / New. Asked for every Occupancy Permit; blank means the question was
             // never put, and the permit keeps the rules a New one has.
             // Stored in instrument_category, the one Category column every capture table
@@ -5360,7 +5777,10 @@ class FileIndexingController extends Controller
             'rofo_number' => null,
             'instrument_type' => $instrumentType,
             'transaction_type' => $instrumentType,
+            'op_source' => $permitPayload['op_source'] ?? null,
+            'op_source_other' => $permitPayload['op_source_other'] ?? null,
             'op_type' => $permitPayload['op_type'] ?? null,
+            'op_type_other' => $permitPayload['op_type_other'] ?? null,
             'instrument_category' => $permitPayload['instrument_category'] ?? null,
             'op_serial_number' => $permitPayload['op_serial_number'] ?? null,
             'transaction_date' => $permitPayload['transaction_date'] ?? null,
@@ -5390,31 +5810,43 @@ class FileIndexingController extends Controller
             $recordPayload['prop_id'] = $propId;
         }
 
-        $table = DB::connection('sqlsrv')->table('pra');
-        $candidates = DB::connection('sqlsrv')->table('pra')
-            ->where(fn ($q) => $q->where('mlsFNo', $fileIndexing->file_number)->orWhere('fileno', $fileIndexing->file_number))
-            ->where('instrument_type', 'like', '%Occupancy Permit%')
-            ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))->lockForUpdate()->get();
-        if ($candidates->count() > 1) {
-            throw \Illuminate\Validation\ValidationException::withMessages(['occupancy_permit_op_serial_number' => 'This file has several OPs. Edit the exact OP through its transaction card.']);
-        }
-        $existing = $candidates->first();
+        // Its own short transaction: store() calls this after its main transaction has
+        // closed, and the row lock below plus a generated serial both need one (a save
+        // that fails hands its generated number back).
+        DB::connection('sqlsrv')->transaction(function () use ($fileIndexing, $request, $noOpSerial, $matchColumns, $recordPayload) {
+            $table = DB::connection('sqlsrv')->table('pra');
+            $candidates = DB::connection('sqlsrv')->table('pra')
+                ->where(fn ($q) => $q->where('mlsFNo', $fileIndexing->file_number)->orWhere('fileno', $fileIndexing->file_number))
+                ->where('instrument_type', 'like', '%Occupancy Permit%')
+                ->where(fn ($q) => $q->whereNull('is_deleted')->orWhere('is_deleted', 0))->lockForUpdate()->get();
+            if ($candidates->count() > 1) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['occupancy_permit_op_serial_number' => 'This file has several OPs. Edit the exact OP through its transaction card.']);
+            }
+            $existing = $candidates->first();
 
-        if ($existing) {
-            $table->where('id', $existing->id)->update($recordPayload);
-            app(\App\Services\OpSerialSynchronizer::class)->sync('pra', $existing->id, $existing->op_serial_number ?? null);
+            $recordPayload = array_merge($recordPayload, app(\App\Services\OpSerialGenerator::class)->resolve(
+                $noOpSerial,
+                $request->input('occupancy_permit_op_serial_number'),
+                $existing,
+                'occupancy_permit_op_serial_number'
+            ));
+
+            if ($existing) {
+                $table->where('id', $existing->id)->update($recordPayload);
+                app(\App\Services\OpSerialSynchronizer::class)->sync('pra', $existing->id, $existing->op_serial_number ?? null);
+                $fileIndexing->update(['has_occupancy_permit' => true]);
+                return;
+            }
+
+            $recordPayload['created_at'] = now();
+            $recordPayload['created_by'] = Auth::id();
+
+            $newId = $table->insertGetId(array_merge($matchColumns, $recordPayload));
+            app(\App\Services\OpSerialSynchronizer::class)->sync('pra', $newId);
+
+            // Update file indexing has_occupancy_permit flag
             $fileIndexing->update(['has_occupancy_permit' => true]);
-            return;
-        }
-
-        $recordPayload['created_at'] = now();
-        $recordPayload['created_by'] = Auth::id();
-
-        $newId = $table->insertGetId(array_merge($matchColumns, $recordPayload));
-        app(\App\Services\OpSerialSynchronizer::class)->sync('pra', $newId);
-
-        // Update file indexing has_occupancy_permit flag
-        $fileIndexing->update(['has_occupancy_permit' => true]);
+        });
     }
 
     /**
@@ -7048,6 +7480,412 @@ class FileIndexingController extends Controller
      *                         list. Only then does an empty list mean "remove them all"; without
      *                         it an empty list is treated as "not submitted" and links are kept.
      */
+    /**
+     * "Related File (Physical File is Sighted)" (user, 2026-10-28): every related file
+     * picked on the form must be answered Yes or No. Only forms carrying the answers
+     * field are checked (App\Services\FileIndexing\RelatedFileSightings).
+     */
+    protected function relatedSightingRefusal(Request $request): ?\Illuminate\Http\JsonResponse
+    {
+        $message = app(RelatedFileSightings::class)->refusal($request);
+        if ($message === null) {
+            return null;
+        }
+
+        return response()->json([
+            'success' => false,
+            'message' => $message,
+            'error_type' => 'related_sighting_required',
+        ], 422);
+    }
+
+    /**
+     * Save the Physical File Sighted answers (and the NPF they derive) for the record's
+     * related files. Kept to the numbers on the saved row plus those just submitted.
+     */
+    protected function syncRelatedSightings(Request $request, $record, array $relatedFileNos): void
+    {
+        $service = app(RelatedFileSightings::class);
+        if (!$record || !$service->submitted($request)) {
+            return;
+        }
+
+        $stored = DB::connection('sqlsrv')->table('file_indexings')->where('id', $record->id)->value('related_fileno');
+        $onRecord = array_merge(
+            KangisBlockIndexing::landFilesFrom($stored),
+            KangisBlockIndexing::landFilesFrom($relatedFileNos)
+        );
+
+        $service->sync(
+            (int) $record->id,
+            $record->file_number ?? null,
+            $onRecord,
+            $service->answersFrom($request),
+            $request->user()
+        );
+    }
+
+    /**
+     * AJAX: is this related file indexed? Labels a No answer on the form: "Physical File
+     * Indexed" when it is, "Physical File Not in the File" (NPF) when it is not.
+     */
+    public function relatedFileIndexedStatus(Request $request)
+    {
+        $fileNumber = trim((string) $request->query('file_number', ''));
+        if ($fileNumber === '') {
+            return response()->json(['success' => false, 'message' => 'file_number is required.'], 422);
+        }
+
+        $service = app(RelatedFileSightings::class);
+        $indexed = $service->indexedKeys([$fileNumber]);
+
+        return response()->json([
+            'success' => true,
+            'file_number' => $fileNumber,
+            'indexed' => isset($indexed[KangisBlockIndexing::key($fileNumber)]),
+            'file_title' => $service->titleFor($fileNumber),
+        ]);
+    }
+
+    /**
+     * Double-submit guard for KANGIS variants (KNML 6566, 2026-11-18). A save the
+     * network sent twice reached store() as a second physical file, and the suffix
+     * logic renamed the first record to _1 and saved the repeat as _2. When the
+     * same user already indexed this base number (bare or _N) with the same
+     * placeholder and title in the last few minutes, refuse instead of suffixing.
+     * A genuinely different file (other placeholder, title or user) still gets _N.
+     */
+    protected function recentKangisRepeatSave(string $baseFileNo, Request $request, array $validated): ?\Illuminate\Http\JsonResponse
+    {
+        $userName = Auth::check() ? $this->resolveCurrentUserName() : null;
+        $placeholder = trim((string) $request->input('kangis_fileno_placeholder', ''));
+        $title = $validated['file_title'] ?? $request->input('file_title', '');
+        $title = is_string($title) ? trim($title) : '';
+        if ($userName === null || $placeholder === '' || $title === '') {
+            return null;
+        }
+
+        $like = str_replace('_', '[_]', $baseFileNo) . '[_]%';
+        $existing = DB::connection('sqlsrv')
+            ->table('file_indexings')
+            ->where(function ($q) use ($baseFileNo, $like) {
+                $q->where('file_number', $baseFileNo)->orWhere('file_number', 'like', $like);
+            })
+            ->whereRaw('UPPER(LTRIM(RTRIM(kangis_fileno_placeholder))) = UPPER(?)', [$placeholder])
+            ->whereRaw('UPPER(LTRIM(RTRIM(file_title))) = UPPER(?)', [$title])
+            ->where('created_by', $userName)
+            ->where('created_at', '>=', now()->subMinutes(5))
+            ->where(function ($q) {
+                $q->whereNull('is_deleted')->orWhere('is_deleted', 0);
+            })
+            ->first(['id', 'file_number', 'tracking_id']);
+
+        if (!$existing) {
+            return null;
+        }
+
+        Log::warning('FileIndexing::store - repeat KANGIS save refused', [
+            'base_file_no' => $baseFileNo,
+            'existing_id' => $existing->id,
+            'existing_file_number' => $existing->file_number,
+            'user' => $userName,
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => "This file was already indexed as {$existing->file_number} a moment ago (tracking ID {$existing->tracking_id}). The repeat save was not recorded.",
+            'error_type' => 'duplicate_submit',
+            'existing_file_number' => $existing->file_number,
+        ], 409);
+    }
+
+    /**
+     * KANGIS Block Indexing guard (user, 2026-10-17). On a KANGIS Registry record the
+     * land (MLS) file is the Related File No; it may be related to one KANGIS file only
+     * unless the land file is marked "multiple KANGIS files" — by the KANGIS Block
+     * Indexing box on this form (allowed users only) or on an earlier save
+     * (App\Services\FileIndexing\KangisBlockIndexing). On an edit only land files NEWLY
+     * added to the record are checked, so the existing multi-related records (exported
+     * for treatment) stay editable.
+     *
+     * Returns a 4xx response to refuse the save, otherwise what applyKangisBlock()
+     * does once the save has succeeded.
+     *
+     * @return \Illuminate\Http\JsonResponse|array{mark:string[], recount:string[], plots?:array}
+     */
+    protected function kangisBlockCheck(Request $request, ?object $existingRecord = null)
+    {
+        $before = ($existingRecord !== null && KangisBlockIndexing::isKangisRegistry($existingRecord->general_registry ?? null))
+            ? KangisBlockIndexing::landFilesFrom($existingRecord->related_fileno ?? null)
+            : [];
+
+        if (!KangisBlockIndexing::isKangisRegistry($request->input('general_registry'))) {
+            // A record moved off KANGIS Registry still frees its land files' count.
+            return ['mark' => [], 'recount' => $before];
+        }
+
+        $landFiles = KangisBlockIndexing::landFilesFrom($request->input('related_fileno'));
+        $multiple = $request->boolean(KangisBlockIndexing::REQUEST_FIELD);
+
+        if ($multiple && !KangisBlockIndexing::canUse($request->user())) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You are not allowed to use KANGIS Block Indexing.',
+                'error_type' => 'kangis_block_forbidden',
+            ], 403);
+        }
+
+        if (!$multiple) {
+            $beforeKeys = array_map([KangisBlockIndexing::class, 'key'], $before);
+            $added = array_values(array_filter($landFiles, fn ($no) => !in_array(KangisBlockIndexing::key($no), $beforeKeys, true)));
+
+            $service = app(KangisBlockIndexing::class);
+            $conflicts = $service->conflicts($added, isset($existingRecord->id) ? (int) $existingRecord->id : null);
+            if (!empty($conflicts)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => $service->refusalMessage($conflicts),
+                    'error_type' => 'kangis_land_file_taken',
+                    'conflicts' => $conflicts,
+                ], 422);
+            }
+        }
+
+        // KANGIS Block Indexing (user, 2026-10-19): on a block land file (box ticked now or
+        // marked before), this KANGIS file's Plot No. is added to the land file's Plot
+        // Number list ("1, 2 and 4"); on an edit that changed it, the old plot is swapped.
+        // The plot is the Plot No. beside the land file's Related File Number row
+        // (related_plots), falling back to the Property Details Plot No.
+        $plots = [];
+        $plot = $request->input('plot_number');
+        $plot = trim((string) (is_array($plot) ? (array_values($plot)[0] ?? '') : $plot));
+        $rowPlots = [];
+        $rowNames = [];
+        foreach ((array) $request->input('related_plots', []) as $pair) {
+            $no = trim((string) (is_array($pair) ? ($pair['file_number'] ?? '') : ''));
+            $rowPlot = trim((string) (is_array($pair) ? ($pair['plot_number'] ?? '') : ''));
+            $rowName = trim((string) (is_array($pair) ? ($pair['name'] ?? '') : ''));
+            if ($no !== '' && $rowPlot !== '') {
+                $rowPlots[KangisBlockIndexing::key($no)] = $rowPlot;
+            }
+            // The Name beside the row (user, 2026-10-20): added to the land file's File Title.
+            if ($no !== '' && $rowName !== '') {
+                $rowNames[KangisBlockIndexing::key($no)] = $rowName;
+            }
+        }
+        // The rows' plots together are the KANGIS file's own Plot Number: "1, 2 and 3".
+        if (!empty($rowPlots)) {
+            $kangisPlots = [];
+            foreach ($rowPlots as $rowPlot) {
+                $kangisPlots[KangisBlockIndexing::key($rowPlot)] = $rowPlot;
+            }
+            $kangisPlot = KangisBlockIndexing::formatPlots($kangisPlots);
+            if (mb_strlen($kangisPlot) > KangisBlockIndexing::PLOT_NUMBER_MAX) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'The Plot Numbers of the related land files are too long together for the KANGIS Plot Number ('
+                        . KangisBlockIndexing::PLOT_NUMBER_MAX . ' characters).',
+                    'error_type' => 'kangis_plot_too_long',
+                ], 422);
+            }
+            $current = $request->input('plot_number');
+            if (is_array($current)) {
+                $current[array_key_first($current) ?? 0] = $kangisPlot;
+                $request->merge(['plot_number' => $current]);
+            } else {
+                $request->merge(['plot_number' => $kangisPlot]);
+            }
+        }
+
+        $service = app(KangisBlockIndexing::class);
+        // Without row plots the Property Details value is used: a single land file takes it
+        // whole, several take its "1, 2 and 3" items by position. The old plot of a land
+        // file comes from the KANGIS file's old list the same way.
+        $byPosition = function (?string $value, array $files) {
+            $list = KangisBlockIndexing::plotList($value);
+            $out = [];
+            foreach (array_values($files) as $i => $file) {
+                $out[KangisBlockIndexing::key($file)] = count($files) === 1
+                    ? trim((string) $value)
+                    : (count($list) === count($files) ? $list[$i] : '');
+            }
+
+            return $out;
+        };
+        $fallback = empty($rowPlots) ? $byPosition($plot, $landFiles) : [];
+        $oldPlots = $byPosition($existingRecord->plot_number ?? null, $before);
+        $names = [];
+        $links = [];
+        foreach ($landFiles as $landFile) {
+            $key = KangisBlockIndexing::key($landFile);
+            $landPlot = $rowPlots[$key] ?? ($fallback[$key] ?? '');
+            $isBlock = $multiple || $service->allowsMultiple($landFile);
+            if ($landPlot !== '' && $isBlock) {
+                $oldPlot = $oldPlots[$key] ?? '';
+                $plots[] = [$landFile, $landPlot, $oldPlot !== '' ? $oldPlot : null, isset($existingRecord->id) ? (int) $existingRecord->id : null];
+            }
+            if (($rowNames[$key] ?? '') !== '' && $isBlock) {
+                $names[] = [$landFile, $rowNames[$key]];
+            }
+            if ($isBlock) {
+                $links[] = $landFile;
+            }
+        }
+        // Land files taken off this KANGIS record in an edit.
+        $landKeys = array_map([KangisBlockIndexing::class, 'key'], $landFiles);
+        $unlinks = array_values(array_filter($before, fn ($n) => !in_array(KangisBlockIndexing::key($n), $landKeys, true)));
+
+        return ['mark' => $multiple ? $landFiles : [], 'recount' => array_merge($landFiles, $before), 'plots' => $plots, 'names' => $names, 'links' => $links, 'unlinks' => $unlinks];
+    }
+
+    /**
+     * Indexing Type "KANGIS Block" (user, 2026-10-21) is set by the KANGIS Block Indexing
+     * box, never chosen: box ticked on a KANGIS Registry record -> "KANGIS Block". A record
+     * already saved as KANGIS Block keeps it on later edits (the box opens clear); anywhere
+     * else the value falls back to Regular. "Block" (Land Block Indexing) is untouched.
+     */
+    protected function applyKangisIndexingType(Request $request, ?object $existingRecord = null): void
+    {
+        $kangis = KangisBlockIndexing::isKangisRegistry($request->input('general_registry'));
+
+        if ($kangis && $request->boolean(KangisBlockIndexing::REQUEST_FIELD)) {
+            $request->merge(['indexing_type' => 'KANGIS Block']);
+            return;
+        }
+
+        if ($request->input('indexing_type') === 'KANGIS Block') {
+            $keep = $kangis && ($existingRecord->indexing_type ?? null) === 'KANGIS Block';
+            $request->merge(['indexing_type' => $keep ? 'KANGIS Block' : 'Regular']);
+        }
+    }
+
+    /** After a successful save: the box's Yes, then the live KANGIS count, on the land files. */
+    protected function applyKangisBlock($kangisBlock, ?int $kangisFileIndexingId = null): void
+    {
+        if (!is_array($kangisBlock) || (empty($kangisBlock['mark']) && empty($kangisBlock['recount']) && empty($kangisBlock['plots']) && empty($kangisBlock['names']) && empty($kangisBlock['links']) && empty($kangisBlock['unlinks']))) {
+            return;
+        }
+
+        try {
+            $service = app(KangisBlockIndexing::class);
+            $service->markMultiple($kangisBlock['mark'] ?? []);
+            $service->recount($kangisBlock['recount'] ?? []);
+            foreach ($kangisBlock['plots'] ?? [] as [$landFile, $plot, $replace, $kangisId]) {
+                if (!$service->addPlotToLandFile($landFile, $plot, $replace, $kangisId)) {
+                    Log::warning('KANGIS Block Indexing: land file Plot Number list too long, not updated', [
+                        'land_file' => $landFile,
+                        'plot' => $plot,
+                        'max' => KangisBlockIndexing::PLOT_NUMBER_MAX,
+                    ]);
+                }
+            }
+            foreach ($kangisBlock['names'] ?? [] as [$landFile, $name]) {
+                $service->addNameToLandFile($landFile, $name, $kangisFileIndexingId);
+            }
+            // The KANGIS files on a shared land file add up in its Related File No. (user, 2026-10-20).
+            if ($kangisFileIndexingId) {
+                foreach ($kangisBlock['links'] ?? [] as $landFile) {
+                    $service->addKangisToLandRelated($landFile, $kangisFileIndexingId);
+                }
+                $kangisNo = (string) DB::connection('sqlsrv')->table('file_indexings')->where('id', $kangisFileIndexingId)->value('file_number');
+                foreach ($kangisBlock['unlinks'] ?? [] as $landFile) {
+                    $service->removeKangisFromLandRelated($landFile, $kangisNo);
+                }
+            }
+        } catch (\Throwable $e) {
+            // The record is saved; a failed count must not turn that into an error.
+            Log::warning('KANGIS Block Indexing: land file update failed', [
+                'land_files' => $kangisBlock,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * GET fileindexing/api/kangis-land-file?land_file=&exclude_id= — where a land file
+     * stands, so the KANGIS form can confirm before relating it to another KANGIS file.
+     */
+    public function kangisLandFileStatus(Request $request)
+    {
+        $landFile = trim((string) $request->query('land_file', ''));
+        if ($landFile === '') {
+            return response()->json(['success' => false, 'message' => 'land_file is required.'], 422);
+        }
+
+        $excludeId = $request->query('exclude_id');
+
+        return response()->json(['success' => true] + app(KangisBlockIndexing::class)->status(
+            $landFile,
+            is_numeric($excludeId) ? (int) $excludeId : null
+        ) + ['can_mark_multiple' => KangisBlockIndexing::canUse($request->user())]);
+    }
+
+    /**
+     * Land Block Indexing on edit (user, 2026-11-18): rebuild the block's own entries (one per
+     * holder / plot, mfile 1) from the form's per-file arrays, as create does. The edit form
+     * now opens with every entry loaded. Guard: a form that sent fewer than two files never
+     * replaces a block that has more (an old page that loaded only one would wipe the rest);
+     * the entries are then kept as they are.
+     */
+    protected function syncBlockEntries($mainRecord, Request $request): void
+    {
+        if (($mainRecord->indexing_type ?? null) !== 'Block') {
+            return;
+        }
+
+        $titles = $request->input('file_title');
+        if (!is_array($titles)) {
+            return;
+        }
+        $titles = array_values($titles);
+        $count = count(array_filter($titles, fn ($t) => trim((string) $t) !== ''));
+
+        $existing = FileIndexingLink::on('sqlsrv')->where('file_indexing_id', $mainRecord->id)
+            ->where('indexing_type', 'Block')->where('mfile', 1);
+        $existingCount = (clone $existing)->count();
+        if ($count === 0 || ($count < 2 && $existingCount > 1)) {
+            Log::info('FileIndexing::syncBlockEntries - kept existing entries', [
+                'main_id' => $mainRecord->id, 'sent' => $count, 'existing' => $existingCount,
+            ]);
+            return;
+        }
+
+        $at = function (string $key, int $i) use ($request) {
+            $v = $request->input($key);
+            return is_array($v) ? ($v[$i] ?? null) : $v;
+        };
+
+        $existing->delete();
+        foreach ($titles as $i => $title) {
+            if (trim((string) $title) === '') {
+                continue;
+            }
+            $district = $at('district', $i);
+            if (is_string($district) && strcasecmp(trim($district), 'Other') === 0) {
+                $district = $at('custom_district', $i) ?: $district;
+            }
+            FileIndexingLink::on('sqlsrv')->create([
+                'file_indexing_id' => $mainRecord->id,
+                'file_number' => $mainRecord->file_number,
+                'file_title' => trim((string) $title),
+                'mfile' => 1,
+                'indexing_type' => 'Block',
+                'plot_number' => $at('plot_number', $i),
+                'district' => $district,
+                'lga' => $at('lga', $i),
+                'location' => $at('location', $i),
+                'land_use_type' => $at('land_use_type', $i),
+                'plot_size' => $at('plot_size', $i),
+                'tp_no' => $at('tp_no', $i),
+                'lpkn_no' => $at('lpkn_no', $i),
+                'created_by' => Auth::id(),
+                'updated_by' => Auth::id(),
+            ]);
+        }
+
+        Log::info('FileIndexing::syncBlockEntries - rebuilt', ['main_id' => $mainRecord->id, 'entries' => $count]);
+    }
+
     protected function syncRelatedFileLinks($mainRecord, array $relatedFileNos, array $relatedDetails = [], bool $allowClear = false)
     {
         // If no related file data is provided, skip the sync to prevent accidental deletion
@@ -7056,16 +7894,23 @@ class FileIndexingController extends Controller
         // really did remove the last related file, and the links must go with it — otherwise
         // file_indexings.related_fileno is nulled while file_indexing_links keeps the row,
         // and the related file reappears from the links side.
+        // A Land Block's own files (indexing_type Block, mfile 1) are not related files: this
+        // sync never touches them. Deleting every link here wiped a block's entries on any
+        // edit (user, 2026-11-18); syncBlockEntries() owns them.
+        $relatedOnly = fn () => FileIndexingLink::on('sqlsrv')->where('file_indexing_id', $mainRecord->id)
+            ->where(fn ($q) => $q->whereNull('indexing_type')->orWhere('indexing_type', '!=', 'Block')
+                ->orWhereNull('mfile')->orWhere('mfile', '!=', 1));
+
         if (empty($relatedFileNos)) {
             if ($allowClear) {
-                FileIndexingLink::on('sqlsrv')->where('file_indexing_id', $mainRecord->id)->delete();
+                $relatedOnly()->delete();
             }
 
             return;
         }
 
         // Remove existing links to avoid duplicates
-        FileIndexingLink::on('sqlsrv')->where('file_indexing_id', $mainRecord->id)->delete();
+        $relatedOnly()->delete();
 
         foreach ($relatedFileNos as $index => $relatedFileNo) {
             // Find details for this file number if available
@@ -7082,6 +7927,10 @@ class FileIndexingController extends Controller
                         }
                     }
                 }
+            }
+
+            if ((int) ($details['mfile'] ?? 0) === 1 && ($mainRecord->indexing_type ?? null) === 'Block') {
+                continue; // a block entry, kept by syncBlockEntries()
             }
 
             FileIndexingLink::on('sqlsrv')->create([

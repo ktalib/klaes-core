@@ -372,6 +372,17 @@
                 deedsDate: '',
                 deedsTime: '',
                 opType: '',
+                // Ministry / KANGIS / LGA: who issued an Occupancy Permit (pra.op_source).
+                opSource: '',
+                // The "specify" text when opSource is Other (pra.op_source_other).
+                opSourceOther: '',
+                // Source = Kano MDAs: the issuing MDA, or Other + the specify box.
+                opSourceMda: '',
+                // The "specify" text when an OP's Type is Other (pra.op_type_other).
+                opTypeOther: '',
+                // The "specify" text when a Change of Ownership Type is Other
+                // (instrument_subtype_other).
+                subtypeOther: '',
                 // The one visible Type answer; copied into opType / cofoType /
                 // instrumentSubtype by applyInstrumentCatalogRules().
                 typeValue: '',
@@ -435,6 +446,11 @@
                 'deedsDate',
                 'deedsTime',
                 'opType',
+                'opSource',
+                'opSourceMda',
+                'opSourceOther',
+                'opTypeOther',
+                'subtypeOther',
                 'typeValue',
                 'instrumentSubtype',
                 'instrumentCategory',
@@ -490,6 +506,7 @@
         init() {
             this.bindModelElements();
             this.bindOpLgaGrantor();
+            this.bindOpSerialNone();
             if (!this.state.formMode) {
                 this.state.formMode = 'property';
             }
@@ -567,6 +584,11 @@
          * tomorrow is picked up here without a second edit.
          */
         isLgaType() {
+            // On a permit, LGA is the Source, not a Type (2026-10-15).
+            if (this.typeColumn() === 'opType') {
+                return normalizeText(this.state.opSource).toUpperCase() === 'LGA';
+            }
+
             const value = normalizeText(this.state.typeValue);
             if (!value) return false;
 
@@ -584,6 +606,139 @@
          */
         isLgaOpType() {
             return this.typeColumn() === 'opType' && this.isLgaType();
+        }
+
+        /**
+         * Source "Other" and an OP's Type "Other" each reveal one required "specify"
+         * box; any other choice hides, disables and empties it, so a stale answer cannot
+         * ride along on the save. A listed option typed in by hand (any case) is
+         * flagged as that option.
+         */
+        applySourceOtherRules() {
+            const isOpType = this.typeColumn() === 'opType';
+            // Change of Ownership (2026-10-23): a Type stored in instrument_subtype whose
+            // catalogue list offers Other. Its listed options are the catalogue's.
+            const subtypeOptions = this.typeColumn() === 'instrumentSubtype'
+                ? ((this.catalogEntry() || {}).types || []) : [];
+            const subtypeOffersOther = subtypeOptions.some((o) => o.value === 'Other');
+
+            // Source = Kano MDAs reveals the MDA list; its own Other reuses the Source box.
+            const isMda = normalizeText(this.state.opSource) === 'Kano MDAs';
+            const mdaSelect = this.form?.querySelector('[name="op_source_mda"]');
+            const mdaNames = mdaSelect ? Array.from(mdaSelect.options).map((o) => o.value).filter((v) => v && v !== 'Other') : [];
+            if (mdaSelect) {
+                mdaSelect.classList.toggle('hidden', !isMda);
+                mdaSelect.disabled = !isMda;
+                mdaSelect.required = isMda;
+                if (!isMda && normalizeText(this.state.opSourceMda) !== '') {
+                    this.setState('opSourceMda', '', { silent: true });
+                    this.syncModelElement('opSourceMda', '');
+                }
+            }
+            const isMdaOther = isMda && normalizeText(this.state.opSourceMda) === 'Other';
+            const sourceOtherInput = this.form?.querySelector('[name="op_source_other"]');
+            if (sourceOtherInput) sourceOtherInput.placeholder = isMda ? 'Specify MDA *' : 'Specify source *';
+            [
+                {
+                    name: 'op_source_other', key: 'opSourceOther',
+                    isOther: normalizeText(this.state.opSource) === 'Other' || isMdaOther,
+                    check: (typed) => {
+                        if (normalizeText(this.state.opSource) === 'Kano MDAs') {
+                            const listedMda = mdaNames.find((o) => o.toLowerCase() === typed);
+                            return listedMda ? `"${listedMda}" is already in the MDA list; select it instead of Other.` : '';
+                        }
+                        const listed = ['Ministry', 'KANGIS', 'LGA', 'Kano MDAs'].find((o) => o.toLowerCase() === typed);
+                        return listed ? `"${listed}" is already in the Source list; select it instead of Other.` : '';
+                    },
+                },
+                {
+                    name: 'op_type_other', key: 'opTypeOther',
+                    isOther: isOpType && normalizeText(this.state.typeValue) === 'Other',
+                    check: (typed) => {
+                        const bare = typed.replace(/^op\s+/, '');
+                        const listed = ['Resettlement', 'Direct Allocation'].find((o) => o.toLowerCase() === bare);
+                        if (listed) return `"${listed}" is already in the OP Type list; select it instead of Other.`;
+                        return bare === 'lga' ? 'LGA is a Source, not an OP Type: set Source to LGA instead.' : '';
+                    },
+                },
+                {
+                    name: 'instrument_subtype_other', key: 'subtypeOther',
+                    isOther: subtypeOffersOther && normalizeText(this.state.typeValue) === 'Other',
+                    check: (typed) => {
+                        const listed = subtypeOptions.find((o) => o.value !== 'Other' && String(o.label).toLowerCase() === typed);
+                        return listed ? `"${listed.label}" is already in the Type list; select it instead of Other.` : '';
+                    },
+                },
+            ].forEach(({ name, key, isOther, check }) => {
+                const input = this.form?.querySelector(`[name="${name}"]`);
+                if (!input) return;
+
+                input.classList.toggle('hidden', !isOther);
+                input.disabled = !isOther;
+                input.required = isOther;
+
+                if (!isOther && normalizeText(this.state[key]) !== '') {
+                    this.setState(key, '', { silent: true });
+                    this.syncModelElement(key, '');
+                }
+
+                if (!input.dataset.listedCheckBound) {
+                    input.dataset.listedCheckBound = '1';
+                    input.addEventListener('input', () => {
+                        input.setCustomValidity(check(input.value.replace(/\s+/g, ' ').trim().toLowerCase()));
+                    });
+                }
+            });
+        }
+
+        // ── "This OP has no serial number" (user, 2026-10-16) ─────────────────────────
+        // Ticked: the serial box greys out and the server generates the serial on save
+        // (000001, 000002, ...). Unticked: the box is released for the real serial; a system
+        // serial shown in it is cleared so the officer types the real one in its place.
+        opSerialNoneChecked() {
+            const box = this.form?.querySelector('[name="op_serial_none"]');
+            return !!(box && box.checked);
+        }
+
+        setOpSerialNone(checked) {
+            const box = this.form?.querySelector('[name="op_serial_none"]');
+            if (!box) return;
+            box.checked = !!checked;
+            this.applyOpSerialNoneRule(false);
+        }
+
+        applyOpSerialNoneRule(userChanged) {
+            const input = this.form?.querySelector('[name="op_serial_number"]');
+            if (!input) return;
+            const none = this.opSerialNoneChecked();
+            const isSystemSerial = /^(?!0{6})0[0-9]{5}$/.test(String(input.value || '').trim());
+            input.readOnly = none;
+            input.classList.toggle('bg-gray-100', none);
+            input.classList.toggle('cursor-not-allowed', none);
+            input.placeholder = none ? 'Generated by the system on save' : 'Enter OP serial number';
+            input.required = !none && this.typeColumn() === 'opType';
+            if (userChanged && ((none && !isSystemSerial) || (!none && isSystemSerial))) {
+                this.setState('opSerialNumber', '', { silent: true });
+                this.syncModelElement('opSerialNumber', '');
+            }
+            // The preview line(s) under the box: instrument_section.blade.php owns them.
+            if (typeof window.praRefreshOpSerialPreviews === 'function') window.praRefreshOpSerialPreviews();
+        }
+
+        bindOpSerialNone() {
+            const box = this.form?.querySelector('[name="op_serial_none"]');
+            if (!box || box.dataset.bound) return;
+            box.dataset.bound = '1';
+            box.addEventListener('change', async () => {
+                // Ticking asks Yes / No first; No leaves the box unticked and free to type in.
+                if (box.checked && window.KlaesOpSerialNone && !(await window.KlaesOpSerialNone.confirm())) {
+                    box.checked = false;
+                    this.applyOpSerialNoneRule(false);
+                    this.form?.querySelector('[name="op_serial_number"]')?.focus();
+                    return;
+                }
+                this.applyOpSerialNoneRule(true);
+            });
         }
 
         /** The 44 authority names, read off the picker so this file holds no second copy. */
@@ -774,7 +929,12 @@
          */
         applyInstrumentCatalogRules() {
             const entry = this.catalogEntry();
-            const types = (entry && entry.types) || [];
+            // LGA is offered as a permit's Source, not its Type (2026-10-15).
+            // An OP's Type also offers "Other", which asks for a "specify" box.
+            const isOpType = this.typeColumn() === 'opType';
+            const types = ((entry && entry.types) || []).filter((o) => !(
+                isOpType && String(o.label).trim().toUpperCase() === 'LGA'
+            )).concat(isOpType && entry ? [{ value: 'Other', label: 'Other' }] : []);
             const categories = (entry && entry.categories) || [];
 
             if (this.instrumentTypeGroup) {
@@ -962,13 +1122,17 @@
                     this.updateTripartiteControls();
                     break;
                 case 'opType':
+                case 'opSource':
+                case 'opSourceMda':
                     this.syncModelElement(key, value);
+                    this.applySourceOtherRules();
                     this.applyLgaOpTypeRules();
                     break;
                 case 'typeValue':
                 case 'instrumentCategory':
                     this.syncModelElement(key, value);
                     this.applyInstrumentCatalogRules();
+                    this.applySourceOtherRules();
                     // The permit rules read opType, which the line above has just set.
                     this.applyLgaOpTypeRules();
                     break;
@@ -1000,6 +1164,9 @@
                 case 'deedsDate':
                 case 'deedsTime':
                 case 'opSerialNumber':
+                case 'opSourceOther':
+                case 'opTypeOther':
+                case 'subtypeOther':
                 case 'period':
                 case 'periodUnit':
                     this.syncModelElement(key, value);
@@ -1247,6 +1414,29 @@
             }
         }
 
+        /**
+         * TP No is required on an Occupancy Permit (OP) (user, 2026-11-05): the label reads "TP No *" and
+         * the "(optional)" tag goes. The save checks the shape too (PropertyRecordController, TpNumberKey).
+         * The tag is hidden with an inline style so applyFormMode's class toggling cannot bring it back.
+         */
+        applyTpRequired(isOp) {
+            this.tpRequired = !!isOp;
+            const input = this.form?.querySelector('#tp_no_prop');
+            const label = this.form?.querySelector('label[for="tp_no_prop"]');
+            if (!input || !label) return;
+            label.querySelector('[data-role="tp-required-star"]')?.classList.toggle('hidden', !isOp);
+            const optional = label.querySelector('[data-role="tp-optional"]');
+            if (optional) optional.style.display = isOp ? 'none' : '';
+            input.required = !!isOp;
+            if (isOp) {
+                input.setAttribute('placeholder', 'Enter TP number, e.g. TP/KN/215M');
+            } else {
+                const indexMode = this.modelElements?.get?.('formMode')?.value === 'index';
+                const placeholder = (indexMode && input.dataset.indexPlaceholder) || input.dataset.placeholderDefault || 'Enter TP number (optional)';
+                input.setAttribute('placeholder', placeholder);
+            }
+        }
+
         applyFormMode(mode) {
             const normalizedMode = mode === 'index' ? 'index' : 'property';
             if (this.modelElements.has('formMode')) {
@@ -1276,6 +1466,8 @@
                     element.removeAttribute('placeholder');
                 }
             });
+            // The mode reset the TP No placeholder; an OP keeps its own.
+            if (this.tpRequired) this.applyTpRequired(true);
 
             const titleElement = this.dialog ? this.dialog.querySelector('#form-title') : null;
             if (titleElement) {
@@ -1387,6 +1579,7 @@
             if (this.opFieldsWrapper) {
                 this.opFieldsWrapper.classList.toggle('hidden', !isOpTransaction);
             }
+            this.applyTpRequired(isOpTransaction);
 
             // Deed of Purchase carries what was paid. Matched on "deed of
             // purchase" rather than the full configured name so the legacy
@@ -1415,22 +1608,34 @@
 
             const opSerialInput = this.form?.querySelector('[name="op_serial_number"]');
             if (opSerialInput) {
-                opSerialInput.required = isOpTransaction;
+                // Not required while "This OP has no serial number" is ticked: the system generates it.
+                opSerialInput.required = isOpTransaction && !this.opSerialNoneChecked();
                 opSerialInput.pattern = '[1-9][0-9]*';
                 opSerialInput.maxLength = 100;
+            }
+            const opSourceInput = this.form?.querySelector('[name="op_source"]');
+            if (opSourceInput) {
+                opSourceInput.required = isOpTransaction;
             }
             if (!isOpTransaction) {
                 this.setState('opType', '', { silent: true });
                 this.syncModelElement('opType', '');
+                this.setState('opSource', '', { silent: true });
+                this.syncModelElement('opSource', '');
+                this.setState('opSourceMda', '', { silent: true });
+                this.syncModelElement('opSourceMda', '');
+                this.applySourceOtherRules();
                 this.setState('typeValue', '', { silent: true });
                 this.syncModelElement('typeValue', '');
                 this.setState('opSerialNumber', '', { silent: true });
+                this.setOpSerialNone(false);
                 this.syncModelElement('opSerialNumber', '');
             }
 
             // Runs for both branches: applies the LGA rules when the row is an LGA permit and
             // undoes the 0/0/0 stamp when the type has just moved away from one.
             this.applyInstrumentCatalogRules();
+            this.applySourceOtherRules();
             this.applyLgaOpTypeRules();
 
             if (this.cofoFieldsWrapper) {
@@ -2503,7 +2708,28 @@
                 }
             });
             this.prefillFormFromRecord(normalized);
-            this.setState('typeValue', first(record.type_value, record.op_type, record.cofo_type, record.instrument_subtype));
+            // A permit saved with Type LGA (before 2026-10-15) reopens as Source = LGA with
+            // a blank Type; saving it moves the value over.
+            let loadedTypeValue = first(record.type_value, record.op_type, record.cofo_type, record.instrument_subtype);
+            let loadedOpSource = first(record.op_source);
+            if (this.typeColumn() === 'opType'
+                && String(loadedTypeValue).trim().toUpperCase().replace(/^OP\s+/, '') === 'LGA') {
+                loadedOpSource = loadedOpSource || 'LGA';
+                loadedTypeValue = '';
+            }
+            this.setState('opSource', loadedOpSource);
+            // Kano MDAs keeps its MDA in op_source_other: a listed name reopens on the MDA
+            // select, an unlisted one as MDA Other with its text in the specify box.
+            // After opSource: the box is only enabled (and kept) once Source is Other.
+            this.applyLoadedOpSource(loadedOpSource, first(record.op_source_other));
+            this.setState('typeValue', loadedTypeValue);
+            // After typeValue: the box is only enabled (and kept) once Type is Other.
+            this.setState('opTypeOther', first(record.op_type_other));
+            this.setState('subtypeOther', first(record.instrument_subtype_other));
+            this.syncModelElement('subtypeOther', first(record.instrument_subtype_other));
+            // A system-generated serial reopens with the box ticked and the serial greyed out.
+            this.setOpSerialNone(String(record.op_serial_generated ?? '') === '1' || record.op_serial_generated === true);
+            this.syncModelElement('opTypeOther', first(record.op_type_other));
             this.setState('instrumentCategory', record.instrument_category || '');
             // Instrument rules set default parties; the saved record takes precedence on edit.
             for (const key of ['firstParty', 'secondParty', 'thirdParty', 'fourthParty']) {
@@ -2562,6 +2788,10 @@
                 'deeds_date': 'deedsDate',
                 'deeds_time': 'deedsTime',
                 'op_type': 'opType',
+                'op_source': 'opSource',
+                'op_source_other': 'opSourceOther',
+                'op_type_other': 'opTypeOther',
+                'instrument_subtype_other': 'subtypeOther',
                 'instrument_subtype': 'instrumentSubtype',
                 'instrument_category': 'instrumentCategory',
                 'op_serial_number': 'opSerialNumber',
@@ -2606,6 +2836,30 @@
                 if (primary) this.setState('firstParty', primary);
                 if (secondary) this.setState('secondParty', secondary);
             }
+
+            if (record.op_source !== undefined && record.op_source !== null) {
+                this.applyLoadedOpSource(record.op_source, record.op_source_other);
+            }
+        }
+
+        /**
+         * A saved Source and its op_source_other. Kano MDAs keeps the MDA there: a listed
+         * name reopens on the MDA select, an unlisted one as MDA Other with its text in
+         * the specify box. Runs after opSource is set, so the boxes are already enabled.
+         */
+        applyLoadedOpSource(source, stored) {
+            let other = stored == null ? '' : String(stored);
+            if (normalizeText(source) === 'Kano MDAs') {
+                const mdaSelect = this.form?.querySelector('[name="op_source_mda"]');
+                const listed = !!(mdaSelect && Array.from(mdaSelect.options)
+                    .some((o) => o.value && o.value !== 'Other' && o.value === other));
+                const mdaValue = other ? (listed ? other : 'Other') : '';
+                this.setState('opSourceMda', mdaValue);
+                this.syncModelElement('opSourceMda', mdaValue);
+                if (listed) other = '';
+            }
+            this.setState('opSourceOther', other);
+            this.syncModelElement('opSourceOther', other);
         }
 
         prefillPropertyDetailsFromRecord(record) {

@@ -28,7 +28,11 @@ class DcivFileNo extends Model
         'purpose_id',
         'is_deleted',
         'related_fileno',
-        'dciv_reason'
+        'dciv_reason',
+        // Free-text attribute, not the serial_number in the file number
+        'dciv_serial_no',
+        // auto | manual | indexing - only 'auto' (and legacy NULL) shows as COMMISSIONED
+        'origin',
     ];
 
     protected $casts = [

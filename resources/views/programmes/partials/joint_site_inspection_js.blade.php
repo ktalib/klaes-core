@@ -175,6 +175,102 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
+    // --- Conversion File Number dropdown -------------------------------------------
+    // Conversion JSIs pick their file from a searchable list of CON- files from File
+    // Indexing (no global selector). The pick fills the hidden file_number field.
+    const conversionFileOptionsUrl = '{{ route('physical-planning.conversion.jsi.file-options') }}';
+
+    function initConversionFileSelect() {
+        const select = window.jQuery ? jQuery('#jsiConversionFileSelect') : null;
+        if (!select || !select.length || typeof select.select2 !== 'function') return null;
+        if (select.data('select2')) return select;
+
+        select.select2({
+            width: '100%',
+            placeholder: select.data('placeholder') || 'Search Conversion (CON-) file number',
+            allowClear: true,
+            dropdownParent: jQuery('#jsiConversionFileWrapper'),
+            minimumInputLength: 0,
+            ajax: {
+                url: conversionFileOptionsUrl,
+                dataType: 'json',
+                delay: 250,
+                data: params => ({ q: params.term || '', page: params.page || 1 }),
+                processResults: data => data,
+            },
+            templateResult: item => {
+                if (!item.id || !item.file_title) return item.text;
+                const wrap = document.createElement('div');
+                const no = document.createElement('div');
+                no.className = 'font-semibold text-xs';
+                no.textContent = item.text;
+                const title = document.createElement('div');
+                title.className = 'text-[11px] text-gray-500';
+                title.textContent = item.file_title;
+                wrap.append(no, title);
+                return wrap;
+            },
+        });
+
+        select.on('select2:select', e => applyConversionFilePick(e.params.data || {}));
+        select.on('select2:clear', () => applyConversionFilePick(null));
+        return select;
+    }
+
+    // Fill the form from the picked file; a new pick (or a clear) replaces the previous file's values.
+    function applyConversionFilePick(file) {
+        const fileNumber = file && file.id ? String(file.id).toUpperCase() : '';
+
+        const fileNumberField = document.getElementById('jointInspectionFileNumber');
+        if (fileNumberField) {
+            fileNumberField.value = fileNumber;
+            fileNumberField.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        jsiContext.fileNumber = fileNumber;
+
+        const modalAppField = document.getElementById('modal_application_id');
+        if (modalAppField) {
+            modalAppField.value = file && file.application_id ? String(file.application_id) : '';
+            currentApplicationId = modalAppField.value;
+            window.currentApplicationId = currentApplicationId;
+        }
+
+        const applicantField = document.getElementById('jointInspectionApplicant');
+        if (applicantField) {
+            applicantField.value = file && file.file_title ? toTitleCase(file.file_title) : '';
+        }
+
+        const lknField = document.getElementById('jointInspectionLkn');
+        if (lknField) {
+            lknField.value = file && file.lpkn_no ? file.lpkn_no : '';
+        }
+
+        const stateField = document.getElementById('locationState');
+        setAddressComponents('location', {
+            plot_number: file ? (file.plot_number || '') : '',
+            district: file ? (file.district || '') : '',
+            lga: file ? (file.lga || '') : '',
+            state: stateField ? stateField.value : '',
+        });
+    }
+
+    // Show the current file_number value in the dropdown (modal open / existing report).
+    function syncConversionFileSelect() {
+        if (!jsiContext.isConversion) return;
+        const select = initConversionFileSelect();
+        if (!select) return;
+        const value = (document.getElementById('jointInspectionFileNumber')?.value || '').trim().toUpperCase();
+        select.empty();
+        if (value) {
+            select.append(new Option(value, value, true, true));
+        }
+        // A saved report keeps its file (the save refuses a different application).
+        let savedReport = false;
+        try { savedReport = Boolean(jsiWorkflowState && jsiWorkflowState.recordId); } catch (e) { savedReport = false; }
+        select.prop('disabled', savedReport && value !== '');
+        select.trigger('change.select2');
+    }
+
     function toggleConversionUi(isConversion) {
         const conversionSection = document.getElementById('conversionFieldsSection');
         const sectionsCountGroup = document.getElementById('sectionsCountGroup');
@@ -220,13 +316,19 @@ document.addEventListener('DOMContentLoaded', function() {
         const fileNumberHint = document.getElementById('jsiFileNumberHint');
         const fileNumberField = document.getElementById('jointInspectionFileNumber');
 
+        // Conversion: the text field + Select button give way to the CON- dropdown.
         if (selectFileBtn) {
-            selectFileBtn.classList.toggle('hidden', !isConversion);
+            selectFileBtn.classList.add('hidden');
+        }
+        document.getElementById('jsiFileNumberRow')?.classList.toggle('hidden', isConversion);
+        document.getElementById('jsiConversionFileWrapper')?.classList.toggle('hidden', !isConversion);
+        if (isConversion) {
+            syncConversionFileSelect();
         }
 
         if (fileNumberHint) {
             fileNumberHint.textContent = isConversion
-                ? 'Use the Select button to pick a file number.'
+                ? 'Search and pick a Conversion (CON-) file. The list comes from File Indexing.'
                 : 'File number is locked to the current application.';
         }
 
@@ -357,6 +459,15 @@ document.addEventListener('DOMContentLoaded', function() {
         return { valid: true, raw, values: [] };
     }
 
+    // The extension's measurement (see syncExtensionVisibility).
+    const EXTENSION_MEASUREMENT_CONFIG = {
+        inputId: 'extensionMeasurementInput',
+        lengthId: 'extensionSiteLength',
+        widthId: 'extensionSiteWidth',
+        areaId: 'extensionSiteArea',
+        label: 'Extension site measurement',
+    };
+
     function syncAllSiteMeasurementFields(options = {}) {
         const configs = [
             {
@@ -366,6 +477,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 areaId: 'existingSiteArea',
                 label: 'Existing site measurement',
             },
+            EXTENSION_MEASUREMENT_CONFIG,
             {
                 inputId: 'recommendedMeasurementInput',
                 lengthId: 'recommendedSiteLength',
@@ -419,6 +531,31 @@ document.addEventListener('DOMContentLoaded', function() {
             || isNeedForEiaMetaDescription(description)
             || isConversionPurposeLutMetaDescription(description)
             || isConversionReservationMetaDescription(description);
+    }
+
+    // Extension (user, 2026-11-18): Yes shows the extension's measurement and area (both required);
+    // No hides, disables and clears them, so nothing is sent.
+    function syncExtensionVisibility() {
+        const selected = document.querySelector('input[name="has_extension"]:checked');
+        const wrapper = document.getElementById('extensionMeasurementWrapper');
+        if (!wrapper) {
+            return;
+        }
+        const isYes = !!selected && selected.value === '1';
+        wrapper.classList.toggle('hidden', !isYes);
+        ['extensionMeasurementInput', 'extensionSiteLength', 'extensionSiteWidth', 'extensionSiteArea'].forEach(id => {
+            const field = document.getElementById(id);
+            if (!field) {
+                return;
+            }
+            field.disabled = !isYes;
+            if (id === 'extensionMeasurementInput' || id === 'extensionSiteArea') {
+                field.required = isYes;
+            }
+            if (!isYes) {
+                field.value = '';
+            }
+        });
     }
 
     function syncReservationVisibility() {
@@ -622,9 +759,10 @@ document.addEventListener('DOMContentLoaded', function() {
         const roadCategoryOption = roadCategoryField ? String(roadCategoryField.value || '').trim() : '';
         const observedRoadCategory = roadCategoryOtherField ? String(roadCategoryOtherField.value || '').trim() : '';
         const roadCategory = observedRoadCategory || roadCategoryOption;
-        const existingReservation = existingReservationField ? String(existingReservationField.value || '').trim() : '';
-        const recommendedReservation = recommendedReservationField ? String(recommendedReservationField.value || '').trim() : '';
-        const recommendedCommentStatus = recommendedCommentStatusField ? String(recommendedCommentStatusField.value || '').trim() : '';
+        const existingReservation = existingReservationField ? normalizeSpecifiedText(existingReservationField.value) : '';
+        const recommendedReservationOption = recommendedReservationField ? String(recommendedReservationField.value || '').trim() : '';
+        const recommendedReservation = getSpecifiedSelectValue('conversionRecommendedReservation');
+        const recommendedCommentStatus = recommendedCommentStatusField ? getSpecifiedSelectValue('recommendedCommentStatus') : '';
         const howManyMeters = howManyMetersField ? String(howManyMetersField.value || '').trim() : '';
 
         return {
@@ -636,6 +774,7 @@ document.addEventListener('DOMContentLoaded', function() {
             right_of_way: existingReservation,
             right_of_way_other: recommendedReservation,
             recommended_reservation: recommendedReservation,
+            recommended_reservation_option: recommendedReservationOption,
             recommended_comment_status: recommendedCommentStatus,
             how_many_meters: howManyMeters
         };
@@ -654,6 +793,7 @@ document.addEventListener('DOMContentLoaded', function() {
             right_of_way: payload.right_of_way || '',
             right_of_way_other: payload.right_of_way_other || '',
             recommended_reservation: payload.recommended_reservation || '',
+            recommended_reservation_option: payload.recommended_reservation_option || '',
             recommended_comment_status: payload.recommended_comment_status || '',
             how_many_meters: payload.how_many_meters || ''
         };
@@ -703,6 +843,123 @@ document.addEventListener('DOMContentLoaded', function() {
     function isPurposeOtherOption(value) {
         const normalized = String(value || '').trim().toUpperCase();
         return normalized === 'OTHER' || normalized === 'OTHERS';
+    }
+
+    // Dropdowns where picking "Other" opens a required "Specify" box; the typed text is what gets saved.
+    const JSI_SPECIFY_FIELDS = {
+        conversionRecommendedReservation: { wrapperId: 'conversionRecommendedReservationOtherWrapper', inputId: 'conversionRecommendedReservationOther', label: 'recommended reservation' },
+        jointInspectionPrevailingLandUse: { wrapperId: 'jointInspectionPrevailingLandUseOtherWrapper', inputId: 'jointInspectionPrevailingLandUseOther', label: 'prevailing land use' },
+        jointInspectionAppliedLandUse: { wrapperId: 'jointInspectionAppliedLandUseOtherWrapper', inputId: 'jointInspectionAppliedLandUseOther', label: 'applied land use' },
+        conversionPurpose: { wrapperId: 'conversionPurposeOtherWrapper', inputId: 'conversionPurposeOther', label: 'service' },
+        recommendedCommentStatus: { wrapperId: 'recommendedCommentStatusOtherWrapper', inputId: 'recommendedCommentStatusOther', label: 'comment' },
+        jointInspectionCompliance: { wrapperId: 'jointInspectionComplianceOtherWrapper', inputId: 'jointInspectionComplianceOther', label: 'compliance status' }
+    };
+
+    function normalizeSpecifiedText(value) {
+        return String(value || '').replace(/\s+/g, ' ').trim();
+    }
+
+    function ensureSelectOtherOption(select) {
+        if (!select) {
+            return null;
+        }
+
+        const existing = Array.from(select.options || []).find(option => isPurposeOtherOption(option.value));
+        if (existing) {
+            return existing;
+        }
+
+        const otherOption = new Option('Other', 'Other');
+        select.add(otherOption);
+        return otherOption;
+    }
+
+    function syncSpecifyField(selectId) {
+        const config = JSI_SPECIFY_FIELDS[selectId];
+        const select = document.getElementById(selectId);
+        const wrapper = config ? document.getElementById(config.wrapperId) : null;
+        const input = config ? document.getElementById(config.inputId) : null;
+        if (!select || !wrapper || !input) {
+            return;
+        }
+
+        const showSpecify = isPurposeOtherOption(select.value);
+        wrapper.classList.toggle('hidden', !showSpecify);
+        input.disabled = !showSpecify;
+        if (!showSpecify) {
+            input.value = '';
+        }
+    }
+
+    function syncAllSpecifyFields() {
+        Object.keys(JSI_SPECIFY_FIELDS).forEach(selectId => {
+            ensureSelectOtherOption(document.getElementById(selectId));
+            syncSpecifyField(selectId);
+        });
+    }
+
+    // Value to save: the typed text when "Other" is picked, otherwise the picked option.
+    function getSpecifiedSelectValue(selectId) {
+        const config = JSI_SPECIFY_FIELDS[selectId];
+        const select = document.getElementById(selectId);
+        if (!select) {
+            return '';
+        }
+
+        const selected = String(select.value || '').trim();
+        if (!isPurposeOtherOption(selected)) {
+            return selected;
+        }
+
+        const input = config ? document.getElementById(config.inputId) : null;
+        return input ? normalizeSpecifiedText(input.value) : '';
+    }
+
+    // Show a saved value: pick the matching option, or "Other" with the saved text in the Specify box.
+    function applySpecifiedSelectValue(selectId, rawValue, knownOptions = []) {
+        const config = JSI_SPECIFY_FIELDS[selectId];
+        const select = document.getElementById(selectId);
+        if (!select) {
+            return;
+        }
+
+        const otherOption = ensureSelectOtherOption(select);
+        const input = config ? document.getElementById(config.inputId) : null;
+        const value = String(rawValue || '').trim();
+        const key = value.toLowerCase();
+
+        let typedText = '';
+        if (value === '') {
+            select.value = '';
+        } else if (isPurposeOtherOption(value)) {
+            select.value = otherOption.value;
+        } else {
+            let match = Array.from(select.options || []).find(option =>
+                option.value !== '' && String(option.value).trim().toLowerCase() === key
+            );
+
+            if (!match) {
+                const known = (knownOptions || []).find(option =>
+                    String(option && option.value ? option.value : '').trim().toLowerCase() === key
+                );
+                if (known) {
+                    match = new Option(known.label || known.value, known.value);
+                    select.insertBefore(match, otherOption);
+                }
+            }
+
+            if (match) {
+                select.value = match.value;
+            } else {
+                select.value = otherOption.value;
+                typedText = value;
+            }
+        }
+
+        syncSpecifyField(selectId);
+        if (input && isPurposeOtherOption(select.value)) {
+            input.value = typedText;
+        }
     }
 
     function hasSelectOption(select, value) {
@@ -799,7 +1056,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
 
         const selectedValue = String(prevailingSelect.value || '').trim();
-        if (!selectedValue) {
+        if (!selectedValue || isPurposeOtherOption(selectedValue)) {
             return '';
         }
 
@@ -821,18 +1078,23 @@ document.addEventListener('DOMContentLoaded', function() {
         });
 
         appliedSelect.innerHTML = markup.join('');
+        const appliedOtherOption = ensureSelectOtherOption(appliedSelect);
 
         if (!preservedValue) {
+            syncSpecifyField('jointInspectionAppliedLandUse');
             return;
         }
 
-        if (filteredOptions.some(option => option.value === preservedValue)) {
+        if (isPurposeOtherOption(preservedValue)) {
+            appliedSelect.value = appliedOtherOption.value;
+        } else if (filteredOptions.some(option => option.value === preservedValue)) {
             appliedSelect.value = preservedValue;
-            return;
+        } else {
+            const fallback = filteredOptions.find(option => normalizeLandUseKey(option.value || option.label) === normalizeLandUseKey(preservedValue));
+            appliedSelect.value = fallback ? fallback.value : '';
         }
 
-        const fallback = filteredOptions.find(option => normalizeLandUseKey(option.value || option.label) === normalizeLandUseKey(preservedValue));
-        appliedSelect.value = fallback ? fallback.value : '';
+        syncSpecifyField('jointInspectionAppliedLandUse');
     }
 
     function getSelectedPrevailingDetailedLandUseId() {
@@ -1082,15 +1344,15 @@ document.addEventListener('DOMContentLoaded', function() {
         }
 
         if (recommendedReservationField) {
-            recommendedReservationField.value = detail.recommended_reservation
+            applySpecifiedSelectValue('conversionRecommendedReservation', detail.recommended_reservation
                 ? String(detail.recommended_reservation)
-                : (detail.right_of_way_other ? String(detail.right_of_way_other) : '');
+                : (detail.right_of_way_other ? String(detail.right_of_way_other) : ''));
         }
 
         if (recommendedCommentStatusField) {
-            recommendedCommentStatusField.value = detail.recommended_comment_status
+            applySpecifiedSelectValue('recommendedCommentStatus', detail.recommended_comment_status
                 ? String(detail.recommended_comment_status)
-                : '';
+                : '');
         }
 
         if (howManyMetersField) {
@@ -1157,21 +1419,15 @@ document.addEventListener('DOMContentLoaded', function() {
         }
 
         if (existingReservationField) {
-            const matchedExisting = Array.from(existingReservationField.options || []).find(option =>
-                String(option.value || '').trim().toLowerCase() === existingReservation.toLowerCase()
-            );
-            existingReservationField.value = matchedExisting ? matchedExisting.value : '';
+            existingReservationField.value = existingReservation;
         }
 
         if (recommendedReservationField) {
-            const matchedRecommended = Array.from(recommendedReservationField.options || []).find(option =>
-                String(option.value || '').trim().toLowerCase() === recommendedReservation.toLowerCase()
-            );
-            recommendedReservationField.value = matchedRecommended ? matchedRecommended.value : '';
+            applySpecifiedSelectValue('conversionRecommendedReservation', recommendedReservation);
         }
 
         if (recommendedCommentStatusField) {
-            recommendedCommentStatusField.value = recommendedCommentStatus;
+            applySpecifiedSelectValue('recommendedCommentStatus', recommendedCommentStatus);
         }
 
         if (howManyMetersField) {
@@ -2406,17 +2662,36 @@ document.addEventListener('DOMContentLoaded', function() {
         const prevailingSelect = document.getElementById('jointInspectionPrevailingLandUse');
         if (prevailingSelect && prevailingSelect.value.trim() === '') {
             pushError(prevailingSelect, 'Select the prevailing land use.');
+        } else if (prevailingSelect && isPurposeOtherOption(prevailingSelect.value)
+            && getSpecifiedSelectValue('jointInspectionPrevailingLandUse') === '') {
+            pushError(document.getElementById('jointInspectionPrevailingLandUseOther'), 'Please specify the prevailing land use.');
         }
 
         const appliedSelect = document.getElementById('jointInspectionAppliedLandUse');
         if (appliedSelect && appliedSelect.value.trim() === '') {
             pushError(appliedSelect, 'Select the applied land use.');
+        } else if (appliedSelect && isPurposeOtherOption(appliedSelect.value)
+            && getSpecifiedSelectValue('jointInspectionAppliedLandUse') === '') {
+            pushError(document.getElementById('jointInspectionAppliedLandUseOther'), 'Please specify the applied land use.');
         }
 
         const complianceSelect = document.getElementById('jointInspectionCompliance');
         if (complianceSelect && complianceSelect.value.trim() === '') {
             pushError(complianceSelect, 'Select the compliance status.');
         }
+
+        const conversionReservationYes = document.querySelector('input[name="reservation_required"]:checked')?.value === '1';
+        [
+            'jointInspectionCompliance',
+            ...(isConversion ? ['conversionPurpose'] : []),
+            ...(isConversion && conversionReservationYes ? ['recommendedCommentStatus'] : [])
+        ].forEach(selectId => {
+            const select = document.getElementById(selectId);
+            const config = JSI_SPECIFY_FIELDS[selectId];
+            if (select && config && isPurposeOtherOption(select.value) && getSpecifiedSelectValue(selectId) === '') {
+                pushError(document.getElementById(config.inputId), `Please specify the ${config.label}.`);
+            }
+        });
 
         const boundarySegments = context.boundarySegments || {};
         const boundaryValues = Object.values(boundarySegments)
@@ -2516,6 +2791,18 @@ document.addEventListener('DOMContentLoaded', function() {
             requireRadio('accessibility', 'Accessibility');
             requireRadio('adequate_size_requirement', 'Adequate size requirement');
             requireRadio('land_traversing_utility', 'Land traversing utility');
+            requireRadio('has_extension', 'Extension (Yes or No)');
+
+            if (document.querySelector('input[name="has_extension"]:checked')?.value === '1') {
+                const extensionInput = document.getElementById('extensionMeasurementInput');
+                const extensionArea = document.getElementById('extensionSiteArea');
+                if (extensionInput && extensionInput.value.trim() === '') {
+                    pushError(extensionInput, 'Extension site measurement is required when there is an extension.');
+                }
+                if (extensionArea && extensionArea.value.trim() === '') {
+                    pushError(extensionArea, 'Extension area covered is required when there is an extension.');
+                }
+            }
 
             const numericField = (id, label) => {
                 const field = document.getElementById(id);
@@ -2531,6 +2818,7 @@ document.addEventListener('DOMContentLoaded', function() {
             };
 
             numericField('existingSiteArea', 'Existing area covered');
+            numericField('extensionSiteArea', 'Extension area covered');
             numericField('recommendedSiteArea', 'Recommended area covered');
 
             const siteMeasurementSync = syncAllSiteMeasurementFields({ autoFillArea: false });
@@ -2566,6 +2854,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
                 if (recommendedReservationField && recommendedReservationField.value.trim() === '') {
                     pushError(recommendedReservationField, 'Recommended reservation is required when reservation is Yes.');
+                }
+
+                if (recommendedReservationField && isPurposeOtherOption(recommendedReservationField.value)
+                    && getSpecifiedSelectValue('conversionRecommendedReservation') === '') {
+                    pushError(document.getElementById('conversionRecommendedReservationOther'), 'Please specify the recommended reservation.');
                 }
 
                 if (recommendedReservationField && ['Recommended', 'Comment', 'Recommended Comment'].includes(String(recommendedReservationField.value || '').trim())) {
@@ -2749,6 +3042,7 @@ document.addEventListener('DOMContentLoaded', function() {
         // Reset form and clear previous data before loading new data
         if (jointInspectionForm && options.preserveValues !== true) {
             jointInspectionForm.reset();
+            syncAllSpecifyFields();
             resetFieldValidationState();
             unlockPrefilledFields();
             enforcePageStepOneLocks();
@@ -2780,6 +3074,7 @@ document.addEventListener('DOMContentLoaded', function() {
         if (fileNumberField) {
             fileNumberField.value = normalizedFileNumber || '';
         }
+        syncConversionFileSelect();
 
         // Hide shared areas section
         const sharedAreasSection = document.getElementById('sharedAreasSection');
@@ -2833,6 +3128,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         if (jointInspectionForm && options.preserveValues !== true) {
             jointInspectionForm.reset();
+            syncAllSpecifyFields();
             resetFieldValidationState();
             unlockPrefilledFields();
         }
@@ -2915,6 +3211,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         fileNumberField.value = String(fileNumber).toUpperCase();
                     }
                     lockFieldIfValue(fileNumberField);
+                    syncConversionFileSelect();
                 }
 
                 // Set applicant name from owner_name if available
@@ -3370,7 +3667,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         const purposeField = document.getElementById('conversionPurpose');
         if (purposeField && typeof report.purpose !== 'undefined') {
-            purposeField.value = report.purpose || '';
+            applySpecifiedSelectValue('conversionPurpose', report.purpose || '');
             syncPrivateLayoutVisibility();
         }
 
@@ -3394,9 +3691,12 @@ document.addEventListener('DOMContentLoaded', function() {
         applyRadioValue('accessibility', report.accessibility);
         applyRadioValue('adequate_size_requirement', report.adequate_size_requirement);
         applyRadioValue('land_traversing_utility', report.land_traversing_utility);
+        applyRadioValue('has_extension', report.has_extension);
+        syncExtensionVisibility();
 
         const numericFieldMappings = [
             { id: 'existingSiteArea', key: 'existing_site_area' },
+            { id: 'extensionSiteArea', key: 'extension_site_area' },
             { id: 'recommendedSiteArea', key: 'recommended_site_area' },
         ];
 
@@ -3414,6 +3714,7 @@ document.addEventListener('DOMContentLoaded', function() {
         });
 
         populateSiteMeasurementInput('existingMeasurementInput', report.existing_site_length, report.existing_site_width);
+        populateSiteMeasurementInput('extensionMeasurementInput', report.extension_site_length, report.extension_site_width);
         populateSiteMeasurementInput('recommendedMeasurementInput', report.recommended_site_length, report.recommended_site_width);
         syncAllSiteMeasurementFields({ autoFillArea: false });
 
@@ -3580,6 +3881,20 @@ document.addEventListener('DOMContentLoaded', function() {
             applyConversionReservationFromReport(report);
             resetMeasurementEntriesUI();
         }
+
+        if ('prevailing_land_use' in report) {
+            applySpecifiedSelectValue('jointInspectionPrevailingLandUse', report.prevailing_land_use);
+            populateAppliedLandUseByDetailedLandUse();
+        }
+        if ('applied_land_use' in report) {
+            applySpecifiedSelectValue('jointInspectionAppliedLandUse', report.applied_land_use, getAppliedLandUseOptionSource());
+        }
+        if (report.compliance_status) {
+            applySpecifiedSelectValue('jointInspectionCompliance', report.compliance_status);
+        }
+        syncAllSpecifyFields();
+
+        syncConversionFileSelect();
     }
 
     function hydrateJointInspectionFromSavedReport(savedReport) {
@@ -3650,6 +3965,13 @@ document.addEventListener('DOMContentLoaded', function() {
         prevailingLandUseSelect.addEventListener('change', populateAppliedLandUseByDetailedLandUse);
     }
 
+    Object.keys(JSI_SPECIFY_FIELDS).forEach(selectId => {
+        const specifySelect = document.getElementById(selectId);
+        if (specifySelect) {
+            specifySelect.addEventListener('change', () => syncSpecifyField(selectId));
+        }
+    });
+
     const conversionPurposeLutSelect = document.getElementById('conversionPurposeLut');
     if (conversionPurposeLutSelect) {
         conversionPurposeLutSelect.addEventListener('change', syncConversionPurposeOtherVisibility);
@@ -3669,6 +3991,15 @@ document.addEventListener('DOMContentLoaded', function() {
     document.querySelectorAll('input[name="reservation_required"]').forEach(radio => {
         radio.addEventListener('change', syncReservationVisibility);
     });
+
+    document.querySelectorAll('input[name="has_extension"]').forEach(radio => {
+        radio.addEventListener('change', syncExtensionVisibility);
+    });
+    // Two dimensions (e.g. 20x30) fill an empty extension area; a form reset hides the block again.
+    document.getElementById('extensionMeasurementInput')?.addEventListener('blur', () => syncSiteMeasurementField(EXTENSION_MEASUREMENT_CONFIG));
+    if (jointInspectionForm) {
+        jointInspectionForm.addEventListener('reset', () => setTimeout(syncExtensionVisibility, 0));
+    }
 
     document.querySelectorAll('input[name="non_conversion_reservation_required"]').forEach(radio => {
         radio.addEventListener('change', syncNonConversionReservationVisibility);
@@ -3694,6 +4025,7 @@ document.addEventListener('DOMContentLoaded', function() {
     syncRoadCategoryOtherVisibility();
     syncRightOfWayOtherVisibility();
     populateAppliedLandUseByDetailedLandUse();
+    syncAllSpecifyFields();
     syncNonConversionReservationVisibility();
     syncNonConversionReservationOtherVisibility();
     syncConversionPurposeByDetailedLandUse();
@@ -3754,6 +4086,10 @@ document.addEventListener('DOMContentLoaded', function() {
         syncAllSiteMeasurementFields();
 
         const formData = new FormData(jointInspectionForm);
+        formData.set('prevailing_land_use', getSpecifiedSelectValue('jointInspectionPrevailingLandUse'));
+        formData.set('applied_land_use', getSpecifiedSelectValue('jointInspectionAppliedLandUse'));
+        formData.set('purpose', getSpecifiedSelectValue('conversionPurpose'));
+        formData.set('compliance_status', getSpecifiedSelectValue('jointInspectionCompliance'));
         const csrfTokenInput = jointInspectionForm.querySelector('input[name="_token"]');
 
         if (!csrfTokenInput) {
@@ -3952,6 +4288,45 @@ document.addEventListener('DOMContentLoaded', function() {
         return { formData, csrfToken: csrfTokenInput.value };
     }
 
+    // Plain-English reason for a failed save/generate/submit, instead of a bare "Server Error"
+    function describeJsiRequestFailure(status, data) {
+        const serverMessage = data && typeof data.message === 'string' ? data.message.trim() : '';
+        // Laravel's built-in texts mean nothing to staff; explain those by status instead
+        const genericServerText = /^(server error|the given data was invalid|csrf token mismatch|page expired|unauthenticated|this action is unauthorized|forbidden|not found|too many attempts|service unavailable)\.?$/i;
+
+        if (status === 422 && data && data.errors && typeof data.errors === 'object') {
+            const problems = Object.values(data.errors).flat().filter(Boolean);
+            if (problems.length) {
+                return 'The report was not saved. Please correct: ' + problems.slice(0, 5).join(' ')
+                    + (problems.length > 5 ? ` (and ${problems.length - 5} more)` : '');
+            }
+        }
+        if (serverMessage && !genericServerText.test(serverMessage)) {
+            return serverMessage;
+        }
+        switch (status) {
+            case 401:
+                return 'You have been signed out. Sign in again in another tab, then press Save again (your entries are still on this form).';
+            case 403:
+                return 'Your account is not allowed to save this report. Ask an administrator for Planning Recommendation access.';
+            case 404:
+                return 'The application for this report could not be found. Close the form, reload the page and open the file again.';
+            case 413:
+                return 'The report was not saved: the attached files are too large. Remove or shrink the attachments, then press Save again.';
+            case 419:
+                return 'Your session has expired. Reload the page (your entries on this form will be lost), sign in if asked, and enter the report again.';
+            case 429:
+                return 'Too many attempts in a short time. Wait a minute, then press Save again.';
+            case 502: case 503: case 504:
+                return 'The server is busy or restarting. Wait a minute, then press Save again.';
+        }
+        if (status >= 500) {
+            const when = new Date().toLocaleString();
+            return `The report was not saved because of a problem on the server (error ${status}, ${when}). Nothing you entered was stored. Send a screenshot of this message to ICT.`;
+        }
+        return `The report was not saved (error ${status}). Please try again, and send a screenshot to ICT if it keeps happening.`;
+    }
+
     // Shared function to submit form data
     function submitFormData(formData, csrfToken, action = 'save') {
         // Add action type to form data
@@ -3967,8 +4342,13 @@ document.addEventListener('DOMContentLoaded', function() {
             body: formData,
             headers: {
                 'X-Requested-With': 'XMLHttpRequest',
+                'Accept': 'application/json',
                 'X-CSRF-TOKEN': csrfToken
             }
+        })
+        .catch(networkError => {
+            console.error('JSI request did not reach the server:', networkError);
+            throw new Error('The report was not saved: the server could not be reached. Check your network connection, then press Save again.');
         })
         .then(async response => {
             let data;
@@ -3976,11 +4356,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 data = await response.json();
             } catch (parseError) {
                 console.error('Failed to parse response JSON:', parseError);
-                throw new Error('Received an unexpected response from the server.');
+                throw new Error(describeJsiRequestFailure(response.status, null));
             }
 
             if (!response.ok) {
-                throw new Error(data.message || 'An error occurred while processing the request.');
+                throw new Error(describeJsiRequestFailure(response.status, data));
             }
 
             if (!data.success) {
@@ -4362,6 +4742,11 @@ document.addEventListener('DOMContentLoaded', function() {
             window.GlobalFileNoModal.open({
                 targetFields: ['#jointInspectionFileNumber'],
                 autoPopulateGenericFields: false,
+                // Conversion JSI: Conversion (CON-) files only, all on the MLS tab.
+                allowedTabs: ['mls'],
+                initialTab: 'mls',
+                includePrefixes: ['CON-'],
+                includePrefixMessage: 'Only Conversion (CON-) file numbers can be used for a Conversion Joint Site Inspection Report.',
                 callback: function(data) {
                     if (!data || !data.fileNumber) return;
 

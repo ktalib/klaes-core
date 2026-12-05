@@ -200,6 +200,20 @@ Route::middleware(['auth', 'XSS'])->get('/file-search/scans', function () {
     return view('search.index');
 })->name('file-search.scans');
 
+// Preview of the next system-generated OP serial for "This OP has no serial number"
+// (PRA card, File Indexing OP section, Property Transaction card). Read-only: the real
+// number is assigned on save by App\Services\OpSerialGenerator.
+Route::middleware(['auth', 'XSS'])->get('/op-serial/next-preview', function () {
+    return response()->json(['next' => app(\App\Services\OpSerialGenerator::class)->peekNext()]);
+})->name('op-serial.next-preview');
+
+// Module Dashboards (KLAES sidebar outline, 2026-11-10): the "Dashboard" first under each module
+// that had none. Who may open one is App\Services\ModuleDashboards::canView.
+// Commented out for now (user, 2026-11-10); the sidebar links are commented out too.
+// Route::middleware(['auth', 'XSS'])->get('/module-dashboard/{module}', [\App\Http\Controllers\ModuleDashboardController::class, 'show'])
+//     ->where('module', implode('|', \App\Services\ModuleDashboards::keys()))
+//     ->name('module-dashboard.show');
+
 /*
 |--------------------------------------------------------------------------
 | Web Routes
@@ -248,6 +262,7 @@ Route::group(['prefix' => 'users', 'middleware' => ['auth', 'XSS']], function ()
     // Feeds the clickable creator/indexer cells. Declared here so it resolves
     // before the users/{id} resource wildcard.
     Route::get('/profile-card', [\App\Http\Controllers\UserController::class, 'profileCard'])->name('users.profile-card');
+    Route::get('/mlpp-department-unit-report', [UserController::class, 'mlppDepartmentUnitReport'])->name('users.mlpp-report');
     Route::get('/import-form', [\App\Http\Controllers\UserImportController::class, 'showImportForm'])->name('users.import.form');
     Route::get('/import-template', [\App\Http\Controllers\UserImportController::class, 'downloadTemplate'])->name('users.import.template');
     Route::get('/department-lookup', [\App\Http\Controllers\UserImportController::class, 'departmentLookupPdf'])->name('users.department.lookup-pdf');
@@ -259,6 +274,10 @@ Route::group(['prefix' => 'users', 'middleware' => ['auth', 'XSS']], function ()
     Route::delete('/{user}/profile-photo', [UserController::class, 'removeProfilePhoto'])->name('users.profile-photo.destroy');
     Route::patch('/{user}/suspend', [UserController::class, 'suspend'])->name('users.suspend');
     Route::patch('/{user}/unsuspend', [UserController::class, 'unsuspend'])->name('users.unsuspend');
+    // "Generate OTP" in the row action menu: a sign-in code the admin reads to the officer.
+    Route::post('/{user}/login-otp', [UserController::class, 'generateLoginOtp'])
+        ->middleware('throttle:20,1')
+        ->name('users.login-otp');
 });
 
 Route::resource('users', UserController::class)->middleware(
@@ -685,6 +704,17 @@ Route::group(['middleware' => ['auth'], 'prefix' => 'instrument_registration'], 
     Route::delete('delete/{id}', [InstrumentRegistrationController::class, 'destroy'])->name('instrument_registration.destroy');
 });
 
+// Master Delete + Move Registration for the Instrument Capture and Instrument
+// Registration tables (Supper Admin only, enforced in the controller).
+// {ref} = deed_reg_{id} | instr_capture_{id} | bare capture id.
+Route::middleware(['auth', 'XSS'])->prefix('instrument-master')->name('instrument_master.')
+    ->where(['ref' => '(deed_reg_|instr_capture_)?[0-9]+'])->group(function () {
+    Route::get('{ref}/delete-preview', [\App\Http\Controllers\InstrumentMasterActionsController::class, 'deletePreview'])->name('delete-preview');
+    Route::delete('{ref}/master-destroy', [\App\Http\Controllers\InstrumentMasterActionsController::class, 'masterDestroy'])->name('master-destroy');
+    Route::get('{ref}/move-options', [\App\Http\Controllers\InstrumentMasterActionsController::class, 'moveOptions'])->name('move-options');
+    Route::post('{ref}/move', [\App\Http\Controllers\InstrumentMasterActionsController::class, 'move'])->name('move');
+});
+
 // Instrument Types Management
 Route::resource('instrument-types', \App\Http\Controllers\InstrumentTypeController::class)->middleware(['auth', 'XSS']);
 
@@ -706,6 +736,7 @@ Route::group(['middleware' => ['auth'], 'prefix' => 'instruments'], function () 
     Route::get('/get-lgas/{stateId}', [App\Http\Controllers\InstrumentController::class, 'getLgas'])->name('instruments.getLgas');
     Route::get('/tp-lookups/search', [App\Http\Controllers\InstrumentController::class, 'searchTpLookups'])->name('instruments.tpLookups.search');
     Route::post('/tp-lookups', [App\Http\Controllers\InstrumentController::class, 'storeTpLookup'])->name('instruments.tpLookups.store');
+    Route::get('/tp-lookups/check', [App\Http\Controllers\InstrumentController::class, 'checkTpNumber'])->name('instruments.tpLookups.check');
     Route::get('/tp-lookups/location', [App\Http\Controllers\InstrumentController::class, 'tpLookupLocation'])->name('instruments.tpLookups.location');
     Route::get('/district-lookups/lga', [App\Http\Controllers\InstrumentController::class, 'districtLookupLga'])->name('instruments.districtLookups.lga');
     Route::get('/preview-registration-number', [App\Http\Controllers\InstrumentController::class, 'previewRegistrationNumber'])->name('instruments.previewRegistrationNumber');
@@ -898,7 +929,10 @@ Route::get('/coroi/search', function () {
 Route::get('/coroi/demo', function () {
     return view('coroi.demo');
 })->name('coroi.demo');
-Route::get('/coroi/debug', [App\Http\Controllers\CoroiController::class, 'debug'])->name('coroi.debug');
+// Land RofO layout demo (public, sample data only; the live letter is untouched).
+Route::get('/demo/land-rofo-layout', [App\Http\Controllers\LandRofoLayoutDemoController::class, 'index'])->name('demo.land-rofo-layout');
+Route::get('/demo/land-rofo-layout/letter', [App\Http\Controllers\LandRofoLayoutDemoController::class, 'letter'])->name('demo.land-rofo-layout.letter');
+Route::get('/coroi/debug',[App\Http\Controllers\CoroiController::class, 'debug'])->name('coroi.debug');
 Route::get('/coroi/test', function () {
     return view('coroi.test');
 })->name('coroi.test');
@@ -1246,6 +1280,8 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'propertycard'], func
 Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'property-index-card'], function () {
     Route::get('/', [App\Http\Controllers\PropertyIndexCardController::class, 'index'])->name('property_index_card.index');
     Route::get('/data', [App\Http\Controllers\PropertyIndexCardController::class, 'getData'])->name('property_index_card.getData');
+    // A Cadastral-generated card's PDF, from the page's "Cadastral Generated Cards" tab (2026-11-11).
+    Route::get('/cadastral-card', [App\Http\Controllers\PropertyIndexCardController::class, 'cadastralCard'])->name('property_index_card.cadastral-card');
     Route::get('/cofo', function () {
         return redirect()->route('propertycard.cofo');
     })->name('property_index_card.cofo');
@@ -1409,6 +1445,8 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'fileindexing'], func
     Route::get('/leaderboard-data', [FileIndexingController::class, 'leaderboardData'])->name('fileindexing.leaderboard-data');
     Route::get('/api/sltr-grouping-details', [App\Http\Controllers\FileIndexingController::class, 'getSltrGroupingDetails'])->name('fileindexing.api.sltr-grouping-details');
     Route::get('/api/check-temp-association', [App\Http\Controllers\FileIndexingController::class, 'checkTempAssociation'])->name('fileindexing.api.check-temp-association');
+    Route::get('/api/kangis-land-file', [App\Http\Controllers\FileIndexingController::class, 'kangisLandFileStatus'])->name('fileindexing.api.kangis-land-file');
+    Route::get('/api/related-file-indexed', [App\Http\Controllers\FileIndexingController::class, 'relatedFileIndexedStatus'])->name('fileindexing.api.related-file-indexed');
 
     // Other authenticated routes
     Route::get('/search-applications', [App\Http\Controllers\FileIndexController::class, 'searchApplications'])->name('fileindexing.search-applications');
@@ -1465,6 +1503,28 @@ Route::middleware(['auth', 'XSS'])->group(function () {
         '/system-admin/folder-watcher',
         'system-admin.folder-watcher'
     )->name('system-admin.folder-watcher');
+
+    // System Admin > KLAES Mobile Apps: APK, icon and details per app.
+    Route::get('/system-admin/mobile-apps/{mobileApp}', [App\Http\Controllers\SystemAdmin\MobileAppController::class, 'show'])
+        ->name('system-admin.mobile-apps.show');
+    Route::post('/system-admin/mobile-apps/{mobileApp}', [App\Http\Controllers\SystemAdmin\MobileAppController::class, 'update'])
+        ->name('system-admin.mobile-apps.update');
+
+    // System Admin > KLAES Documentation: manuals, SoPs, system docs, quarterly reports.
+    Route::get('/system-admin/klaes-documentation', [App\Http\Controllers\SystemAdmin\KlaesDocumentationController::class, 'index'])
+        ->name('system-admin.klaes-documentation');
+    Route::get('/system-admin/klaes-documentation/{section}/{name}', [App\Http\Controllers\SystemAdmin\KlaesDocumentationController::class, 'file'])
+        ->where(['section' => 'manuals|sops|system|reports', 'name' => '[^/]+'])
+        ->name('system-admin.klaes-documentation.file');
+});
+
+// Public download pages for the mobile apps: the link that gets shared, so a
+// phone can install the app before its user has ever signed in.
+Route::prefix('apps')->name('mobile-apps.')->group(function () {
+    Route::get('/{mobileApp}', [App\Http\Controllers\SystemAdmin\MobileAppController::class, 'publicPage'])->name('public');
+    Route::get('/{mobileApp}/download', [App\Http\Controllers\SystemAdmin\MobileAppController::class, 'download'])
+        ->middleware('throttle:30,1')->name('download');
+    Route::get('/{mobileApp}/icon', [App\Http\Controllers\SystemAdmin\MobileAppController::class, 'icon'])->name('icon');
 });
 
 Route::get(
@@ -1538,9 +1598,15 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'secretariat-file-log
     Route::get('/profile', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'profile'])->name('profile');
     Route::get('/indexed', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'indexed'])->name('indexed');
     Route::post('/delete-log', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'deleteLog'])->name('delete-log');
+    Route::post('/edit-log', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'editLog'])->name('edit-log');
+    Route::post('/edit-details', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'editDetails'])->name('edit-details');
     Route::post('/delete-tracker', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'deleteTracker'])->name('delete-tracker');
     Route::post('/receive', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'receive'])->name('receive');
     Route::post('/forward', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'forward'])->name('forward');
+    // Related files that can go along with a send (user, 2026-11-19).
+    Route::get('/related', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'related'])->name('related');
+    // Add a related file at the movement; kept in file_movement_related_files (user, 2026-11-20).
+    Route::post('/related/add', [App\Http\Controllers\FileTracking\SecretariatFileLogController::class, 'addRelated'])->name('related.add');
 });
 
 // Create File Tracker Page Routes
@@ -1556,9 +1622,13 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'create-file-tracker'
     Route::get('/list/export', [App\Http\Controllers\CreateFileTrackerController::class, 'exportPdf'])->name('create-file-tracker.export-pdf');
     Route::get('/list/export-csv', [App\Http\Controllers\CreateFileTrackerController::class, 'exportCsv'])->name('create-file-tracker.export-csv');
     Route::get('/search', [App\Http\Controllers\CreateFileTrackerController::class, 'search'])->name('create-file-tracker.search');
+    // Block-indexed file: its Block ID and files, for the Log a File checkboxes (user, 2026-11-18).
+    Route::get('/block-group', [App\Http\Controllers\CreateFileTrackerController::class, 'blockGroup'])->name('create-file-tracker.block-group');
 
     // Quick Search & File Location module (standalone page)
     Route::get('/quick-search', [App\Http\Controllers\CreateFileTrackerController::class, 'quickSearch'])->name('create-file-tracker.quick-search');
+    // Quick Search - User: open to every KLAES-CORE user; report, Search Feedback and History show only their own requests (user, 2026-11-27).
+    Route::get('/quick-search/user', [App\Http\Controllers\CreateFileTrackerController::class, 'quickSearchUser'])->name('create-file-tracker.quick-search.user');
     Route::get('/quick-search/resolve', [App\Http\Controllers\CreateFileTrackerController::class, 'quickSearchResolve'])->name('create-file-tracker.quick-search.resolve');
     Route::post('/quick-search/update-status', [App\Http\Controllers\CreateFileTrackerController::class, 'updateLocationStatus'])->name('create-file-tracker.quick-search.update-status');
     Route::post('/quick-search/redirect-director-land', [App\Http\Controllers\CreateFileTrackerController::class, 'redirectToDirectorLand'])->name('create-file-tracker.quick-search.redirect-director-land');
@@ -1585,6 +1655,17 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'create-file-tracker'
     Route::post('/{id}/mark-printed', [App\Http\Controllers\CreateFileTrackerController::class, 'markAsPrinted'])->name('create-file-tracker.mark-printed');
     Route::get('/{id}/request-sheet', [App\Http\Controllers\CreateFileTrackerController::class, 'requestSheet'])->name('create-file-tracker.request-sheet');
     Route::post('/{id}/request-sheet', [App\Http\Controllers\CreateFileTrackerController::class, 'updateRequestSheet'])->name('create-file-tracker.request-sheet.update');
+});
+
+// Pre-KLAES File Requests (user, 2026-12-03): paper file requests made before KLAES, captured in their own table.
+Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'pre-klaes-file-requests'], function () {
+    Route::get('/', [App\Http\Controllers\PreKlaesFileRequestController::class, 'index'])->name('pre-klaes-file-requests.index');
+    Route::post('/', [App\Http\Controllers\PreKlaesFileRequestController::class, 'store'])->name('pre-klaes-file-requests.store');
+    // The picked file's File Tracker logs + status banner for the capture card (user, 2026-12-03).
+    Route::get('/file-history', [App\Http\Controllers\PreKlaesFileRequestController::class, 'history'])->name('pre-klaes-file-requests.history');
+    Route::get('/{preKlaesFileRequest}', [App\Http\Controllers\PreKlaesFileRequestController::class, 'show'])->whereNumber('preKlaesFileRequest')->name('pre-klaes-file-requests.show');
+    Route::put('/{preKlaesFileRequest}', [App\Http\Controllers\PreKlaesFileRequestController::class, 'update'])->whereNumber('preKlaesFileRequest')->name('pre-klaes-file-requests.update');
+    Route::delete('/{preKlaesFileRequest}', [App\Http\Controllers\PreKlaesFileRequestController::class, 'destroy'])->whereNumber('preKlaesFileRequest')->name('pre-klaes-file-requests.destroy');
 });
 
 // File Merger management — curate the files that will be merged / function as a single unit.
@@ -1675,10 +1756,16 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'blind-scanning'], fu
     Route::post('/create-folder', [App\Http\Controllers\BlindScanningController::class, 'createFolder'])->name('blind-scanning.create-folder');
     Route::post('/store', [App\Http\Controllers\BlindScanningController::class, 'store'])->name('blind-scanning.store');
     Route::get('/list', [App\Http\Controllers\BlindScanningController::class, 'apiList'])->name('blind-scanning.list');
+    Route::get('/folder-summary', [App\Http\Controllers\BlindScanningController::class, 'folderSummary'])->name('blind-scanning.folder-summary');
     Route::get('/logs', [App\Http\Controllers\BlindScanningController::class, 'apiLogs'])->name('blind-scanning.logs');
     Route::post('/sync-migrations', [App\Http\Controllers\BlindScanningController::class, 'syncMigrationLog'])->name('blind-scanning.sync-migrations');
     Route::post('/save-image', [App\Http\Controllers\BlindScanningController::class, 'apiSaveImage'])->name('blind-scanning.save-image');
     Route::post('/delete-file', [App\Http\Controllers\BlindScanningController::class, 'apiDeleteFile'])->name('blind-scanning.delete-file');
+    // A whole uploaded folder, admin only (user, 2026-10-30): moved to edms-deleted, records removed.
+    Route::post('/delete-folder', [App\Http\Controllers\BlindScanningController::class, 'apiDeleteFolder'])->name('blind-scanning.delete-folder');
+    // Folder action menu (user, 2026-11-24): Move to NR and Assign FileNo, admin or the folder's uploader.
+    Route::post('/move-folder', [App\Http\Controllers\BlindScanningController::class, 'apiMoveFolder'])->name('blind-scanning.move-folder');
+    Route::post('/assign-folder-fileno', [App\Http\Controllers\BlindScanningController::class, 'apiAssignFolderFileNo'])->name('blind-scanning.assign-folder-fileno');
     Route::post('/convert-to-upload', [App\Http\Controllers\BlindScanningController::class, 'convertToUpload'])->name('blind-scanning.convert-to-upload');
     Route::get('/{id}', [App\Http\Controllers\BlindScanningController::class, 'show'])->where('id', '[0-9]+')->name('blind-scanning.show');
     Route::delete('/{id}', [App\Http\Controllers\BlindScanningController::class, 'destroy'])->where('id', '[0-9]+')->name('blind-scanning.destroy');
@@ -2191,3 +2278,9 @@ Route::get('/preview-parcel-templates', function (\Illuminate\Http\Request $requ
 
     return view('deeds.parcel_update.templates.preview', compact('templates', 'type'));
 });
+
+// KLAES-CORE Survey Desktop: installers and latest.json from storage/app/desktop-releases, public, for the app's
+// updater (user, 2026-11-20). /downloads/desktop on its own is the newest installer.
+Route::get('/downloads/desktop/{file}', [\App\Http\Controllers\Api\Desktop\DesktopDownloadController::class, 'file'])
+    ->where('file', \App\Http\Controllers\Api\Desktop\DesktopDownloadController::FILES)->name('desktop-downloads.file');
+Route::get('/downloads/desktop', [\App\Http\Controllers\Api\Desktop\DesktopDownloadController::class, 'latest'])->name('desktop-downloads.latest');

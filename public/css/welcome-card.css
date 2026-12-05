@@ -15,8 +15,9 @@
 #welcomePopup .pillar { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid #e5ece7; border-radius: 10px; background: #fafcfb; }
 #welcomePopup .module-logo { display: grid; place-items: center; flex: 0 0 48px; width: 48px; height: 48px; min-width: 48px; overflow: hidden; border-radius: 8px; background: white; }
 #welcomePopup .module-logo img { display: block; width: 48px; height: 48px; object-fit: contain; object-position: center; transform: scale(var(--logo-scale, 1)); }
-#welcomePopup .module-logo--metro { --logo-scale: 1.2; }
-#welcomePopup .module-logo--control { --logo-scale: 1.35; }
+/* The KAMMA / KADCA badges (2026-11-24) are trimmed to their edges, so they need no zoom (the old padded ones used 1.2 / 1.35). */
+#welcomePopup .module-logo--metro { --logo-scale: 1; }
+#welcomePopup .module-logo--control { --logo-scale: 1; }
 #welcomePopup .pillar h3 { margin: 0 0 3px; font-size: 13px; color: #183d2b; }
 #welcomePopup .pillar p { margin: 0; font-size: 12px; line-height: 1.5; color: #56616c; }
 #welcomePopup .banner { text-align: center; padding: 16px 12px; background: linear-gradient(110deg, #fcebe8, #faf8ec, #e7f4ed); border-radius: 10px; }

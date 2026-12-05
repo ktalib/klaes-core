@@ -31,6 +31,7 @@
                 </div>
 
                 {{-- Statistics Cards --}}
+                @if (request('url') !== 'cadastral') {{-- no dashboard cards from the Cadastral sidebar (user, 2026-10-18) --}}
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
                     <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition-all group overflow-hidden relative">
                         <div class="absolute -right-4 -bottom-4 opacity-[0.03] group-hover:scale-110 transition-transform duration-500">
@@ -75,6 +76,7 @@
                         </div>
                     </div>
                 </div>
+                @endif
 
                 {{-- Records Table --}}
                 <div class="bg-white rounded-2xl shadow-sm border border-slate-200">
@@ -188,6 +190,8 @@
                                                         Print
                                                     </a>
                                                     @endif
+                                                    {{-- Delete is Super Admin only (user, 2026-10-26); SurveyReportController::destroy checks it too. --}}
+                                                    @if(auth()->user()?->isSuperAdmin())
                                                     <div class="border-t border-slate-100 my-1"></div>
                                                     <button type="button"
                                                         class="{{ $isCompleted
@@ -202,6 +206,7 @@
                                                         <i data-lucide="trash-2" class="h-3.5 w-3.5"></i>
                                                         Delete
                                                     </button>
+                                                    @endif
                                                 </div>
                                             </div>
                                         </td>
