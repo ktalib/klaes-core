@@ -284,6 +284,35 @@ class FeatureDomainSources
         return self::$memo[$key] = array_values($out);
     }
 
+    /**
+     * The JSI purposes of one detailed land use (by its name, case ignored), as Physical Planning's JSI form lists them:
+     * Land Use brings the Purpose (Kunle, 2026-12-05, Site Plan_Sketch). Its OTHERS row is left out: the drop-down has
+     * its own Other (specify).
+     */
+    public static function purposesOfUse(string $use): array
+    {
+        $use = trim($use);
+        if ($use === '') return self::values('jsi_purpose');
+        try {
+            $db = DB::connection('sqlsrv');
+            $id = $db->table('detailed_land_use')->where('is_active', 1)->whereRaw('LOWER(LTRIM(RTRIM(name))) = ?', [mb_strtolower($use)])->value('id');
+            if (! $id) return [];
+            $raw = $db->table('jsi_lut_purposes')->where('is_active', 1)->where('land_use_id', $id)->orderBy('name')->pluck('name');
+        } catch (\Throwable $e) {
+            report($e);
+
+            return [];
+        }
+        $out = [];
+        foreach ($raw as $v) {
+            $t = trim(preg_replace('/\s+/u', ' ', (string) $v));
+            $k = mb_strtolower($t);
+            if ($t !== '' && ! in_array($k, ['other', 'others', 'all'], true) && ! isset($out[$k])) $out[$k] = $t;
+        }
+
+        return array_values($out);
+    }
+
     /** A field's drop-down values: a KLAES list, a saved domain, or (older fields) the values typed for it. */
     public static function valuesFor(?array $domain): array
     {

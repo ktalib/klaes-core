@@ -2,7 +2,9 @@
     @php
         // The register opened from here (?view=initiate) counts as this module.
         $spaCopActive   = request()->is('change-of-purpose') && request()->query('view') === 'initiate';
-        $spaActive      = request()->routeIs('special-assignment.*') || $spaCopActive;
+        // Its GIS map (2026-12-04): the Digital Map on the Special Assignment area.
+        $spaGisActive   = request()->routeIs('survey-module.tools.digital-map') && request('url') === 'sp';
+        $spaActive      = request()->routeIs('special-assignment.*') || $spaCopActive || $spaGisActive;
         $spaFieldActive = request()->routeIs('special-assignment.field-data');
         $spaBillsActive = (request()->is('programmes/bills') || request()->is('programmes/payments')) && request()->query('url') === 'spa';
         $spaNoticeActive = request()->routeIs('special-assignment.notice');
@@ -131,6 +133,13 @@
           <span>Contravention Sheet</span>
         </a>
         @endif
+
+        {{-- GIS (user, 2026-12-04: "Add GIS here for SP ... only plots categorized by land use type, different colors"):
+             everyone with a Special Assignment module (GisAreas 'sp'). --}}
+        <a href="{{ route('survey-module.tools.digital-map') }}?url=sp" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ $spaGisActive ? 'active' : '' }}">
+          <i data-lucide="map" class="h-4 w-4 text-[rgb(186,191,12)]"></i>
+          <span>GIS</span>
+        </a>
 
         <!-- g. Other Departments (collapsible) -->
         @if($hasRole('Special Assignment - Other Departments') || $hasRole('Supper Admin'))

@@ -492,7 +492,7 @@ class BeaconRequestController extends Controller
     {
         $this->authorizeSg();
         $data = $r->validate(['letters' => 'required|string|max:3', 'reason' => 'nullable|string|max:500'],
-            ['letters.required' => 'Pick a missing prefix or type one.']);
+            ['letters.required' => 'Pick a prefix from the list.']);
         [$c, $old] = $this->companies->assignPrefix($company, $data['letters'], trim((string) ($data['reason'] ?? '')) ?: null);
         // The company is told by SMS, email and its portal notices (user, 2026-12-02).
         $this->portalNotifier->companyPrefixChanged($c, (string) $old);

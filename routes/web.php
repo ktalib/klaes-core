@@ -1657,6 +1657,17 @@ Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'create-file-tracker'
     Route::post('/{id}/request-sheet', [App\Http\Controllers\CreateFileTrackerController::class, 'updateRequestSheet'])->name('create-file-tracker.request-sheet.update');
 });
 
+// Pre-KLAES File Requests (user, 2026-12-03): paper file requests made before KLAES, captured in their own table.
+Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'pre-klaes-file-requests'], function () {
+    Route::get('/', [App\Http\Controllers\PreKlaesFileRequestController::class, 'index'])->name('pre-klaes-file-requests.index');
+    Route::post('/', [App\Http\Controllers\PreKlaesFileRequestController::class, 'store'])->name('pre-klaes-file-requests.store');
+    // The picked file's File Tracker logs + status banner for the capture card (user, 2026-12-03).
+    Route::get('/file-history', [App\Http\Controllers\PreKlaesFileRequestController::class, 'history'])->name('pre-klaes-file-requests.history');
+    Route::get('/{preKlaesFileRequest}', [App\Http\Controllers\PreKlaesFileRequestController::class, 'show'])->whereNumber('preKlaesFileRequest')->name('pre-klaes-file-requests.show');
+    Route::put('/{preKlaesFileRequest}', [App\Http\Controllers\PreKlaesFileRequestController::class, 'update'])->whereNumber('preKlaesFileRequest')->name('pre-klaes-file-requests.update');
+    Route::delete('/{preKlaesFileRequest}', [App\Http\Controllers\PreKlaesFileRequestController::class, 'destroy'])->whereNumber('preKlaesFileRequest')->name('pre-klaes-file-requests.destroy');
+});
+
 // File Merger management — curate the files that will be merged / function as a single unit.
 Route::group(['middleware' => ['auth', 'XSS'], 'prefix' => 'file-merger'], function () {
     Route::get('/', [App\Http\Controllers\FileMergerController::class, 'index'])->name('file-merger.index');

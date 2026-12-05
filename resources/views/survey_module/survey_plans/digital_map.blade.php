@@ -7,12 +7,17 @@
   $PageDescription = 'The Digital Plotting map as a tool: plot, digitize, measure, add map graphics and export. Nothing is saved.';
   // Opened from a department's sidebar (2026-11-29): named for it, and what is drawn there is saved in its layers.
   [$PageTitle, $PageDescription] = match (request('url')) {
-      'pp' => ['Digital Map · Physical Planning', 'Draw the plots on the map: their sides and area show, then their details. Saved in your Charting layers.'],
-      'kamma' => ['Digital Map · KAMMA', 'Draw the plots on the map: their sides and area show, then their details. Saved in your Charting layers.'],
+      'pp' => ['Digital Map · Physical Planning', 'Draw the site plan (sketch) on the map: its sides and area show, then its details. Saved in the Site Plan (Sketch) layer.'],
+      'kamma' => ['Digital Map · KAMMA', 'Draw the site plan (sketch) on the map: its sides and area show, then its details. Saved in the Site Plan (Sketch) layer.'],
       'kadca' => ['Digital Map · KADCA', 'Place the building site plan, then draw each building inside its plot: it takes the Plot ID. Saved in your Building layers.'],
       // Department GIS maps (Change Request 02122026 item 9): each in its own dataset of the KLAES geodatabase.
       'sltr' => ['Digital Map · SLTR', 'Draw the plots on the map: their sides and area show, then their details. Saved in the SLTR dataset.'],
-      'st' => ['Digital Map · Sectional Titling', 'Draw the plots on the map: their sides and area show, then their details. Saved in the ST dataset.'],
+      'st' => ['Digital Map · Sectional Titling', 'Draw the schemes, the sections, the units (their corners and sides are made for you) and the shared / common areas. Saved in the ST dataset.'],
+      // KANGIS › GIS, and GIS › GIS on its own (2026-12-04).
+      'kangis' => ['Digital Map · KANGIS', 'Draw the plots on the map: their sides and area show, then their details. Saved in the KANGIS dataset.'],
+      'gis' => ['GIS Interface', 'Draw the plots on the map: their sides and area show, then their details. Saved in the GIS dataset.'],
+      // Special Assignment › GIS (user, 2026-12-04): the plots, coloured by land use.
+      'sp' => ['GIS · Special Assignment', 'The plots, coloured by land use. Zoom in to see them.'],
       default => [$PageTitle, $PageDescription],
   };
 @endphp

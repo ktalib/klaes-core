@@ -1127,12 +1127,12 @@ class Versions
 
     private function ownerName($user): string
     {
-        $n = $user ? (string) ($user->username ?? $user->name ?? ('user' . $user->id)) : 'KLAES';
-        if (self::isPortal($user)) {
-            $n = 'SG_' . $n;   // a portal surveyor's versions never share an owner name with a KLAES user's
+        if (! $user) {
+            return 'KLAES';
         }
-        $n = preg_replace('/[^A-Za-z0-9_]+/', '_', $n) ?: 'user';
+        // Short, as AutoVersions names it (user, 2026-12-04: 11 characters); an e-mail login keeps the part before the @.
+        $key = (self::isPortal($user) ? 'p' : 'u') . $user->id;
 
-        return mb_substr(strtoupper($n), 0, 128);
+        return $this->memo['owner'][$key] ??= (self::isPortal($user) ? 'SG_' : '') . AutoVersions::shortName($user);   // SG_: never shares an owner name with a KLAES user's
     }
 }

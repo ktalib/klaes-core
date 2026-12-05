@@ -1,0 +1,23 @@
+id,file_number,field,old_value,new_value
+84995,RES-2025-741,registry,1,2
+85319,RES-2026-1464,registry,1,2
+86890,RES-2026-1519,registry,1,2
+89871,RES-2025-2268,registry,1,2
+89887,RES-2025-2267,registry,1,2
+91559,RES-2023-51,registry,1,2
+92658,RES-2018-4806,registry,1,2
+106487,RES-2024-1901,registry,1,2
+106791,RES-2024-1982,registry,1,2
+106810,RES-2025-561,registry,1,2
+106857,RES-2024-5885,registry,1,2
+138998,RES-2026-2522,registry,1,2
+141364,RES-2026-2548,registry,1,2
+152260,RES-2025-3321,registry,1,2
+179713,RES-2026-3358,registry,1,2
+189377,RES-2025-3266,registry,1,2
+236215,RES-RC-2026-9,registry,,1
+236215,RES-RC-2026-9,general_registry,,"Lands Registry"
+236215,RES-RC-2026-9,physical_registry,,"Registry 1 - Land"
+236216,RES-RC-2026-10,registry,,1
+236216,RES-RC-2026-10,general_registry,,"Lands Registry"
+236216,RES-RC-2026-10,physical_registry,,"Registry 1 - Land"

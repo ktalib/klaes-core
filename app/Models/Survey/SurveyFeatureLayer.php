@@ -55,6 +55,10 @@ class SurveyFeatureLayer extends SurveyModel
             ['name' => 'to_beacon', 'alias' => 'To', 'type' => 'text', 'length' => 40],
             ['name' => 'bearing', 'alias' => 'Bearing', 'type' => 'text', 'length' => 20],
             ['name' => 'distance', 'alias' => 'Distance (m)', 'type' => 'decimal', 'length' => 18],
+            // A curved side (Kunle, 2026-12-04): Radius + right / - left; Distance is then the chord's, Arc Length the curve's.
+            ['name' => 'radius', 'alias' => 'Radius (m)', 'type' => 'decimal', 'length' => 18],
+            ['name' => 'arc_length', 'alias' => 'Arc Length (m)', 'type' => 'decimal', 'length' => 18],
+            ['name' => 'chord', 'alias' => 'Chord (m)', 'type' => 'decimal', 'length' => 18],
             ['name' => 'from_x', 'alias' => 'From X (Easting)', 'type' => 'decimal', 'length' => 18],
             ['name' => 'from_y', 'alias' => 'From Y (Northing)', 'type' => 'decimal', 'length' => 18],
             ['name' => 'from_z', 'alias' => 'From Z (Height)', 'type' => 'decimal', 'length' => 18],
@@ -222,6 +226,8 @@ class SurveyFeatureLayer extends SurveyModel
             // Change Request 02122026 item 3: filled by KLAES from the MLS file's title holders (PlotAllottees).
             ['name' => 'OriginalAllottee', 'alias' => 'Original Allottee', 'type' => 'text', 'length' => 250],
             ['name' => 'CurrentAllottee', 'alias' => 'Current Allottee', 'type' => 'text', 'length' => 250],
+            // Kunle, 2026-12-04: "the attribute table needs to contain phone numbers ... backfill with FileNo if available".
+            ['name' => 'PhoneNo', 'alias' => 'Phone No.', 'type' => 'text', 'length' => 40],
         ],
     ];
 

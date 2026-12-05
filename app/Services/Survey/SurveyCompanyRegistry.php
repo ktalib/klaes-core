@@ -141,6 +141,7 @@ class SurveyCompanyRegistry
             return $this->db()->table('survey_companies')->where('id', $id)->first();
         });
 
+        $this->syncPrefixLookup();   // the prefix lookup's is_used (2026-12-04)
         Log::info('Survey company approved', ['company' => $company->id, 'beacon_letters' => $company->beacon_letters, 'by' => Auth::id()]);
 
         return $company;
@@ -243,6 +244,55 @@ class SurveyCompanyRegistry
         return array_values(array_filter(range('A', 'Z'), fn ($l) => ! isset($held[$l])));
     }
 
+    /** The company beacon prefix lookup (user, 2026-12-04), once its migration has run. */
+    public function prefixLookupInstalled(): bool
+    {
+        return Schema::connection('sqlsrv')->hasTable('survey_company_beacon_prefixes');
+    }
+
+    /**
+     * Set is_used / used_by on the prefix lookup from who holds each prefix now: a company (its name), beacon numbers
+     * already issued under it, the Public Beacon Pool, or the Beacon Prefix list. Only rows whose state changed are
+     * written. Run before the drop-down is shown and after a prefix is assigned or a company approved.
+     */
+    public function syncPrefixLookup(): void
+    {
+        if (! $this->prefixLookupInstalled()) return;
+        $db = $this->db();
+        $schema = Schema::connection('sqlsrv');
+        $held = [];
+        $hold = function (?string $p, string $by, ?int $companyId = null) use (&$held) {
+            $p = mb_strtoupper(trim((string) $p));
+            if ($p !== '' && ! isset($held[$p])) $held[$p] = [$by, $companyId];
+        };
+        foreach ($db->table('survey_companies')->whereNotNull('beacon_letters')->get(['id', 'name', 'beacon_letters']) as $c) $hold($c->beacon_letters, (string) $c->name, (int) $c->id);
+        if ($schema->hasTable('survey_beacon_numbers')) {
+            foreach ($db->table('survey_beacon_numbers')->whereNull('deleted_at')
+                ->selectRaw("DISTINCT UPPER(LEFT(beacon_series, CHARINDEX('|', beacon_series + '|') - 1)) AS p")->pluck('p') as $p) $hold($p, 'Issued beacon numbers');
+        }
+        if ($schema->hasTable('survey_beacon_pool')) foreach ($db->table('survey_beacon_pool')->distinct()->pluck('prefix') as $p) $hold($p, 'Public Beacon Pool');
+        if ($schema->hasTable('survey_beacon_prefixes')) foreach ($db->table('survey_beacon_prefixes')->pluck('prefix') as $p) $hold($p, 'Beacon Prefix list');
+
+        foreach ($db->table('survey_company_beacon_prefixes')->get(['id', 'prefix', 'is_used', 'used_by', 'used_by_company_id']) as $r) {
+            [$by, $cid] = $held[mb_strtoupper($r->prefix)] ?? [null, null];
+            $used = $by !== null;
+            if ((bool) $r->is_used !== $used || (string) $r->used_by !== (string) $by || (int) $r->used_by_company_id !== (int) $cid) {
+                $db->table('survey_company_beacon_prefixes')->where('id', $r->id)->update([
+                    'is_used' => $used, 'used_by' => $by ? mb_substr($by, 0, 255) : null, 'used_by_company_id' => $cid, 'updated_at' => now(),
+                ]);
+            }
+        }
+    }
+
+    /** The prefixes the drop-down offers: the lookup's unused ones, single letters first. */
+    public function freePrefixes(): array
+    {
+        if (! $this->prefixLookupInstalled()) return [];
+        $this->syncPrefixLookup();
+
+        return $this->db()->table('survey_company_beacon_prefixes')->where('is_used', 0)->orderBy('sort_order')->pluck('prefix')->all();
+    }
+
     /**
      * Who already holds a prefix, as a sentence, or null when it is free. $companyId: the company it is meant for (its
      * own prefix, and beacons issued to it under that prefix, do not count against it).
@@ -292,6 +342,10 @@ class SurveyCompanyRegistry
         if (! preg_match('/^[A-Z]{1,3}$/', $letters)) {
             throw ValidationException::withMessages(['letters' => 'The prefix is one to three letters (A-Z).']);
         }
+        // Picked from the prefix lookup (user, 2026-12-04), not typed.
+        if ($this->prefixLookupInstalled() && ! $this->db()->table('survey_company_beacon_prefixes')->where('prefix', $letters)->exists()) {
+            throw ValidationException::withMessages(['letters' => "{$letters} is not on the beacon prefix list. Pick one from the drop-down."]);
+        }
 
         [$company, $old] = $this->db()->transaction(function () use ($id, $letters) {
             $company = $this->db()->table('survey_companies')->where('id', $id)->lockForUpdate()->first();
@@ -316,6 +370,7 @@ class SurveyCompanyRegistry
         app(\App\Services\AuditService::class)->logAction('Assign Beacon Prefix', 'SurveyCompany', $id,
             ['beacon_letters' => $old ?: null], ['beacon_letters' => $letters],
             "Beacon prefix of {$company->name}: " . ($old ?: 'none') . " -> {$letters}" . ($reason ? ". Reason: {$reason}" : ''));
+        $this->syncPrefixLookup();   // the prefix lookup's is_used (2026-12-04)
         Log::info('Survey company beacon prefix assigned', ['company' => $id, 'from' => $old ?: null, 'to' => $letters, 'by' => Auth::id()]);
 
         return [$company, $old];

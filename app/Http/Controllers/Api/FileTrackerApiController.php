@@ -620,6 +620,10 @@ class FileTrackerApiController extends Controller
                 }
             }
 
+            // A file reported Not Found (NWK) that is logged has been found (user, 2026-12-04): close its Missing report,
+            // clear the NWK stamp and the open Not Found request, so Quick Search shows where the log put it. Never throws.
+            app(\App\Services\FileTracking\MissingFileFoundOnLog::class)->handle($tracker->file_number, $tracker->file_request_type ?? null);
+
             // "Your File Request ... has been logged to your office": only when this
             // log-out answers the receiving officer's open File Request. After the
             // commit, so a rolled-back log-out never texts anyone; never throws.
@@ -1114,6 +1118,10 @@ class FileTrackerApiController extends Controller
 
             $tracker->save();
 
+            // A file reported Not Found (NWK) that is logged has been found (user, 2026-12-04): close its Missing report,
+            // clear the NWK stamp and the open Not Found request, so Quick Search shows where the log put it. Never throws.
+            app(\App\Services\FileTracking\MissingFileFoundOnLog::class)->handle($tracker->file_number, $tracker->file_request_type ?? null);
+
             if (!$autoAccept && !$isOtherOfficer) {
                 $this->notifyReceivingOfficer($tracker, [
                     'receiving_officer_id' => $receivingOfficerId,
@@ -1213,6 +1221,10 @@ class FileTrackerApiController extends Controller
                     'message' => 'No active movement to complete'
                 ], 400);
             }
+
+            // A file reported Not Found (NWK) that is logged has been found (user, 2026-12-04): close its Missing report,
+            // clear the NWK stamp and the open Not Found request, so Quick Search shows where the log put it. Never throws.
+            app(\App\Services\FileTracking\MissingFileFoundOnLog::class)->handle($tracker->file_number, $tracker->file_request_type ?? null);
 
             $this->decorateTracker($tracker);
 

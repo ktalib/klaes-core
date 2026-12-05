@@ -152,6 +152,8 @@ class PlottingLayers
                 'bearing' => $l['bearing'] ?? null, 'distance' => $l['distance'] ?? null,
                 'from_x' => $l['from_x'] ?? null, 'from_y' => $l['from_y'] ?? null, 'from_z' => $l['from_z'] ?? null,
                 'to_x' => $l['to_x'] ?? null, 'to_y' => $l['to_y'] ?? null, 'to_z' => $l['to_z'] ?? null,
+                // A curved side (Kunle, 2026-12-04, as ArcMap's Parcel Details): its radius (+ right, - left), arc length and chord.
+                'radius' => $l['radius'] ?? null, 'arc_length' => $l['arc_length'] ?? null, 'chord' => $l['chord'] ?? null,
             ], 'Line ' . ($i + 1))];
         }
         if ($poly) {

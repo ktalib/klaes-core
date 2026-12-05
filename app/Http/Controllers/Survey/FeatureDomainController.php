@@ -41,6 +41,10 @@ class FeatureDomainController extends Controller
         if ($r->filled('list')) {
             $key = (string) $r->query('list');
             abort_unless(FeatureDomainSources::exists($key), 404);
+            // The purposes of the land use chosen beside it (?of=Commercial): Land Use brings the Purpose.
+            if ($key === 'jsi_purpose' && $r->has('of')) {
+                return response()->json(['name' => FeatureDomainSources::label($key), 'values' => FeatureDomainSources::purposesOfUse(mb_substr((string) $r->query('of', ''), 0, 100))]);
+            }
             if (FeatureDomainSources::isLarge($key)) {
                 $limit = max(1, min(200, (int) $r->query('limit', 200)));
 

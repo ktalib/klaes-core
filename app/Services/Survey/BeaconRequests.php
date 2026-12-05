@@ -331,6 +331,19 @@ class BeaconRequests
         if ($company === '' && $q->company_id) $company = (string) $q->company_id;
         $other = trim((string) ($input['company_other'] ?? ''));
         if ($company === '' && $q->company_name) { $company = 'other'; $other = $q->company_name; }
+        // The letters are not typed (user, 2026-12-04): a registered company issues under its own prefix only; Other
+        // (specify), or a company with no prefix yet, takes one from the beacon prefix lookup.
+        $own = ctype_digit($company)
+            ? strtoupper(trim((string) \Illuminate\Support\Facades\DB::connection('sqlsrv')->table('survey_companies')->where('id', (int) $company)->value('beacon_letters')))
+            : '';
+        if ($own !== '' && $own !== $letters) {
+            throw ValidationException::withMessages(['letters' => "This company's prefix is {$own}; its beacons are issued under {$own}."]);
+        }
+        $registry = app(\App\Services\Survey\SurveyCompanyRegistry::class);
+        if ($own === '' && $registry->prefixLookupInstalled()
+            && ! \Illuminate\Support\Facades\DB::connection('sqlsrv')->table('survey_company_beacon_prefixes')->where('prefix', $letters)->exists()) {
+            throw ValidationException::withMessages(['letters' => "{$letters} is not on the beacon prefix list. Pick one from the drop-down."]);
+        }
 
         return $group + [
             'beacon_from'    => $number($start),

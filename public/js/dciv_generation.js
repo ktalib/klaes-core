@@ -381,6 +381,10 @@ function dcivGenerator(config) {
                 this.fetchNextDciv();
             });
             
+            ['formData.re_prefix', 'formData.re_year', 'formData.re_serial'].forEach(k => this.$watch(k, () => {
+                clearTimeout(this._reT); this._reT = setTimeout(() => this.lookupRenumber(), 350);
+            }));
+
             this.fetchNextDciv();
             this.fetchWorldTime();
             setInterval(() => this.fetchWorldTime(), 1000);
@@ -401,6 +405,38 @@ function dcivGenerator(config) {
             return byPrefix
                 .filter(y => Number(y.year) <= Number(config.currentYear))
                 .sort((a, b) => Number(b.year) - Number(a.year));
+        },
+
+        // Edit (INDEXED FILE): the years a corrected number may be in - the prefix's grouping years before the
+        // current one (the current year is Auto only), latest first; the record's own year is always listed.
+        get renumberYears() {
+            const cur = Number(config.currentYear);
+            const ys = ((config.serialYears || {})[this.formData.re_prefix] || []).map(y => Number(y.year)).filter(y => y < cur);
+            if (this.formData.re_year && !ys.includes(Number(this.formData.re_year))) ys.push(Number(this.formData.re_year));
+            return [...new Set(ys)].sort((a, b) => b - a);
+        },
+
+        // The new number's tracking ID, looked up as it is picked (user, 2026-12-04: "the tracking id did not change
+        // after selecting the new file number combo"). Same lookup as the Generate card: the grouping row of that exact
+        // number, unmapped, and not issued already.
+        async lookupRenumber() {
+            const f = this.formData, target = this.renumberTarget;
+            f.re_tracking_id = ''; f.re_status = '';
+            if (!f.number_editable || !target || target === String(f.original_file_number || '').toUpperCase()) return;
+            f.re_status = 'checking';
+            try {
+                const r = await fetch(`${config.availableUrl}?limit=1&prefix=${f.re_prefix}&year=${f.re_year}&serial=${f.re_serial}`);
+                const j = await r.json();
+                if (this.renumberTarget !== target) return;   // the pick changed meanwhile
+                if (j.success && Array.isArray(j.taken) && j.taken.length) f.re_status = 'taken';
+                else if (j.success && j.data && j.data.length) { f.re_tracking_id = j.data[0].tracking_id || ''; f.re_status = 'ok'; }
+                else f.re_status = 'missing';
+            } catch (e) { f.re_status = 'error'; }
+        },
+
+        get renumberTarget() {
+            const f = this.formData;
+            return f.re_prefix && f.re_year && f.re_serial ? `${f.re_prefix}-${f.re_year}-${f.re_serial}` : '';
         },
 
         // Manual starts on the latest available year; Auto is always the current year.
@@ -566,6 +602,16 @@ function dcivGenerator(config) {
                 if (data.success) {
                     const rec = data.data;
                     this.formData.full_file_number = rec.full_file_number;
+                    // An INDEXED FILE (Manual) number may be corrected here (user, 2026-12-04).
+                    this.formData.original_file_number = rec.full_file_number;
+                    this.formData.number_editable = !!rec.number_editable;
+                    const mm = /^(DCIV|LPCC)-(\d{4})-(\d+)$/i.exec(String(rec.full_file_number || '').trim());
+                    this.formData.re_prefix = mm ? mm[1].toUpperCase() : 'DCIV';
+                    this.formData.re_year = mm ? mm[2] : String(Number(config.currentYear) - 1);
+                    this.formData.re_serial = mm ? String(Number(mm[3])) : '';
+                    this.formData.original_tracking_id = rec.tracking_id || '';
+                    this.formData.re_tracking_id = '';
+                    this.formData.re_status = '';
                     this.formData.file_title = rec.file_name;
                     this.formData.plot_number = rec.plot_no;
                     this.formData.tp_no = rec.tp_no;
@@ -638,6 +684,7 @@ function dcivGenerator(config) {
                 if (data.success) {
                     const rec = data.data;
                     this.formData.full_file_number = rec.full_file_number;
+                    this.formData.number_editable = false;
                     this.formData.file_title = rec.file_name;
                     this.formData.plot_number = rec.plot_no;
                     this.formData.tp_no = rec.tp_no;
@@ -691,6 +738,31 @@ function dcivGenerator(config) {
         },
 
         async updateRecord() {
+            // A corrected file number moves the file everywhere: ask first (user, 2026-12-04).
+            const newNo = this.formData.number_editable ? this.renumberTarget : '';
+            const renumber = this.formData.number_editable && newNo !== '' && newNo !== String(this.formData.original_file_number || '').toUpperCase();
+            if (renumber) {
+                if (this.formData.re_status === 'taken' || this.formData.re_status === 'missing') {
+                    Swal.fire('Pick another number', this.formData.re_status === 'taken'
+                        ? `${newNo} is already issued to another file.`
+                        : `${newNo} is not free in the DCIV grouping register.`, 'warning');
+                    return;
+                }
+                if (!/^(DCIV|LPCC)-\d{4}-[1-9]\d*$/.test(newNo)) {
+                    Swal.fire('Check the file number', 'Use DCIV-YEAR-SERIAL or LPCC-YEAR-SERIAL, e.g. LPCC-2012-23 (serial digits only, no leading 0).', 'warning');
+                    return;
+                }
+                const ok = await Swal.fire({
+                    icon: 'question',
+                    title: 'Change the file number?',
+                    html: `<b>${this.formData.original_file_number}</b> becomes <b>${newNo}</b> everywhere it is stored (indexing, file number register, master links, tracking).<br><br>`
+                        + `Tracking ID <b>${this.formData.original_tracking_id || '-'}</b> becomes <b>${this.formData.re_tracking_id || newNo + "'s"}</b>, so print a new label. <b>${this.formData.original_file_number}</b> is freed in the grouping register.`,
+                    showCancelButton: true,
+                    confirmButtonText: 'Yes, change it',
+                    cancelButtonText: 'Cancel',
+                });
+                if (!ok.isConfirmed) return;
+            }
             this.loading = true;
             try {
                 const response = await fetch(`/dciv/generation/${this.editingId}/update`, {
@@ -711,7 +783,8 @@ function dcivGenerator(config) {
                         lga_id: this.formData.lga_id,
                         location: this.location,
                         reason: this.formData.reason,
-                        dciv_serial_no: this.formData.dciv_serial_no
+                        dciv_serial_no: this.formData.dciv_serial_no,
+                        new_file_number: renumber ? newNo : null
                     })
                 });
 
@@ -721,8 +794,8 @@ function dcivGenerator(config) {
                         icon: 'success',
                         title: 'Updated',
                         text: data.message,
-                        timer: 1500,
-                        showConfirmButton: false
+                        timer: data.renumbered ? undefined : 1500,
+                        showConfirmButton: !!data.renumbered
                     }).then(() => window.location.reload());
                 } else {
                     Swal.fire('Error', data.message || 'Update failed', 'error');

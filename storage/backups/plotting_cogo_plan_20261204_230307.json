@@ -1,0 +1,25 @@
+{
+    "polygon_990062": [
+        {
+            "name": "plot_no",
+            "alias": "Plot No.",
+            "type": "text",
+            "length": 100,
+            "domain": null
+        },
+        {
+            "name": "area_sqm",
+            "alias": "Area (m\u00b2)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "area_ha",
+            "alias": "Area (ha)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        }
+    ]
+}

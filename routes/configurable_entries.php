@@ -80,6 +80,7 @@ Route::middleware(['auth'])->prefix('system-admin/configurable-entries')->name('
 
     // Public Beacon Pool (2026-12-01): the serial the Public beacon numbers start from.
     Route::post('/survey-beacon-start', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'saveBeaconStart'])->name('survey.beacon-start');
+    Route::post('/survey-plot-id-start', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'savePlotIdStart'])->name('survey.plot-id-start');
 
     // Plotting Layer Fields (2026-11-27): the default fields of every plotting layer's Points / Lines / Polygon.
     Route::post('/plotting-fields/{role}', [\App\Http\Controllers\SystemAdmin\SurveySettingsController::class, 'savePlottingFields'])

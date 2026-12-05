@@ -1,0 +1,14 @@
+from_folder,Cadastral_Registry_Raw/SLTR-209040,merged_into,SLTR_Registry_Raw/SLTR-209040
+page,A4/IMG_0001.jpg,to,A4/IMG_0001.jpg
+page,A4/IMG_0002.jpg,to,A4/IMG_0002.jpg
+page,A4/IMG_0003.jpg,to,A4/IMG_0003.jpg
+page,A4/IMG_0004.jpg,to,A4/IMG_0004.jpg
+page,A4/IMG_0005.jpg,to,A4/IMG_0005.jpg
+page,A4/IMG_0006.jpg,to,A4/IMG_0006.jpg
+id,temp_file_id,original_filename,document_path,paper_size,document_type,notes,status,uploaded_by,file_indexing_id,converted_at,created_at,updated_at,file_number,local_pc_path,a4_count,a3_count,total_pages,registry_type
+1953585,MIGRATE_1796239429.5306_6b107045818a7_IMG_0001jpg,IMG_0001.jpg,EDMS/BLIND_SCAN/Cadastral_Registry_Raw/SLTR-209040/A4/IMG_0001.jpg,A4,Document,"Migrated from folder: SLTR-209040",pending,50407,,,"2026-12-02 20:23:49.5300000","2026-12-02 20:23:49.5300000",SLTR-209040,Cadastral_Registry_Raw/SLTR-209040,1,0,1,cadastral
+1953586,MIGRATE_1796239429.531_6b10704581a45_IMG_0002jpg,IMG_0002.jpg,EDMS/BLIND_SCAN/Cadastral_Registry_Raw/SLTR-209040/A4/IMG_0002.jpg,A4,Document,"Migrated from folder: SLTR-209040",pending,50407,,,"2026-12-02 20:23:49.5300000","2026-12-02 20:23:49.5300000",SLTR-209040,Cadastral_Registry_Raw/SLTR-209040,1,0,1,cadastral
+1953587,MIGRATE_1796239429.5311_6b10704581a73_IMG_0003jpg,IMG_0003.jpg,EDMS/BLIND_SCAN/Cadastral_Registry_Raw/SLTR-209040/A4/IMG_0003.jpg,A4,Document,"Migrated from folder: SLTR-209040",pending,50407,,,"2026-12-02 20:23:49.5300000","2026-12-02 20:23:49.5300000",SLTR-209040,Cadastral_Registry_Raw/SLTR-209040,1,0,1,cadastral
+1953588,MIGRATE_1796239429.5311_6b10704581a8f_IMG_0004jpg,IMG_0004.jpg,EDMS/BLIND_SCAN/Cadastral_Registry_Raw/SLTR-209040/A4/IMG_0004.jpg,A4,Document,"Migrated from folder: SLTR-209040",pending,50407,,,"2026-12-02 20:23:49.5300000","2026-12-02 20:23:49.5300000",SLTR-209040,Cadastral_Registry_Raw/SLTR-209040,1,0,1,cadastral
+1953589,MIGRATE_1796239429.5311_6b10704581aa8_IMG_0005jpg,IMG_0005.jpg,EDMS/BLIND_SCAN/Cadastral_Registry_Raw/SLTR-209040/A4/IMG_0005.jpg,A4,Document,"Migrated from folder: SLTR-209040",pending,50407,,,"2026-12-02 20:23:49.5300000","2026-12-02 20:23:49.5300000",SLTR-209040,Cadastral_Registry_Raw/SLTR-209040,1,0,1,cadastral
+1953590,MIGRATE_1796239429.5311_6b10704581ac2_IMG_0006jpg,IMG_0006.jpg,EDMS/BLIND_SCAN/Cadastral_Registry_Raw/SLTR-209040/A4/IMG_0006.jpg,A4,Document,"Migrated from folder: SLTR-209040",pending,50407,,,"2026-12-02 20:23:49.5300000","2026-12-02 20:23:49.5300000",SLTR-209040,Cadastral_Registry_Raw/SLTR-209040,1,0,1,cadastral

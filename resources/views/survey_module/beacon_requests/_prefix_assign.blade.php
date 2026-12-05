@@ -3,9 +3,15 @@
      prefix" and picks one of the single letters nobody holds (F, J, L ...), or types a prefix; either is checked for
      duplicates in the background before Assign. Self-contained (no Alpine needed). Opened by
      window.svPrefixAssign({ id, name, letters }) from a row, or with no company from the tool, where it is picked.
-     $paCompanies: approved companies (id, name, beacon_letters) for the tool's picker, or null. --}}
+     $paCompanies: approved companies (id, name, beacon_letters) for the tool's picker, or null.
+     2026-12-04 (user: "the prefix should be drop down and with a lookup table, with field for is_used"): the Prefix is
+     one drop-down of the unused prefixes in survey_company_beacon_prefixes (is_used synced first), the missing single
+     letters first, then the two-letter ones; nothing is typed. --}}
 @php
-  $paMissing = app(\App\Services\Survey\SurveyCompanyRegistry::class)->missingLetters();
+  $paRegistry = app(\App\Services\Survey\SurveyCompanyRegistry::class);
+  $paFree = $paRegistry->prefixLookupInstalled() ? $paRegistry->freePrefixes() : $paRegistry->missingLetters();
+  $paSingle = array_values(array_filter($paFree, fn ($p) => strlen($p) === 1));
+  $paDouble = array_values(array_filter($paFree, fn ($p) => strlen($p) > 1));
   $paCompanies = $paCompanies ?? null;
 @endphp
 <div id="svPa" class="svpa-ovl" hidden role="dialog" aria-modal="true" aria-labelledby="svPaTitle">
@@ -45,16 +51,20 @@
         </label>
       @endif
       <div class="svpa-cur" data-pa-cur hidden></div>
-      <label class="svpa-miss"><input type="checkbox" data-pa-usemiss @disabled(! $paMissing)> <i class="fas fa-rotate-left"></i> Use a missing prefix
-        <span style="font-weight:400;color:#6b7280;">({{ $paMissing ? count($paMissing) . ' free: ' . implode(', ', $paMissing) : 'none free' }})</span></label>
-      <label class="f" data-pa-missrow hidden>Missing prefix
+      <label class="f">Prefix <span style="font-weight:400;color:#6b7280;">(unused prefixes only{{ $paSingle ? ' · missing single letters: ' . implode(', ', $paSingle) : '' }})</span>
         <select data-pa-miss>
-          <option value="">— Select a missing prefix —</option>
-          @foreach ($paMissing as $l)<option value="{{ $l }}">{{ $l }}</option>@endforeach
+          <option value="">— Select a prefix —</option>
+          @if ($paSingle)
+            <optgroup label="Missing single letters ({{ count($paSingle) }})">
+              @foreach ($paSingle as $l)<option value="{{ $l }}">{{ $l }}</option>@endforeach
+            </optgroup>
+          @endif
+          @if ($paDouble)
+            <optgroup label="Two letters ({{ count($paDouble) }} free)">
+              @foreach ($paDouble as $l)<option value="{{ $l }}">{{ $l }}</option>@endforeach
+            </optgroup>
+          @endif
         </select>
-      </label>
-      <label class="f" data-pa-typerow>Prefix <span style="font-weight:400;color:#6b7280;">(one to three letters)</span>
-        <input type="text" data-pa-type maxlength="3" autocomplete="off" placeholder="e.g. F">
       </label>
       <input type="hidden" name="letters" value="">
       <div class="svpa-chk" data-pa-chk></div>
@@ -72,8 +82,8 @@
   if (!ovl || ovl.dataset.ready) return; ovl.dataset.ready = '1';
   var q = function (s) { return form.querySelector(s); };
   var checkUrl = @json(route('survey-module.beacon-requests.companies.prefix-check'));
-  var pick = q('[data-pa-company]'), cur = q('[data-pa-cur]'), useMiss = q('[data-pa-usemiss]'), missRow = q('[data-pa-missrow]'), miss = q('[data-pa-miss]');
-  var typeRow = q('[data-pa-typerow]'), typed = q('[data-pa-type]'), hidden = q('[name=letters]'), chk = q('[data-pa-chk]'), ok = q('[data-pa-ok]');
+  var pick = q('[data-pa-company]'), cur = q('[data-pa-cur]'), miss = q('[data-pa-miss]');
+  var hidden = q('[name=letters]'), chk = q('[data-pa-chk]'), ok = q('[data-pa-ok]');
   var company = null, seq = 0, timer = null;
   var say = function (t, cls) { chk.textContent = t || ''; chk.className = 'svpa-chk' + (cls ? ' ' + cls : ''); };
   var setCompany = function (c) {
@@ -84,7 +94,7 @@
     if (company) { cur.querySelector('span').textContent = company.name; cur.querySelector('b').textContent = company.letters || 'none'; }
     run();
   };
-  var value = function () { return (useMiss.checked ? miss.value : typed.value).toUpperCase().replace(/[^A-Z]/g, ''); };
+  var value = function () { return miss.value.toUpperCase().replace(/[^A-Z]/g, ''); };
   // The duplicate check, in the background, as the prefix is picked or typed.
   var run = function () {
     var v = value(); hidden.value = v; ok.disabled = true; clearTimeout(timer);
@@ -100,11 +110,11 @@
     }, 250);
   };
   var open = function (c) {
-    form.reset(); useMiss.checked = false; missRow.hidden = true; typeRow.hidden = false; say('', '');
+    form.reset(); say('', '');
     if (pick) { pick.closest('[data-pa-pickrow]').hidden = !!(c && c.id); pick.value = c && c.id ? String(c.id) : ''; }
     setCompany(c && c.id ? c : null);
     ovl.hidden = false;
-    (c && c.id ? (useMiss.disabled ? typed : useMiss) : (pick || typed)).focus();
+    (c && c.id ? miss : (pick || miss)).focus();
   };
   var close = function () { ovl.hidden = true; };
   window.svPrefixAssign = open;
@@ -112,9 +122,7 @@
     var o = pick.selectedOptions[0];
     setCompany(pick.value ? { id: pick.value, name: o.dataset.name, letters: o.dataset.letters } : null);
   });
-  useMiss.addEventListener('change', function () { missRow.hidden = !useMiss.checked; typeRow.hidden = useMiss.checked; run(); });
   miss.addEventListener('change', run);
-  typed.addEventListener('input', function () { typed.value = typed.value.toUpperCase().replace(/[^A-Z]/g, ''); run(); });
   form.addEventListener('submit', function (e) { if (ok.disabled || !company) { e.preventDefault(); return; } hidden.value = value(); ok.disabled = true; });
   q('[data-pa-x]').onclick = close; q('[data-pa-cancel]').onclick = close;
   ovl.addEventListener('click', function (e) { if (e.target === ovl) close(); });

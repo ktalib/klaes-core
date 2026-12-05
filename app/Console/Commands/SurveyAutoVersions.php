@@ -36,7 +36,7 @@ class SurveyAutoVersions extends Command
                 $version = $v ? $v->owner_name . '.' . $v->name : '(not made)';
                 $made += $v ? 1 : 0;
             } else {
-                $version = ($portal ? 'SG_' : '') . strtoupper(preg_replace('/[^A-Za-z0-9_]+/', '_', (string) ($h->username ?: 'user' . $h->id))) . '.' . AutoVersions::versionName($h);
+                $version = ($portal ? 'SG_' : '') . AutoVersions::shortName($h) . '.' . AutoVersions::versionName($h);
             }
             $rows[] = [$portal ? 'Portal' : 'Staff', $h->id, $h->username, $name, $why, $version];
         }

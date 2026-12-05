@@ -90,6 +90,34 @@
     </form>
 </div>
 @endif
+{{-- SLTR_Geometry PlotID start (Kunle's layer list, 2026-12-04): PlotID = start - 1 + OBJECTID, filled by KLAES. --}}
+@php
+    $spStatus = \App\Services\Survey\SltrPlotIds::installed() ? \App\Services\Survey\SltrPlotIds::status() : [];
+    $spStart = \App\Services\Survey\SltrPlotIds::start();
+@endphp
+@if($spStatus)
+<div class="iw-card mb-5">
+    <div class="iw-card-head" style="align-items:center">
+        <div>
+            <div class="iw-card-title"><span class="iw-icon-tile green"><i data-lucide="hash" class="h-5 w-5"></i></span> SLTR_Geometry Plot ID</div>
+            <div class="iw-card-sub">Each plot saved on SLTR_Geometry gets its Plot ID from here: the start, then one more for each plot (it follows the OBJECTID). Plot IDs already given are not changed, and the start can only move up, so no Plot ID repeats.</div>
+        </div>
+    </div>
+    <form method="POST" action="{{ route('configurable-entries.survey.plot-id-start') }}" class="flex flex-wrap items-end gap-4" style="padding:0 22px 18px">
+        @csrf
+        <div class="iw-field" style="min-width:160px">
+            <label class="iw-label">Start Plot ID <span class="req">*</span></label>
+            <input type="number" name="start" min="1" max="999999999" value="{{ $spStart }}" required class="iw-input">
+        </div>
+        <button class="iw-btn iw-btn-success iw-btn-sm" style="height:42px">Save</button>
+        <div class="ce-muted" style="flex-basis:100%">
+            @foreach($spStatus as $st)
+                {{ $st['layer'] }}: {{ number_format($st['plots']) }} plot{{ $st['plots'] === 1 ? '' : 's' }} so far{{ $st['last'] !== null ? ' · last Plot ID ' . $st['last'] : '' }} · next Plot ID <strong>{{ $st['next'] }}</strong>.@if(! $loop->last)<br>@endif
+            @endforeach
+        </div>
+    </form>
+</div>
+@endif
 {{-- Private Beacon Prefix (user, 2026-12-02): Manual Assign Beacon Prefix, as Land FC's missing serial numbers. The single
      letters left out of the list given to us (F, J, L ...) are offered by hand; a typed prefix is checked for duplicates
      too. The same pop-up is "Assign beacon prefix…" on the Companies row menu (MLPP-SG Registrations). SG / DSG only. --}}

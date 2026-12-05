@@ -169,6 +169,7 @@ return [
         // ---- File tracking and requests -------------------------------------------------
         'filetracker.*' => 'File Tracker/Tracking',
         'create-file-tracker.*' => 'File Tracker/Tracking',
+        'pre-klaes-file-requests.*' => 'Pre-KLAES File Requests',
         'secretariat-file-log.*' => 'File Movement (Department)',
         'digital-request.*' => 'Log a File',
         'file-search.*' => 'File Search',
@@ -207,6 +208,8 @@ return [
         'cadastral-dept.*' => 'Cad - Records',
         'cadastral.*' => 'Cad - Records',
         'gisedms.*' => 'GIS - Records',
+        // GIS › GIS Reports: the GIS dashboard (2026-12-04).
+        'gis-dashboard.*' => 'GIS Reports',
 
         // ---- Programmes, Sectional Titling, SLTR, Physical Planning ----------------------
         /*

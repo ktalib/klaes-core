@@ -2,7 +2,8 @@
          its own module "Quick Search - User"; the menu shows to holders of any File Tracking module. -->
     @php
       $ftQsUser = $hasRole('Quick Search - User') || $hasRole('File Tracker/Tracking');
-      $ftTracker = $hasRole('File Tracker/Tracking') || $ftQsUser || $hasRole('Log a File');
+      $ftPreKlaes = $hasRole('Pre-KLAES File Requests');   // its own module since 2026-12-03
+      $ftTracker = $hasRole('File Tracker/Tracking') || $ftQsUser || $hasRole('Log a File') || $ftPreKlaes;
     @endphp
     @if($ftTracker || $hasRole('File Movement (Department)'))
     <div class="py-1 px-3 mb-0.5 border-t border-slate-100">
@@ -57,6 +58,13 @@
           <a href="{{ route('create-file-tracker.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('create-file-tracker.index') && !request('url') ? 'active' : '' }}">
             <i data-lucide="file-plus" class="h-3.5 w-3.5 text-teal-400"></i>
             <span>Log a File</span>
+          </a>
+          @endif
+          {{-- after Log a File (user, 2026-12-03) --}}
+          @if($ftPreKlaes)
+          <a href="{{ route('pre-klaes-file-requests.index') }}" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('pre-klaes-file-requests.*') ? 'active' : '' }}">
+            <i data-lucide="file-clock" class="h-3.5 w-3.5 text-teal-400"></i>
+            <span>Pre-KLAES File Requests</span>
           </a>
           @endif
         </div>

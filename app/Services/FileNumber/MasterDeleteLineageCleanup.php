@@ -47,6 +47,10 @@ class MasterDeleteLineageCleanup
             $this->unwindDecommissioning($number, $counts);
         }
 
+        // The merger application that produced the file goes back to Approved, so it can be
+        // commissioned again (IND-2026-274, 2026-12-04: a Conversion merger that lost CON-).
+        $counts['plot_merger_applications'] = $this->safely('plot_merger_applications', fn () => $this->reopenMergers($numbers));
+
         $db = DB::connection('sqlsrv');
 
         // PRA transactions written for the file (a Change of Purpose writes one).
@@ -128,6 +132,31 @@ class MasterDeleteLineageCleanup
 
         $counts['decommissioned_files'] = ($counts['decommissioned_files'] ?? 0)
             + $db->table('decommissioned_files')->where('file_no', $number)->delete();
+    }
+
+    /**
+     * A merger commissioned to one of these numbers ("Commissioned to File No: X on ...", the
+     * single-file path) back to Approved, with a note in its remarks. Matched on the exact
+     * number, so CON-IND-2026-274 never reopens the merger of IND-2026-274. A batch merger
+     * ("Commissioned to Batch of N files") is left alone: other files of it may still stand.
+     */
+    private function reopenMergers(array $numbers): int
+    {
+        $db = DB::connection('sqlsrv');
+        $touched = 0;
+        foreach ($numbers as $number) {
+            $touched += $db->table('plot_merger_applications')
+                ->where('status', 'commissioned')
+                ->where('remarks', 'like', 'Commissioned to File No: ' . str_replace(['[', '%', '_'], ['[[]', '[%]', '[_]'], $number) . ' on %')
+                ->update([
+                    'status' => 'approved',
+                    'remarks' => "Reopened " . now()->toDateTimeString() . ": its commissioned file {$number} was master-deleted.",
+                    'updated_by' => auth()->id(),
+                    'updated_at' => now(),
+                ]);
+        }
+
+        return $touched;
     }
 
     /** Point the parent's flags back at its previous retirement, or clear them. */

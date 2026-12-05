@@ -40,6 +40,10 @@ class PlaceholderPhone
 
         return preg_match('/^(\d)\1+$/', $national) === 1          // 00000000000, 11111111111
             || preg_match('/^0[789][01]?0{7,}$/', $national) === 1   // 08000000000, 08100000000
+            // 08000000010, 08000000001: the zeros with a counter at the end, typed to make one
+            // placeholder per file (OSS batches, 2026-12-04). Six zeros after the prefix only, so
+            // real numbers such as 08100500500 stay; checked against every stored number first.
+            || preg_match('/^0[789][01]0{6}\d{2}$/', $national) === 1
             || in_array($national, ['08012345678', '07012345678', '09012345678', '01234567890', '12345678901', '08123456789'], true);
     }
 

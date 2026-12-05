@@ -61,6 +61,10 @@ class RouteServiceProvider extends ServiceProvider
             Route::middleware('web')
                 ->group(base_path('routes/survey_module.php'));
 
+            // GIS bridge (2026-12-03): the Digital Map's endpoints for the KAMMA / KADCA apps' copy of the map, cloned
+            // from survey_module.php (so it must load after it), without the 'web' group: GisBridge signs the user in.
+            Route::group([], base_path('routes/gis_bridge.php'));
+
             // Cadastral Department: registry, reports, charting/index cards,
             // plan & description. Separate from the legacy cadastral.* screens.
             Route::middleware('web')

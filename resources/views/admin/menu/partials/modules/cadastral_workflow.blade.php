@@ -285,9 +285,12 @@
             {{-- The Digital Plotting map for the GIS desk (user, 2026-11-22), named e-Charting and put
                  first (user, 2026-11-23); Digital Map was taken off this sidebar the same day.
                  Whoever has GIS sees it, no new role. ?url= only decides which sidebar lights the entry. --}}
-            {!! $cadLink('e-Charting', route('survey-module.survey-plans.digital') . '?url=cadastral', 'map-pinned', request()->routeIs('survey-module.survey-plans.digital') && request()->query('url') === 'cadastral') !!}
-            {{-- The Cadastral GIS Unit's buffer analysis (transcript, 2026-10-16); AD GIS sends to KAMMA / Physical Planning. --}}
-            {!! $cadLink($cadLabel('cadastral_gis', 'buffer', 'Buffer Analysis'), $cadDeskUrl('cadastral_gis', 'buffer'), 'radius', $cadDeskOn('cadastral_gis', 'buffer') || $cadDeskOn('cadastral_gis'), $cadBadge($cadCount('cadastral_gis', 'buffer'), 'Buffer Analysis')) !!}
+            {{-- Opens the map straight away; the Buffer interface lives under Buffer Analysis only (user, 2026-12-04). --}}
+            @php $cadBufferMap = request()->routeIs('survey-module.survey-plans.digital') && request()->query('url') === 'cadastral' && request()->query('mode') === 'buffer'; @endphp
+            {!! $cadLink('e-Charting', route('survey-module.survey-plans.digital') . '?url=cadastral', 'map-pinned', request()->routeIs('survey-module.survey-plans.digital') && request()->query('url') === 'cadastral' && ! $cadBufferMap) !!}
+            {{-- The Cadastral GIS Unit's buffer analysis (transcript, 2026-10-16); AD GIS sends to KAMMA / Physical Planning.
+                 Its tab card offers the files or the Buffer interface; it stays lit on the Buffer interface. --}}
+            {!! str_replace('<a ', '<a data-tab-card="cad-gis-buffer" ', $cadLink($cadLabel('cadastral_gis', 'buffer', 'Buffer Analysis'), $cadDeskUrl('cadastral_gis', 'buffer'), 'radius', $cadDeskOn('cadastral_gis', 'buffer') || $cadDeskOn('cadastral_gis') || $cadBufferMap, $cadBadge($cadCount('cadastral_gis', 'buffer'), 'Buffer Analysis'))) !!}
             {!! $cadApproval('cadastral_gis', 'AD GIS') !!}
           @endif
           @if($cadExtract)

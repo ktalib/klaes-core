@@ -638,7 +638,31 @@
                                         <div class="p-5 space-y-4">
                                             <div>
                                                 <label class="block text-xs font-bold text-slate-600 mb-1 uppercase">Full File Number</label>
-                                                <div class="px-4 py-2 bg-blue-50 border border-blue-100 rounded-lg font-mono text-xs text-blue-700 font-bold shadow-inner" x-text="formData.full_file_number"></div>
+                                                {{-- INDEXED FILE (Manual) numbers can be corrected; a commissioned number stays (user, 2026-12-04).
+                                                     Picked, not typed (user): Prefix, Year (earlier years, as Manual) and Serial, as on the
+                                                     Generate card; the full number builds itself. --}}
+                                                <template x-if="formData.number_editable && !viewMode">
+                                                    <div class="grid grid-cols-3 gap-2 mb-2">
+                                                        <select x-model="formData.re_prefix" aria-label="Prefix"
+                                                            class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 shadow-sm">
+                                                            <option value="DCIV">DCIV</option>
+                                                            <option value="LPCC">LPCC</option>
+                                                        </select>
+                                                        <select x-model="formData.re_year" aria-label="Year"
+                                                            class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 shadow-sm">
+                                                            <template x-for="y in renumberYears" :key="y">
+                                                                <option :value="String(y)" x-text="y" :selected="String(y) === String(formData.re_year)"></option>
+                                                            </template>
+                                                        </select>
+                                                        <input type="number" min="1" step="1" x-model="formData.re_serial" aria-label="Serial number" placeholder="Serial"
+                                                            @keydown="['e', 'E', '+', '-', '.', ','].includes($event.key) && $event.preventDefault()"
+                                                            @input="formData.re_serial = String($event.target.value).replace(/\D/g, '').replace(/^0+/, '')"
+                                                            class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 focus:outline-none focus:ring-4 focus:ring-blue-500/10 focus:border-blue-500 shadow-sm">
+                                                    </div>
+                                                </template>
+                                                <div x-show="formData.number_editable && !viewMode" class="px-4 py-2 bg-blue-50 border border-blue-100 rounded-lg font-mono text-xs text-blue-700 font-bold shadow-inner" x-text="renumberTarget || formData.full_file_number"></div>
+                                                <p x-show="formData.number_editable && !viewMode" class="mt-1 text-[11px] text-slate-500">Indexed file: pick the right Prefix, Year and Serial. The number changes everywhere and takes the new number's tracking ID.</p>
+                                                <div x-show="!formData.number_editable || viewMode" class="px-4 py-2 bg-blue-50 border border-blue-100 rounded-lg font-mono text-xs text-blue-700 font-bold shadow-inner" x-text="formData.full_file_number"></div>
                                             </div>
 
                                             <div>
@@ -732,7 +756,11 @@
                                         <div class="p-5 space-y-4">
                                             <div>
                                                 <label class="block text-xs font-bold text-slate-600 mb-1 uppercase">Tracking ID</label>
-                                                <div class="px-4 py-2 bg-red-50 border border-red-100 rounded-lg font-mono text-xs text-red-600 font-extrabold shadow-inner" x-text="formData.tracking_id || 'N/A'"></div>
+                                                <div class="px-4 py-2 bg-red-50 border border-red-100 rounded-lg font-mono text-xs text-red-600 font-extrabold shadow-inner" x-text="(formData.number_editable && !viewMode && formData.re_tracking_id) ? formData.re_tracking_id : (formData.tracking_id || 'N/A')"></div>
+                                                {{-- A corrected number (INDEXED FILE) shows the tracking ID it will take, looked up as it is picked. --}}
+                                                <p x-show="formData.number_editable && !viewMode && formData.re_status" class="mt-1 text-[11px] font-semibold"
+                                                   :class="formData.re_status === 'ok' ? 'text-emerald-700' : (formData.re_status === 'checking' ? 'text-slate-500' : 'text-rose-600')"
+                                                   x-text="({ ok: 'New tracking ID for ' + renumberTarget + ' (was ' + (formData.original_tracking_id || '-') + '). Saved on Update.', checking: 'Looking up ' + renumberTarget + '…', taken: renumberTarget + ' is already issued to another file.', missing: renumberTarget + ' is not free in the DCIV grouping register.', error: 'Could not look up ' + renumberTarget + '.' })[formData.re_status] || ''"></p>
                                             </div>
 
                                             <div class="grid grid-cols-2 gap-4">

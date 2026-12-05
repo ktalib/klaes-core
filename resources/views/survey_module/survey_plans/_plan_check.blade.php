@@ -11,10 +11,13 @@
   $spcMode = $spcMode ?? 'upload';
   // Which department's map (?url): cadastral and cadastral-charting (1st Charting's map tab) are both Cadastral e-Charting.
   $spcUrl = (string) request('url');
-  $spcArea = str_starts_with($spcUrl, 'cadastral') ? 'cadastral' : (in_array($spcUrl, ['pp', 'kamma', 'kadca', 'sltr', 'st'], true) ? $spcUrl : null);   // sltr, st: CR 02122026 item 9
+  $spcArea = str_starts_with($spcUrl, 'cadastral') ? 'cadastral' : (in_array($spcUrl, ['pp', 'kamma', 'kadca', 'sltr', 'st', 'kangis', 'gis', 'sp'], true) ? $spcUrl : null);   // sltr, st: CR 02122026 item 9
   // A charting desk's map tab charts into one stage (Change Request 02122026 items 6-7): 1st Charting -> Preliminary,
   // 2nd / Final Charting -> Final. GIS › e-Charting keeps both.
   $spcChtStage = \App\Services\Survey\GisAreas::chartingStage($spcUrl, request('queue'));
+  // The Buffer interface (2026-12-04): Cadastral's map showing Preliminary e-Charting only, Select the one tool. Kunle,
+  // 2026-12-04: the buffer is a fixed layer (Metropolitan Kano and the Urban Centres); the plots are checked against it, not buffered again.
+  $spcBuffer = $spcUrl === 'cadastral' && request('mode') === 'buffer' && ! $spcChtStage;
   $spcPrefill = $spcPrefill ?? null;
   // After a failed upload, the entered system and reference come back.
   if ($spcMode === 'upload' && ! $spcPrefill && (old('coord_system') || old('beacons'))) {
@@ -33,6 +36,9 @@
   // Section numbers: Digital Plotting has no reference section (2).
   $spcN = $spcDigital ? ['beacons' => 2, 'map' => 3] : ['beacons' => 3, 'map' => 4];
   if ($spcReview) $spcN['map'] = 3;   // review: section 3 (other beacons) is hidden
+  // The coordinate system and the beacons are on the Coordinate System and COGO toolbars (Kunle, 2026-12-04), so the
+  // Map is section 1 on a Digital Map.
+  if ($spcDigital && ! $spcReview) $spcN['map'] = 1;
   $spcErrors = isset($errors) ? collect($errors->getMessages())->filter(fn ($m, $k) => str_starts_with($k, 'beacons') || $k === 'coord_system')->flatten() : collect();
 @endphp
 @php
@@ -54,20 +60,25 @@
         ? route('surveyor-portal.survey-plans.gis-tables', ['layer' => '__LAYER__'])
         : route('survey-module.survey-plans.gis-tables', ['layer' => '__LAYER__']);
 @endphp
-<div class="spc @if ($spcReview) spc-review @endif" id="spc" @if ($spcFlUrl) data-fl="{{ $spcFlUrl }}" data-fl-plan="{{ $spcFlPortal ? '' : $spcFlPlan }}" @if ($spcFlPortal) data-fl-portal="1" @endif @endif data-review="{{ $spcReview ? '1' : '0' }}" @if ($spcFlPlan !== '' && ! $spcFlPortal && \App\Models\Survey\SurveyPlanLayout::installed()) data-layout="{{ route('survey-module.survey-plans.layout', $spcFlPlan) }}" @endif data-gdb-catalog="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog') : route('survey-module.survey-plans.gdb-catalog') }}" data-gdb-read="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog.read') : route('survey-module.survey-plans.gdb-catalog.read') }}" @if (! request()->routeIs('surveyor-portal.*') && \Illuminate\Support\Facades\Route::has('survey-module.survey-plans.gdb.connections.index')) data-gdb-conn="{{ route('survey-module.survey-plans.gdb.connections.index') }}" @endif @if (request()->routeIs('surveyor-portal.*') && \Illuminate\Support\Facades\Route::has('surveyor-portal.survey-plans.gdb.versions.index')) data-gdb-ver="{{ preg_replace('#/versions$#', '', route('surveyor-portal.survey-plans.gdb.versions.index')) }}" @endif @if (! request()->routeIs('surveyor-portal.*') && auth()->user() && method_exists(auth()->user(), 'isSuperAdmin') && auth()->user()->isSuperAdmin()) data-gis-admin="1" @endif @if (! empty($spcPp) || request('url') === 'pp') data-pp="1" @endif @if ($spcArea) data-fl-area="{{ $spcArea }}" @endif @if ($spcChtStage) data-cht-stage="{{ $spcChtStage }}" @endif data-csrf="{{ csrf_token() }}" @if (! request()->routeIs('surveyor-portal.*') && auth()->user()) data-me="{{ auth()->user()->username ?? auth()->user()->name }}" @endif data-column-picker="off" data-mode="{{ $spcMode }}" data-search="{{ $spcSearchUrl }}" data-gis="{{ $spcGisUrl }}" data-plot-colours="{{ json_encode(\App\Services\Survey\SurveySettings::plotTypeColourRules()) }}" data-sheet-tiles="{{ request()->routeIs('surveyor-portal.*') ? '' : dirname(route('survey-module.survey-plans.sheet-tiles.info', [], false)) }}" data-gis-table="{{ $spcGisTableUrl }}"data-gis-full="{{ request()->routeIs('surveyor-portal.*') ? '0' : '1' }}" data-prefill='@json($spcPrefill)'>
+<div class="spc @if ($spcReview) spc-review @endif" id="spc" @if ($spcFlUrl) data-fl="{{ $spcFlUrl }}" data-fl-plan="{{ $spcFlPortal ? '' : $spcFlPlan }}" @if ($spcFlPortal) data-fl-portal="1" @endif @endif data-review="{{ $spcReview ? '1' : '0' }}" @if ($spcFlPlan !== '' && ! $spcFlPortal && \App\Models\Survey\SurveyPlanLayout::installed()) data-layout="{{ route('survey-module.survey-plans.layout', $spcFlPlan) }}" @endif data-gdb-catalog="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog') : route('survey-module.survey-plans.gdb-catalog') }}" data-gdb-read="{{ request()->routeIs('surveyor-portal.*') ? route('surveyor-portal.survey-plans.gdb-catalog.read') : route('survey-module.survey-plans.gdb-catalog.read') }}" @if (! request()->routeIs('surveyor-portal.*') && \Illuminate\Support\Facades\Route::has('survey-module.survey-plans.gdb.connections.index')) data-gdb-conn="{{ route('survey-module.survey-plans.gdb.connections.index') }}" @endif @if (request()->routeIs('surveyor-portal.*') && \Illuminate\Support\Facades\Route::has('surveyor-portal.survey-plans.gdb.versions.index')) data-gdb-ver="{{ preg_replace('#/versions$#', '', route('surveyor-portal.survey-plans.gdb.versions.index')) }}" @endif @if (! request()->routeIs('surveyor-portal.*') && auth()->user() && method_exists(auth()->user(), 'isSuperAdmin') && auth()->user()->isSuperAdmin()) data-gis-admin="1" @endif @if (! empty($spcPp) || request('url') === 'pp') data-pp="1" @endif @if ($spcArea) data-fl-area="{{ $spcArea }}" @endif @if ($spcChtStage) data-cht-stage="{{ $spcChtStage }}" @endif @if ($spcBuffer) data-buffer-mode="1" @endif data-csrf="{{ csrf_token() }}" @if (! request()->routeIs('surveyor-portal.*') && auth()->user()) data-me="{{ auth()->user()->username ?? auth()->user()->name }}" @endif data-column-picker="off" data-mode="{{ $spcMode }}" data-search="{{ $spcSearchUrl }}" data-gis="{{ $spcGisUrl }}" data-plot-colours="{{ json_encode(\App\Services\Survey\SurveySettings::plotTypeColourRules()) }}" data-sheet-tiles="{{ request()->routeIs('surveyor-portal.*') ? '' : dirname(route('survey-module.survey-plans.sheet-tiles.info', [], false)) }}" data-gis-table="{{ $spcGisTableUrl }}"data-gis-full="{{ request()->routeIs('surveyor-portal.*') ? '0' : '1' }}" data-prefill='@json($spcPrefill)'>
   {{-- Coloured top bar with Refresh and Reset, as on the FC commissioning card (user, 2026-11-15).
        Refresh reloads the Beacon Register and redraws, keeping what is typed; Reset clears what was entered. --}}
-  <div class="spc-topbar">
+  {{-- Each module's map has its own colour (user, 2026-12-04): its sidebar colour; Survey's own map is pink, the portal stays teal. --}}
+  <div class="spc-topbar spc-topbar--{{ $spcArea ?? (request()->routeIs('surveyor-portal.*') ? 'portal' : 'survey') }}">
     <div class="spc-topbar-t"><span class="spc-topbar-ic"><i class="fas fa-map-location-dot"></i></span>
       @php
         // The banner follows the sidebar entry that opened the map (2026-11-29).
         $spcBanner = match (request('url')) {
-            'cadastral', 'cadastral-charting' => [\App\Services\Survey\GisAreas::chartingLabel($spcChtStage), 'Choose the plan, then draw the plot (or its sides) on the map'],
+            'cadastral', 'cadastral-charting' => $spcBuffer ? ['Buffer', 'Check whether each Preliminary e-Charting plot falls within or outside the fixed buffer (Metropolitan Kano and the Urban Centres)']
+                : [\App\Services\Survey\GisAreas::chartingLabel($spcChtStage), 'Choose the plan, then draw the plot (or its sides) on the map'],
             'pp' => ['Digital Map · Physical Planning', 'Draw the plot: its sides and area show, then its details'],
             'kamma' => ['Digital Map · KAMMA', 'Draw the plot: its sides and area show, then its details'],
             'kadca' => ['Digital Map · KADCA', 'Place the building site plan, then draw the buildings inside their plots'],
             'sltr' => ['Digital Map · SLTR', 'Draw the plot: its sides and area show, then its details'],
+            'sp' => ['GIS · Special Assignment', 'The plots by land use: zoom in to see them'],
             'st' => ['Digital Map · Sectional Titling', 'Draw the plot: its sides and area show, then its details'],
+            'kangis' => ['Digital Map · KANGIS', 'Draw the plot: its sides and area show, then its details'],
+            'gis' => ['GIS Interface', 'Draw the plot: its sides and area show, then its details'],
             default => null,
         };
       @endphp
@@ -218,7 +229,7 @@
     </div>
     <div class="spc-bt">
       <table class="spc-trav-table">
-        <thead><tr><th>Line</th><th>From Beacon</th><th>X</th><th>Y</th><th>Z</th><th>Bearing</th><th>Distance (m)</th><th>To Beacon</th><th>X</th><th>Y</th><th>Z</th><th></th></tr></thead>
+        <thead><tr><th>Line</th><th>From Beacon</th><th>X</th><th>Y</th><th>Z</th><th>Bearing</th><th>Distance (m)</th><th title="Curved side only: the arc's radius, curving Right or Left. Bearing and Distance are then the chord's.">Radius (m)</th><th>To Beacon</th><th>X</th><th>Y</th><th>Z</th><th></th></tr></thead>
         <tbody id="spc-travRows"></tbody>
       </table>
     </div>
@@ -263,6 +274,8 @@
   </div>
   </div></div>
 
+  {{-- No "1 Map" header on a Digital Map (user, 2026-12-04: "remove the label"): the map is the page; its legend went with it. --}}
+  @unless ($spcDigital && ! $spcReview)
   <div class="spc-group"><span class="n">{{ $spcN['map'] }}</span><span>Map</span>
     <span class="aside spc-legend">
       <span><span class="spc-dot" style="background:var(--spc-ref)"></span>{{ $spcDigital ? 'X1 (reference)' : 'Reference coordinate' }}</span>
@@ -271,11 +284,17 @@
       <span><span class="spc-dot" style="background:var(--spc-ctl)"></span>Control point</span>
       <span><span class="spc-dot" style="background:var(--spc-draw)"></span>Drawn</span>
     </span></div>
+  @endunless
   <div class="spc-mapbox" id="spc-mapbox">
     {{-- Map tools as ArcMap-style toolbars above the map header (user, 2026-11-16): icon buttons, grips and separators; toggles stay checkboxes for the JS. --}}
     <div class="spc-toctools" id="spc-tocTools" role="toolbar" aria-label="Map tools">
-      <div class="tb">
+      {{-- Tools (Kunle, 2026-12-04, as ArcMap's Tools toolbar): zoom in / out, the basemap, full extent and the Previous / Next
+           Extent arrows (keys < and >). The toolbars' order is set in survey-plan-check.css (#spc-tocTools order). --}}
+      <div class="tb" id="spc-navTb" role="group" aria-label="Tools">
         <span class="grip" aria-hidden="true"></span>
+        <span class="tb-lbl" aria-hidden="true">Tools</span>
+        <button type="button" class="mb" id="spc-zoomIn" title="Zoom In" aria-label="Zoom in"><i class="fas fa-magnifying-glass-plus"></i></button>
+        <button type="button" class="mb" id="spc-zoomOut" title="Zoom Out" aria-label="Zoom out"><i class="fas fa-magnifying-glass-minus"></i></button>
         <button type="button" class="mb" id="spc-btn-street" title="Street map" aria-label="Street map"><i class="fas fa-road"></i></button>
         <button type="button" class="mb active" id="spc-btn-satellite" title="Satellite imagery" aria-label="Satellite imagery"><i class="fas fa-satellite"></i></button>
         <span class="sep" aria-hidden="true"></span>
@@ -283,9 +302,7 @@
         <label class="mb tg" title="Coordinate grid in the chosen system"><input type="checkbox" id="spc-gridOn"><i class="fas fa-border-all"></i><span class="sr">Grid</span></label>
         <span class="sep" aria-hidden="true"></span>
         <button type="button" class="mb" id="spc-mapFit" title="Full extent: zoom to the beacons" aria-label="Full extent"><i class="fas fa-expand"></i></button>
-        {{-- Previous / Next Extent, as ArcMap's Tools toolbar (user, 2026-12-03); keys < and >. --}}
-        <button type="button" class="mb" id="spc-extBack" disabled title="Go Back To Previous Extent: back to the previous extent of the map after navigating (key <)" aria-label="Go back to previous extent"><i class="fas fa-arrow-left"></i></button>
-        <button type="button" class="mb" id="spc-extFwd" disabled title="Go To Next Extent: forward again through the extents you have been viewing (key >)" aria-label="Go to next extent"><i class="fas fa-arrow-right"></i></button>
+        <button type="button" class="mb" id="spc-extBack" disabled title="Go Back To Previous Extent: back to the previous extent of the map after navigating (key <)" aria-label="Go back to previous extent"><i class="fas fa-arrow-left"></i></button><button type="button" class="mb" id="spc-extFwd" disabled title="Go To Next Extent: forward again through the extents you have been viewing (key >)" aria-label="Go to next extent"><i class="fas fa-arrow-right"></i></button>
       </div>
       <div class="tb" id="spc-tools" role="group" aria-label="Features">
         <span class="grip" aria-hidden="true"></span>
@@ -347,6 +364,9 @@
           <option value="Letter-portrait">Letter Portrait</option><option value="Letter-landscape">Letter Landscape</option></select>
         <span class="sep" aria-hidden="true"></span>
         <button type="button" class="mb" id="spc-loExport" title="Export the page: PNG or PDF" aria-haspopup="menu"><i class="fas fa-file-export"></i><span class="tb-txt">Export</span><i class="fas fa-caret-down" style="font-size:10px"></i></button>
+        {{-- Recommended Site Plan (user, 2026-12-04): PP and KAMMA maps only (the script shows it there); the plot's row
+             in its Attribute Table has it too. --}}
+        <button type="button" class="mb" id="spc-loSite" hidden title="Recommended Site Plan: the selected plot on the sheet, in its format"><i class="fas fa-file-signature"></i><span class="tb-txt">Site Plan</span></button>
         <span class="lo-status" id="spc-loStatus" aria-live="polite"></span>
       </div>
       {{-- Data Driven Pages toolbar, as ArcMap's (Kunle, 2026-11-25): Setup, Refresh, the page list, the arrows, the page
@@ -436,9 +456,8 @@
            and remove them from the card header"). --}}
     </aside>
     <div class="spc-map" id="spc-map">
-      @if ($spcMode === 'upload')
-        <span class="spc-map-watermark" aria-hidden="true">Dev-SDK4.3-Demo</span>
-      @endif
+      {{-- Permanent demo label (2026-12-04): DO NOT REMOVE until explicitly instructed. --}}
+      <span class="spc-map-watermark" aria-hidden="true">Dev-SDK4.3-Demo</span>
       <div class="spc-fullstats" id="spc-fullStats"></div>
     </div>
     <aside class="spc-side" id="spc-side" aria-label="Entry beside the map"><div class="spc-side-h"><i class="fas fa-table-columns"></i> Entry <button type="button" id="spc-sideClose">Back under the map</button></div></aside>

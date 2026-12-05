@@ -148,7 +148,11 @@ class PlottingFieldDefaults
         }
         $locked = $this->lockedNames($role, $kind);
         foreach ($fields as $f) {
-            if (! in_array($f['name'], $locked, true)) $out[] = $f;
+            if (in_array($f['name'], $locked, true)) continue;
+            // A field KLAES fills that the layer already has (SLTR_Geometry's PlotID, 2026-12-04) keeps its definition:
+            // a Properties save never makes it typed.
+            $cur = $byName[$f['name']] ?? null;
+            $out[] = $cur && (! empty($cur['key']) || ! empty($cur['auto'])) ? $cur : $f;
         }
 
         return $out;

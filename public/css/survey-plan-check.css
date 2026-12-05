@@ -151,6 +151,10 @@
 .spc .spc-mapbar .mb { height: 32px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 8px; background: transparent; color: #cbd5e1; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .spc .spc-mapbar .mb:hover { background: rgba(255,255,255,.14); color: #fff; }
 .spc .spc-mapbar .mb.active { background: #2563eb; color: #fff; }
+/* Previous / Next Extent beside the Scale (Kunle, 2026-12-04). */
+.spc .spc-mapbar .spc-extnav { margin-right: 8px; }
+.spc .spc-mapbar .spc-extnav .mb { padding: 0 9px; }
+.spc .spc-mapbar .spc-extnav .mb:disabled { opacity: .4; cursor: not-allowed; background: transparent; color: #cbd5e1; }
 .spc .spc-mapbar .snap { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; padding: 0 8px; cursor: pointer; margin: 0; color: #e2e8f0; }
 .spc .spc-mapbar .grow { flex: 1; }
 .spc .spc-mapbar .gridtag { font-size: 12px; font-weight: 600; color: #93c5fd; }
@@ -159,7 +163,8 @@
 .spc .spc-mapbody.notoc { grid-template-columns: minmax(0, 1fr); }
 .spc .spc-mapbody.notoc .spc-toc { display: none; }
 .spc .spc-map { position: relative; height: 100%; min-height: 0; }
-.spc[data-mode="upload"] .spc-map-watermark { position: absolute; right: 12px; bottom: 34px; z-index: 6; color: #dc2626; background: rgba(255,255,255,.82); border: 1px solid rgba(220,38,38,.3); border-radius: 6px; padding: 3px 7px; font: 700 11px/1.2 system-ui, sans-serif; letter-spacing: .08em; pointer-events: none; user-select: none; }
+/* Permanent demo label (2026-12-04): DO NOT REMOVE until explicitly instructed. */
+.spc .spc-map-watermark { position: absolute; right: 12px; bottom: 34px; z-index: 6; color: #dc2626; background: rgba(255,255,255,.82); border: 1px solid rgba(220,38,38,.3); border-radius: 6px; padding: 3px 7px; font: 700 11px/1.2 system-ui, sans-serif; letter-spacing: .08em; pointer-events: none; user-select: none; }
 .spc .spc-drawinfo { position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); z-index: 5; background: rgba(15,23,42,.88); color: #fff; font-size: 12px; padding: 7px 12px; border-radius: 8px; max-width: calc(100% - 24px); text-align: center; }
 .spc .spc-fullstats { position: absolute; left: 12px; bottom: 34px; z-index: 5; background: rgba(15,23,42,.88); color: #fff; font-size: 12px; padding: 8px 12px; border-radius: 10px; display: none; gap: 2px; }
 .spc .spc-mapbox.full { position: fixed; inset: 0; z-index: 3000; border-radius: 0; border: 0; grid-template-rows: auto auto auto minmax(0, 1fr); }
@@ -466,6 +471,18 @@ body.spc-noscroll { overflow: hidden; }
 /* ── Card top bar: Refresh / Reset (2026-11-15) ── */
 .spc .spc-topbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px; color: #fff;
   background: linear-gradient(135deg, #0f766e, #0e7490 60%, #1d4ed8); box-shadow: 0 6px 18px rgba(14,116,144,.25); }
+/* Each module's map header in its own colour (user, 2026-12-04: "all the gis should have their color different"): the
+   module's sidebar colour; GIS keeps the teal (KANGIS has the yellow), KAMMA / KADCA take their own. */
+.spc .spc-topbar--survey     { background: linear-gradient(135deg, #db2777, #be185d 60%, #9d174d); box-shadow: 0 6px 18px rgba(190,24,93,.25); }
+.spc .spc-topbar--cadastral  { background: linear-gradient(135deg, #e11d48, #be123c 60%, #881337); box-shadow: 0 6px 18px rgba(190,18,60,.25); }
+.spc .spc-topbar--pp         { background: linear-gradient(135deg, #dc2626, #b91c1c 60%, #7f1d1d); box-shadow: 0 6px 18px rgba(185,28,28,.25); }
+.spc .spc-topbar--kamma      { background: linear-gradient(135deg, #334155, #1e293b 60%, #0f172a); box-shadow: 0 6px 18px rgba(15,23,42,.25); }   /* the KAMMA app's slate */
+.spc .spc-topbar--kadca      { background: linear-gradient(135deg, #7c3aed, #6d28d9 60%, #4c1d95); box-shadow: 0 6px 18px rgba(109,40,217,.25); }
+.spc .spc-topbar--sltr       { background: linear-gradient(135deg, #65a30d, #4d7c0f 60%, #365314); box-shadow: 0 6px 18px rgba(77,124,15,.25); }
+.spc .spc-topbar--st         { background: linear-gradient(135deg, #2563eb, #1d4ed8 60%, #1e3a8a); box-shadow: 0 6px 18px rgba(29,78,216,.25); }
+.spc .spc-topbar--kangis     { background: linear-gradient(135deg, #ea580c, #f97316 50%, #c2410c); box-shadow: 0 6px 18px rgba(234,88,12,.25); }   /* as KANGIS's Log a File banner */
+.spc .spc-topbar--gis        { background: linear-gradient(135deg, #0f766e, #0e7490 60%, #155e75); box-shadow: 0 6px 18px rgba(14,116,144,.25); }
+.spc .spc-topbar--sp         { background: linear-gradient(135deg, #babf0c, #8f930a 60%, #5f6206); box-shadow: 0 6px 18px rgba(143,147,10,.25); }   /* its sidebar's rgb(186,191,12) */
 .spc .spc-topbar-t { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; }
 .spc .spc-topbar-t b { display: block; font-size: 15px; line-height: 1.2; }
 .spc .spc-topbar-t small { display: block; font-size: 12px; opacity: .85; }
@@ -851,3 +868,97 @@ body.spc-noscroll { overflow: hidden; }
 @media (max-width: 700px) { .spc .spc-mapstatus { flex-wrap: wrap; } .spc .spc-mapstatus .spc-xy { font-size: 11px; } }
 /* A feature's card on the map stays inside the map (2026-11-30: with the attribute table open it ran under the table). */
 .spc .spc-map .maplibregl-popup-content { overflow: auto; }
+
+/* COGO toolbar + window (Kunle, 2026-12-04): the beacon entry in a window over the map, opened from the toolbar. */
+.spc .spc-toctools #spc-cogoTb .mb:disabled { opacity: .4; cursor: not-allowed; background: transparent; border-color: transparent; }
+.spc .spc-cogo-win { position: absolute; z-index: 30; top: 10px; right: 56px; width: min(900px, calc(100% - 80px)); max-height: calc(100% - 20px); min-width: 320px; min-height: 140px;
+  display: flex; flex-direction: column; background: #fff; border: 1px solid #94a3b8; border-radius: 4px; box-shadow: 0 10px 28px rgba(15,23,42,.28); resize: both; overflow: hidden; }
+.spc .spc-cogo-win[hidden] { display: none; }
+.spc .spc-cogo-win .cw-h { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; background: linear-gradient(#f7f8fa, #e4e8ee); border-bottom: 1px solid #c9d0d8; font-size: 12.5px; color: #0f172a; cursor: move; user-select: none; touch-action: none; }
+.spc .spc-cogo-win .cw-h .cw-m { color: #475569; font-weight: 600; }
+.spc .spc-cogo-win .cw-h button { border: 0; background: transparent; font-size: 18px; line-height: 1; cursor: pointer; color: #475569; padding: 0 4px; }
+.spc .spc-cogo-win .cw-h button:hover { color: #b91c1c; }
+.spc .spc-cogo-win .cw-b { flex: 1; overflow: auto; padding: 4px 10px 10px; }
+.spc .spc-cogo-win .cw-b > .spc-group { margin-top: 4px; }
+.spc .spc-cogo-win .cw-b > .spc-group .n { display: none; }
+.spc-cogo-tip { position: fixed; z-index: 100000; display: grid; gap: 4px; max-width: 280px; padding: 8px 10px; background: #fff; border: 1px solid #94a3b8; box-shadow: 2px 3px 8px rgba(0,0,0,.2);
+  font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1e293b; pointer-events: none; }
+.spc-cogo-tip[hidden] { display: none; }
+.spc-cogo-tip b { font-size: 12.5px; }
+.spc-cogo-tip em { font-style: normal; color: #b45309; }
+@media (max-width: 700px) { .spc .spc-cogo-win { left: 6px; right: 6px; width: auto; min-width: 0; } }
+/* Kunle's COGO sketch (2026-12-04): the pane's own X/Y | Traverse switch is the toolbar's icons 1 and 2; Plot Into is a
+   small dialog with Save at the end. */
+.spc .spc-cogo-win .cw-b .spc-mode { display: none; }
+.spc .spc-cogo-win.cw-plot { top: 10px; right: auto; left: 10px; width: min(440px, calc(100% - 20px)); min-height: 0; resize: none; }
+.spc .spc-cogo-win.cw-plot .spc-fl-plot { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin: 4px 0 0; padding: 0; border: 0; background: none; }
+.spc .spc-cogo-win.cw-plot .spc-fl-plot select { width: 100%; }
+.spc .spc-cogo-win.cw-plot #spc-flPlotHint { order: 5; margin: 0; }
+.spc .spc-cogo-win.cw-plot #spc-flPlotNew, .spc .spc-cogo-win.cw-plot #spc-flMark { order: 6; align-self: flex-start; }
+.spc .spc-cogo-win.cw-plot #spc-flPlotSave { order: 9; align-self: flex-end; }
+.spc .spc-cogo-win.cw-plot .spc-fl-plot > i.fa-layer-group:first-child { display: none; }
+/* Coordinate System toolbar + pane (Kunle, 2026-12-04). */
+.spc .spc-toctools #spc-sysTb .tb-now { height: 24px; max-width: 240px; padding: 0 6px; border: 1px solid #c9d0d8; border-radius: 2px; background: #fff; color: #0f172a; font: 600 11.5px/22px system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.spc .spc-toctools #spc-sysTb .tb-now:hover { border-color: #7eb4ea; background: #f2f8fe; }
+.spc .spc-cogo-win.cw-sys { top: 10px; right: auto; left: 10px; width: min(860px, calc(100% - 20px)); }
+.spc .spc-cogo-win.cw-sys .spc-syscard, .spc .spc-cogo-win.cw-sys .spc-sys-sel { display: none; }
+.spc .spc-cogo-win.cw-sys .spc-sysrow, .spc .spc-cogo-win.cw-sys .spc-sysrow.folded { display: grid; margin-top: 6px; }
+/* Curved side on the traverse (Kunle, 2026-12-04): Radius + Right / Left, the arc worked out under it. */
+.spc .spc-trav-table .radw { display: flex; gap: 4px; align-items: center; }
+.spc .spc-trav-table input.rad { width: 84px; }
+.spc .spc-trav-table select.rs { width: auto; padding-right: 22px; }
+.spc .spc-trav-table .arcinfo { margin-top: 3px; font-size: 11px; color: #475569; white-space: nowrap; }
+.spc .spc-trav-table .arcinfo.bad { color: #b91c1c; white-space: normal; }
+/* Toolbar order (Kunle, 2026-12-04): 1 Coordinate System, 2 COGO, 3 Features, 4 Tools (zoom etc.), 5 Draw, 6 Versioning,
+   7 Data Driven Pages, 8 Layers / Add layer / Data Catalog, 9 Export (Layout toolbar + Data / Layout View). The grips and
+   separators ("pipes") are hidden for room. */
+.spc .spc-toctools > * { order: 50; }
+.spc .spc-toctools > #spc-sysTb { order: 1; }
+.spc .spc-toctools > #spc-cogoTb { order: 2; }
+.spc .spc-toctools > #spc-tools { order: 4; }
+.spc .spc-toctools > #spc-navTb { order: 5; }
+.spc .spc-toctools > #spc-gfx { order: 6; }
+.spc .spc-toctools > #spc-verTb { order: 7; }
+.spc .spc-toctools > #spc-ddpTb { order: 8; }
+.spc .spc-toctools > #spc-layersTb { order: 9; }
+.spc .spc-toctools > #spc-exportTb { order: 10; }   /* Export (Kunle's 9th) */
+.spc .spc-toctools > #spc-layoutTb { order: 11; }
+.spc .spc-toctools > .spc-viewtabs { order: 12; }
+.spc .spc-toctools .grip, .spc .spc-toctools .sep { display: none; }
+.spc .spc-toctools #spc-layersTb .mb { width: auto; padding: 0 7px; gap: 5px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.spc .spc-toctools #spc-layersTb .mb.active { color: #0b3a6b; }
+.spc .spc-toctools #spc-layersTb .mb[hidden] { display: none; }
+/* No black map bar (user, 2026-12-04): Scale, the system in use and Full screen are a toolbar at the end; the bar itself
+   shows only while a scanned plan's controls are in it, in the toolbars' light colours; the X / Y strip is light too. */
+.spc .spc-toctools > #spc-scaleTb { order: 3; gap: 6px; padding: 2px 6px; }   /* beside COGO, on the first row when it fits */
+.spc .spc-toctools .spc-scalebox { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600; color: #475569; }
+.spc .spc-toctools .spc-scalebox label { margin: 0 5px 0 0; color: #475569; font-weight: 700; }
+.spc .spc-toctools .spc-scalebox input { width: 104px; height: 24px; padding: 0 6px; border: 1px solid #c9d0d8; border-right: 0; border-radius: 2px 0 0 2px; background: #fff; color: #0f172a; font: 12px ui-monospace, Consolas, monospace; }
+.spc .spc-toctools .spc-scalebox button { height: 24px; width: 20px; border: 1px solid #c9d0d8; border-radius: 0 2px 2px 0; background: #fff; color: #475569; cursor: pointer; }
+.spc .spc-toctools .spc-scalebox button:hover { background: #f2f8fe; color: #0b3a6b; }
+.spc .spc-toctools .gridtag { font-size: 11.5px; font-weight: 600; color: #0f172a; white-space: nowrap; }
+.spc .spc-toctools .full { height: 24px; padding: 0 8px; border: 1px solid #c9d0d8; border-radius: 2px; background: #fff; color: #0f172a; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+.spc .spc-toctools .full:hover { border-color: #7eb4ea; background: linear-gradient(#f2f8fe, #d9ebfc); }
+.spc .spc-mapbar { background: #eef1f5; color: #0f172a; border-bottom: 1px solid #c9d0d8; padding: 4px 8px; }
+.spc .spc-mapbar:not(:has(.grp:not([hidden]))) { display: none; }
+.spc .spc-mapbar .grp { background: transparent; }
+.spc .spc-mapbar .mb, .spc .spc-mapbar .snap { color: #334155; }
+.spc .spc-mapbar .mb:hover { background: rgba(15,23,42,.07); color: #0f172a; }
+.spc .spc-mapbar .spc-scan-btn { color: #b45309; }
+.spc .spc-mapstatus { background: #eef1f5; color: #334155; border-top: 0; border-bottom: 1px solid #c9d0d8; }
+.spc .spc-mapstatus .spc-drawinfo { color: #b45309; }
+.spc .spc-mapstatus .spc-xy { color: #334155; }
+.spc .spc-mapstatus .spc-xy b { color: #0f172a; }
+.spc .spc-mapstatus .spc-xy em { color: #1d4ed8; }
+.spc .spc-toctools #spc-scaleTb .full > span { display: none; }   /* Full screen: the icon only, for room */
+/* Data View / Layout View under the map, bottom left, icons only (ArcMap; user 2026-12-04). */
+.spc .spc-viewbar { display: flex; align-items: center; gap: 0; padding: 0; background: #eef1f5; border-top: 1px solid #c9d0d8; min-height: 20px; }
+.spc .spc-viewbar .spc-viewtabs { display: inline-flex; border: 0; border-right: 1px solid #c9d0d8; border-left: 1px solid #c9d0d8; border-radius: 0; overflow: hidden; background: #fff; }
+.spc .spc-viewbar .spc-viewtabs button { width: 22px; height: 19px; padding: 0; justify-content: center; font-size: 0; gap: 0; border-radius: 0; }
+.spc .spc-viewbar .spc-viewtabs button i { font-size: 12px; }
+/* Full screen: a column (toolbars, strips, the map taking the rest, the view strip), so the hidden bar and the view strip never
+   take the map's row (2026-12-04). The box itself is light: no dark edge shows. */
+.spc .spc-mapbox { background: #eef1f5; }
+.spc .spc-mapbox.full { display: flex; flex-direction: column; }
+.spc .spc-mapbox.full > * { flex: none; }
+.spc .spc-mapbox.full > .spc-mapbody { flex: 1 1 auto; height: auto; min-height: 0; }

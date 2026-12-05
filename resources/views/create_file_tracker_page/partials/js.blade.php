@@ -4493,7 +4493,11 @@
         const movementLog = Array.isArray(tracker.movement_log) ? tracker.movement_log : [];
         const normalizeId = normalizeNumericId;
 
-        const convertedEntries = movementLog.map(convertMovementLogEntry);
+        // Pre-KLAES File Requests (user, 2026-12-03) are history captured from paper, flagged _pre_klaes:
+        // kept out of the live log (they never decide status, office or the departure row) and printed
+        // by date among the display-only lines below, like the re-commissioning lines.
+        const convertedEntries = movementLog.filter(e => !(e && e._pre_klaes)).map(convertMovementLogEntry);
+        const preKlaesEntries = movementLog.filter(e => e && e._pre_klaes).map(convertMovementLogEntry);
 
         // Movements carried over from earlier tracking cycles of the same file
         // (server-provided, already ordered chronologically). Rendered read-only so
@@ -4504,9 +4508,10 @@
         // "File Commissioning" lines for a file moved to a new number (Move Commissioned
         // File), server-built in the commissioning line's shape. Display-only: kept out of
         // logEntries so they never decide the file's status or current office.
-        const recommissioningEntries = (Array.isArray(tracker.recommissioning_lines) ? tracker.recommissioning_lines : [])
-            .map(convertMovementLogEntry)
-            .map(e => Object.assign(e, { isRecommissioned: true }));
+        const recommissioningEntries = [...(Array.isArray(tracker.recommissioning_lines) ? tracker.recommissioning_lines : [])
+            .map(convertMovementLogEntry), ...preKlaesEntries]
+            .map(e => Object.assign(e, { isRecommissioned: true }))
+            .sort((a, b) => movementChronoValue(a) - movementChronoValue(b));
 
         const assignedOfficeSource = (() => {
             const relation = tracker.assigned_office && typeof tracker.assigned_office === 'object' && !Array.isArray(tracker.assigned_office)

@@ -751,6 +751,51 @@ class CommissionedFileMoveService
         return $hits;
     }
 
+    /**
+     * Rewrite a footprint() from $old to $new (exact and list columns), as move() does. Call inside the caller's
+     * transaction. Used by the DCIV file number correction (DcivFileRenumberService, 2026-12-04).
+     *
+     * @return array<int,array{table:string,column:string,rows:int}>
+     */
+    public function rewriteFootprint(array $footprint, string $old, string $new): array
+    {
+        $db = DB::connection('sqlsrv');
+        $updated = [];
+        foreach ($footprint as $hit) {
+            $n = $hit['kind'] === 'list'
+                ? $this->rewriteListColumn($hit['table'], $hit['column'], $old, $new)
+                : $db->update("update [{$hit['table']}] set [{$hit['column']}] = ? where [{$hit['column']}] = ?", [$new, $old]);
+            if ($n > 0) {
+                $updated[] = ['table' => $hit['table'], 'column' => $hit['column'], 'rows' => $n];
+            }
+        }
+
+        return $updated;
+    }
+
+    /**
+     * Replace a tracking ID found by trackingFootprint(), keeping the tracker's sequence suffix, as move() does.
+     *
+     * @return array<int,array{table:string,column:string,rows:int}>
+     */
+    public function rewriteTrackingFootprint(array $hits, string $oldTracking, string $newTracking): array
+    {
+        $db = DB::connection('sqlsrv');
+        $updated = [];
+        foreach ($hits as $hit) {
+            $n = $db->update(
+                "update [{$hit['table']}] set [{$hit['column']}] = ? + substring([{$hit['column']}], ?, 4000)
+                 where [{$hit['column']}] = ? or [{$hit['column']}] like ?",
+                [$newTracking, mb_strlen($oldTracking) + 1, $oldTracking, $this->escapeLike($oldTracking) . '-%']
+            );
+            if ($n > 0) {
+                $updated[] = ['table' => $hit['table'], 'column' => $hit['column'], 'rows' => $n];
+            }
+        }
+
+        return $updated;
+    }
+
     /** Text columns whose name says they hold a file number. Cached for the request. */
     private function candidateColumns(): array
     {

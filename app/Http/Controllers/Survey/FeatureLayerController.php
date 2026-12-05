@@ -54,6 +54,7 @@ class FeatureLayerController extends Controller
      */
     protected array $oidMemo = [];
     protected array $partMemo = [];
+    protected array $ownIdMemo = [];
 
     protected function oidsOf(?Layer $l): array
     {
@@ -70,6 +71,12 @@ class FeatureLayerController extends Controller
             $v = $vals[$k] ?? null;
             if (! is_numeric($v) || (int) $v <= 0) continue;
             $ref = $this->partMemo[$l->parent_id . ':' . $role] ??= Layer::query()->where('parent_id', $l->parent_id)->where('plotting_role', $role)->first();
+            // A plot layer with its own numbered PlotID (SLTR_Geometry, 2026-12-04): its corners and sides show that number.
+            if ($k === 'PlotID' && $ref && ($pf = \App\Services\Survey\SltrPlotIds::fieldOf((int) $ref->id))) {
+                $own = $this->ownIdMemo[$ref->id] ??= Feature::withTrashed()->where('survey_feature_layer_id', $ref->id)->get(['id', 'attribute_values'])
+                    ->mapWithKeys(fn ($x) => [(int) $x->id => ((array) $x->attribute_values)[$pf] ?? null])->all();
+                if (($o = $own[(int) $v] ?? null) !== null) { $out[$k] = (int) $o; continue; }
+            }
             if (($o = $this->oidsOf($ref)[(int) $v] ?? null) !== null) $out[$k] = $o;
         }
 
@@ -79,7 +86,41 @@ class FeatureLayerController extends Controller
     /** The layer's shapes for a response: all of them, or none for a layer read by area. */
     protected function featuresFor(Layer $l)
     {
-        return $this->isByArea($l) ? collect() : $l->features()->orderBy('id')->get();
+        if ($this->isByArea($l)) return collect();
+        $q = $l->features()->orderBy('id');
+        if (($ag = $this->agencyHere()) && self::hasAgency($l)) $q->whereRaw("JSON_VALUE(attribute_values, '$.Agency') = ?", [$ag]);
+
+        return $q->get();
+    }
+
+    /*
+     | Site Plan_Sketch is one layer for Physical Planning and KAMMA, each seeing only its own (user, 2026-12-04: "KAMMA
+     | will not see Physical Planning, Physical Planning will not see KAMMA"; KAMMA's are inside the buffer, PP's
+     | outside). A layer with an Agency field is split so: each shape is stamped with the agency whose map drew it, and
+     | that map lists, changes and deletes only its agency's. Other maps (Cadastral views it) see both.
+     */
+    private const AGENCY_OF_AREA = ['pp' => 'PP', 'kamma' => 'KAMMA'];
+
+    /** PP or KAMMA when the request comes from that agency's map (or the KAMMA app's bridge), else null. */
+    protected function agencyHere(): ?string
+    {
+        if ($this->portal()) return null;
+        if (request()->attributes->get('gis_bridge') === 'kamma') return 'KAMMA';
+
+        return self::AGENCY_OF_AREA[\App\Services\Survey\GisAreas::fromRequest(request())] ?? null;
+    }
+
+    protected static function hasAgency(Layer $l): bool
+    {
+        return collect((array) $l->fields)->contains(fn ($f) => ($f['name'] ?? null) === 'Agency');
+    }
+
+    /** Refused when the shape belongs to the other agency. */
+    protected function abortUnlessAgency(Feature $f, Layer $l): void
+    {
+        if (! self::hasAgency($l) || ! ($ag = $this->agencyHere())) return;
+        $own = ((array) $f->attribute_values)['Agency'] ?? null;
+        abort_if($own && $own !== $ag, 403, 'This sketch is ' . ($own === 'PP' ? 'Physical Planning' : $own) . "'s: it is not on your map.");
     }
 
     /**
@@ -112,6 +153,7 @@ class FeatureLayerController extends Controller
         $b = array_map('floatval', explode(',', (string) $r->query('bbox', '')));
         abort_unless(count($b) === 4 && $b[0] <= $b[2] && $b[1] <= $b[3] && abs($b[0]) <= 180 && abs($b[2]) <= 180 && abs($b[1]) <= 90 && abs($b[3]) <= 90, 422, 'bbox is west,south,east,north.');
         $q = Feature::where('survey_feature_layer_id', $layer->id)
+            ->when(($ag = $this->agencyHere()) && self::hasAgency($layer), fn ($w) => $w->whereRaw("JSON_VALUE(attribute_values, '$.Agency') = ?", [$ag]))
             ->where(fn ($w) => $w->whereNull('bbox_w')->orWhere(fn ($x) => $x->where('bbox_e', '>=', $b[0])->where('bbox_w', '<=', $b[2])->where('bbox_n', '>=', $b[1])->where('bbox_s', '<=', $b[3])));
         $rows = $q->orderBy('id')->limit(self::AREA_MAX + 1)->get();
 
@@ -299,6 +341,29 @@ class FeatureLayerController extends Controller
     protected function attachmentRoute(): string
     {
         return 'survey-module.survey-plans.feature-layers.attachment';
+    }
+
+    /**
+     * The Data Catalog's list (user, 2026-12-04: "even though you are anywhere ... once the folder open, it will show
+     * all the items"): every KLAES server layer, whatever map is open, without shapes. Super Admin only, as the
+     * catalog itself is for now.
+     */
+    public function catalogList()
+    {
+        $u = Auth::user();
+        abort_unless($u && ! $this->portal() && method_exists($u, 'isSuperAdmin') && $u->isSuperAdmin(), 403, 'The Data Catalog is for a Super Admin.');
+        $counts = Feature::query()->whereNull('deleted_at')->groupBy('survey_feature_layer_id')
+            ->selectRaw('survey_feature_layer_id, COUNT(*) n')->pluck('n', 'survey_feature_layer_id');
+        $layers = Layer::query()->orderBy('name')->get()->map(fn (Layer $l) => [
+            'id' => (int) $l->id, 'name' => $l->name, 'alias' => $l->alias, 'geometry_type' => $l->geometry_type,
+            'layer_kind' => Layer::layerKindInstalled() ? $l->layer_kind : null,
+            'parent_id' => $l->parent_id ? (int) $l->parent_id : null, 'plotting_role' => $l->plotting_role,
+            'geodatabase' => $l->geodatabase, 'feature_dataset' => $l->feature_dataset, 'is_general' => (bool) ($l->is_general ?? false),
+            'feature_count' => (int) ($counts[$l->id] ?? 0),
+            'area' => \App\Services\Survey\GisAreas::areaOfLayer($l),
+        ])->values();
+
+        return response()->json(['layers' => $layers]);
     }
 
     /** Every layer with its features, as GeoJSON. */
@@ -942,6 +1007,7 @@ class FeatureLayerController extends Controller
         $this->abortUnlessPrivilege($layer, 'insert');
         $geometry = $this->validatedGeometry($r, $layer);
         $values = $this->measured($layer, $geometry, $this->tracked($layer, $this->validatedValues($r, $layer, []), null), $r);
+        if (self::hasAgency($layer)) $values['Agency'] = $this->agencyHere() ?? ($values['Agency'] ?? null);   // the map's agency, never typed
         $plan = $r->filled('plan') && ctype_digit((string) $r->input('plan')) && Plan::whereKey((int) $r->input('plan'))->exists() ? (int) $r->input('plan') : null;
         if ($this->portal()) $plan = null;   // a portal shape is not tied to a KLAES plan from here
         $f = $this->quietly(fn () => Feature::create([
@@ -1031,7 +1097,9 @@ class FeatureLayerController extends Controller
         $this->abortIfVersioned($layer);
         $this->abortUnlessPrivilege($layer, 'update');
         $this->abortUnlessMine($feature, $layer);
+        $this->abortUnlessAgency($feature, $layer);
         $values = $this->tracked($layer, $this->validatedValues($r, $layer, (array) $feature->attribute_values), (array) $feature->attribute_values);
+        if (self::hasAgency($layer)) $values['Agency'] = ((array) $feature->attribute_values)['Agency'] ?? $this->agencyHere();   // kept as drawn
         $values = app(\App\Services\Survey\PlotAllottees::class)->withAllottees($layer, $values);   // CR 02122026 item 3
         $before = $feature->attribute_values;
         // A point of a plotting / e-Charting layer moved (2026-11-29): its copies, lines and plots follow.
@@ -1172,6 +1240,8 @@ class FeatureLayerController extends Controller
         $this->abortUnlessPrivilege($layer, 'update');
         $updates = $this->bulkInput($r);
         $rows = Feature::where('survey_feature_layer_id', $layer->id)->whereIn('id', array_map(fn ($u) => (int) $u['fid'], $updates))->get()->keyBy('id');
+        // Site Plan_Sketch: only this map's agency's shapes (2026-12-04).
+        if (($ag = $this->agencyHere()) && self::hasAgency($layer)) $rows = $rows->filter(fn ($f) => (((array) $f->attribute_values)['Agency'] ?? $ag) === $ag);
         $out = [];
         DB::connection('sqlsrv')->transaction(function () use ($updates, $rows, $layer, &$out) {
             foreach ($updates as $u) {
@@ -1251,6 +1321,7 @@ class FeatureLayerController extends Controller
         $this->abortIfVersioned($layer);
         $this->abortUnlessPrivilege($layer, 'delete');
         abort_unless($this->isMine($feature, $layer), 403, 'Only the person who drew this shape or a Super Admin can delete it.');
+        $this->abortUnlessAgency($feature, $layer);
         // A corner of a plotting / e-Charting layer (2026-11-29): it leaves every plot that has it; the two lines there
         // become one; refused below three corners.
         $edits = app(\App\Services\Survey\PlotFabricEdits::class);
@@ -1374,7 +1445,7 @@ class FeatureLayerController extends Controller
         }
         // Charting layer (Physical Planning) (2026-11-29): a polygon layer with its own field template, KLAES only.
         // Building layer (KADCA) (2026-11-29): the same, with the PlotID of the plot each outline sits in.
-        $tkName = fn ($k) => $k === Layer::BUILDING ? 'Building layer (KADCA)' : 'Charting layer (Physical Planning)';
+        $tkName = fn ($k) => $k === Layer::BUILDING ? 'Building layer (KADCA)' : 'Site Plan (Sketch) layer';   // PP does not chart (Kunle, 2026-12-04)
         $tk = $layer ? $layer->templateKind() : (in_array($data['geometry_type'], Layer::TEMPLATE_KINDS, true) ? $data['geometry_type'] : null);
         if (! $layer && $tk) {
             if ($this->portal()) throw ValidationException::withMessages(['geometry_type' => 'A ' . $tkName($tk) . ' is made in KLAES only.']);

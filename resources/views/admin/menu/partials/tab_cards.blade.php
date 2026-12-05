@@ -69,6 +69,13 @@
               [\App\Services\Survey\GisAreas::chartingLabel(\App\Services\Survey\GisAreas::CHARTING_QUEUE_STAGES[$q[1]] ?? null) . ' (map)', 'map-pinned', route('survey-module.survey-plans.digital', ['url' => 'cadastral-charting', 'desk' => $q[0], 'queue' => $q[1]]), 'teal'],
           ]])->all(),
 
+      // Cadastral > GIS > Buffer Analysis (2026-12-04, the recording: "When you click on that ... buffer ... it will prompt
+      // them"): its files, or the Buffer interface. The Buffer interface is offered here only, not under e-Charting (user, 2026-12-04).
+      'cad-gis-buffer' => [
+          ['Buffer Analysis (files)', 'list', route('cadastral-dept.desks.show', ['desk' => 'cadastral_gis', 'queue' => 'buffer']), 'rose'],
+          ['Buffer', 'radius', route('survey-module.survey-plans.digital', ['url' => 'cadastral', 'mode' => 'buffer']), 'amber'],
+      ],
+
       // Cadastral > Cadastral Information > 1st Charting Check (user, 2026-12-01): two types; "Composite Plan" is
       // the Direct Allocation plan, not a third one.
       'cad-first-charting-check' => [

@@ -1,0 +1,816 @@
+{
+    "990061": [
+        {
+            "name": "PlotID",
+            "alias": "Plot ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "Sequence",
+            "alias": "Sequence",
+            "type": "integer",
+            "length": 10,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "FromPointID",
+            "alias": "From Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "ToPointID",
+            "alias": "To Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "from_beacon",
+            "alias": "From",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "to_beacon",
+            "alias": "To",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "bearing",
+            "alias": "Bearing",
+            "type": "text",
+            "length": 20,
+            "domain": null
+        },
+        {
+            "name": "distance",
+            "alias": "Distance (m)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_x",
+            "alias": "From X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_y",
+            "alias": "From Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_z",
+            "alias": "From Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_x",
+            "alias": "To X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_y",
+            "alias": "To Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_z",
+            "alias": "To Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        }
+    ],
+    "990065": [
+        {
+            "name": "PlotID",
+            "alias": "Plot ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "Sequence",
+            "alias": "Sequence",
+            "type": "integer",
+            "length": 10,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "FromPointID",
+            "alias": "From Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "ToPointID",
+            "alias": "To Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "from_beacon",
+            "alias": "From",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "to_beacon",
+            "alias": "To",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "bearing",
+            "alias": "Bearing",
+            "type": "text",
+            "length": 20,
+            "domain": null
+        },
+        {
+            "name": "distance",
+            "alias": "Distance (m)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_x",
+            "alias": "From X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_y",
+            "alias": "From Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_z",
+            "alias": "From Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_x",
+            "alias": "To X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_y",
+            "alias": "To Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_z",
+            "alias": "To Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "Type",
+            "alias": "Type",
+            "type": "text",
+            "length": 50,
+            "domain": null
+        },
+        {
+            "name": "Category",
+            "alias": "Category",
+            "type": "text",
+            "length": 50,
+            "domain": null
+        },
+        {
+            "name": "created_user",
+            "alias": "Created by",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "name": "created_date",
+            "alias": "Created on",
+            "type": "text",
+            "length": 19
+        },
+        {
+            "name": "last_edited_user",
+            "alias": "Last edited by",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "name": "last_edited_date",
+            "alias": "Last edited on",
+            "type": "text",
+            "length": 19
+        }
+    ],
+    "990137": [
+        {
+            "name": "PlotID",
+            "alias": "Plot ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "Sequence",
+            "alias": "Sequence",
+            "type": "integer",
+            "length": 10,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "FromPointID",
+            "alias": "From Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "ToPointID",
+            "alias": "To Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "from_beacon",
+            "alias": "From",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "to_beacon",
+            "alias": "To",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "bearing",
+            "alias": "Bearing",
+            "type": "text",
+            "length": 20,
+            "domain": null
+        },
+        {
+            "name": "distance",
+            "alias": "Distance (m)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_x",
+            "alias": "From X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_y",
+            "alias": "From Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_z",
+            "alias": "From Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_x",
+            "alias": "To X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_y",
+            "alias": "To Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_z",
+            "alias": "To Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "Type",
+            "alias": "Type",
+            "type": "text",
+            "length": 50,
+            "domain": null
+        },
+        {
+            "name": "Category",
+            "alias": "Category",
+            "type": "text",
+            "length": 50,
+            "domain": null
+        },
+        {
+            "name": "created_user",
+            "alias": "Created by",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "name": "created_date",
+            "alias": "Created on",
+            "type": "text",
+            "length": 19
+        },
+        {
+            "name": "last_edited_user",
+            "alias": "Last edited by",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "name": "last_edited_date",
+            "alias": "Last edited on",
+            "type": "text",
+            "length": 19
+        }
+    ],
+    "990159": [
+        {
+            "name": "PlotID",
+            "alias": "Plot ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "Sequence",
+            "alias": "Sequence",
+            "type": "integer",
+            "length": 10,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "FromPointID",
+            "alias": "From Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "ToPointID",
+            "alias": "To Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "from_beacon",
+            "alias": "From",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "to_beacon",
+            "alias": "To",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "bearing",
+            "alias": "Bearing",
+            "type": "text",
+            "length": 20,
+            "domain": null
+        },
+        {
+            "name": "distance",
+            "alias": "Distance (m)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_x",
+            "alias": "From X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_y",
+            "alias": "From Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_z",
+            "alias": "From Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_x",
+            "alias": "To X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_y",
+            "alias": "To Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_z",
+            "alias": "To Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "Type",
+            "alias": "Type",
+            "type": "text",
+            "length": 50,
+            "domain": null
+        },
+        {
+            "name": "Category",
+            "alias": "Category",
+            "type": "text",
+            "length": 50,
+            "domain": null
+        },
+        {
+            "name": "created_user",
+            "alias": "Created by",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "name": "created_date",
+            "alias": "Created on",
+            "type": "text",
+            "length": 19
+        },
+        {
+            "name": "last_edited_user",
+            "alias": "Last edited by",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "name": "last_edited_date",
+            "alias": "Last edited on",
+            "type": "text",
+            "length": 19
+        }
+    ],
+    "990174": [
+        {
+            "name": "PlotID",
+            "alias": "Plot ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "Sequence",
+            "alias": "Sequence",
+            "type": "integer",
+            "length": 10,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "FromPointID",
+            "alias": "From Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "ToPointID",
+            "alias": "To Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "from_beacon",
+            "alias": "From",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "to_beacon",
+            "alias": "To",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "bearing",
+            "alias": "Bearing",
+            "type": "text",
+            "length": 20,
+            "domain": null
+        },
+        {
+            "name": "distance",
+            "alias": "Distance (m)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_x",
+            "alias": "From X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_y",
+            "alias": "From Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_z",
+            "alias": "From Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_x",
+            "alias": "To X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_y",
+            "alias": "To Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_z",
+            "alias": "To Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "Type",
+            "alias": "Type",
+            "type": "text",
+            "length": 50,
+            "domain": null
+        },
+        {
+            "name": "Category",
+            "alias": "Category",
+            "type": "text",
+            "length": 50,
+            "domain": null
+        },
+        {
+            "name": "created_user",
+            "alias": "Created by",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "name": "created_date",
+            "alias": "Created on",
+            "type": "text",
+            "length": 19
+        },
+        {
+            "name": "last_edited_user",
+            "alias": "Last edited by",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "name": "last_edited_date",
+            "alias": "Last edited on",
+            "type": "text",
+            "length": 19
+        }
+    ],
+    "990183": [
+        {
+            "name": "PlotID",
+            "alias": "Plot ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "Sequence",
+            "alias": "Sequence",
+            "type": "integer",
+            "length": 10,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "FromPointID",
+            "alias": "From Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "ToPointID",
+            "alias": "To Point ID",
+            "type": "integer",
+            "length": 18,
+            "domain": null,
+            "key": true
+        },
+        {
+            "name": "from_beacon",
+            "alias": "From",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "to_beacon",
+            "alias": "To",
+            "type": "text",
+            "length": 40,
+            "domain": null
+        },
+        {
+            "name": "bearing",
+            "alias": "Bearing",
+            "type": "text",
+            "length": 20,
+            "domain": null
+        },
+        {
+            "name": "distance",
+            "alias": "Distance (m)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_x",
+            "alias": "From X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_y",
+            "alias": "From Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "from_z",
+            "alias": "From Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_x",
+            "alias": "To X (Easting)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_y",
+            "alias": "To Y (Northing)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "to_z",
+            "alias": "To Z (Height)",
+            "type": "decimal",
+            "length": 18,
+            "domain": null
+        },
+        {
+            "name": "Type",
+            "alias": "Type",
+            "type": "text",
+            "length": 50,
+            "domain": null
+        },
+        {
+            "name": "Category",
+            "alias": "Category",
+            "type": "text",
+            "length": 50,
+            "domain": null
+        },
+        {
+            "name": "created_user",
+            "alias": "Created by",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "name": "created_date",
+            "alias": "Created on",
+            "type": "text",
+            "length": 19
+        },
+        {
+            "name": "last_edited_user",
+            "alias": "Last edited by",
+            "type": "text",
+            "length": 255
+        },
+        {
+            "name": "last_edited_date",
+            "alias": "Last edited on",
+            "type": "text",
+            "length": 19
+        }
+    ]
+}

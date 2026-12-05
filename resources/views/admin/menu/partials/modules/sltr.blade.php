@@ -280,10 +280,6 @@
             <i data-lucide="database" class="h-3.5 w-3.5 text-[#65a30d]"></i>
             <span>Attribution</span>
           </a>
-          <a href="/programmes/sltr/gis/map" class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200">
-            <i data-lucide="map-pin" class="h-3.5 w-3.5 text-[#65a30d]"></i>
-            <span>Map</span>
-          </a>
         </div>
         @endif
         

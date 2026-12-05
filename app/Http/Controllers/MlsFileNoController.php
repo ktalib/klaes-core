@@ -1903,6 +1903,44 @@ class MlsFileNoController extends Controller
      * looks like a clerk's is recorded as skipped rather than sent -- 200 files
      * keyed by one office is exactly the case the guard exists for.
      */
+    /**
+     * The batch's numbers the officer should confirm before commissioning (2026-12-04): each
+     * one used on more than one entry of the batch, or already on more files than the shared
+     * threshold. Each entry's number is its own, else the batch-wide one (as the insert does).
+     *
+     * @return array<int, array{phone: string, normalised: string, entries: int[], in_batch: int, on_file: int}>
+     */
+    private function batchPhonesToConfirm(array $validated): array
+    {
+        $resolver = app(\App\Services\Sms\ApplicantPhoneResolver::class);
+        $batchPhone = trim((string) ($validated['phone_no'] ?? ''));
+        $by = [];
+        foreach ($validated['location_entries'] as $i => $entry) {
+            $raw = trim((string) ($entry['phone_no'] ?? '')) ?: $batchPhone;
+            $n = \App\Services\BulkSmsNgService::normalizeNumber($raw);
+            if ($n === null || \App\Support\PlaceholderPhone::is($raw)) continue;
+            $by[$n]['phone'] = $by[$n]['phone'] ?? $raw;
+            $by[$n]['entries'][] = $i + 1;
+        }
+        $out = [];
+        foreach ($by as $n => $g) {
+            $v = $resolver->describe($g['phone']);
+            if (count($g['entries']) < 2 && empty($v['shared'])) continue;
+            $out[] = ['phone' => $g['phone'], 'normalised' => (string) $n, 'entries' => $g['entries'], 'in_batch' => count($g['entries']), 'on_file' => (int) ($v['shared_count'] ?? 0)];
+        }
+
+        return $out;
+    }
+
+    /** The normalised numbers the officer confirmed in the batch check (JSON list or array). */
+    private function batchConfirmedPhones(array $validated): array
+    {
+        $list = $validated['phone_confirmed_numbers'] ?? [];
+        if (is_string($list)) $list = json_decode($list, true) ?: [];
+
+        return array_values(array_filter(array_map(fn ($p) => \App\Services\BulkSmsNgService::normalizeNumber((string) $p), (array) $list)));
+    }
+
     private function sendBatchCommissioningSms(array $generatedFiles, array $validated, ?string $systemSubType, ?string $batchNo = null): void
     {
         if (empty($generatedFiles)) {
@@ -1934,6 +1972,7 @@ class MlsFileNoController extends Controller
 
             $resolver = app(\App\Services\Sms\ApplicantPhoneResolver::class);
             $originalHolder = $this->commissioningOriginalHolder($validated);
+            $confirmedPhones = $this->batchConfirmedPhones($validated);
 
             /*
              | ONE MESSAGE PER APPLICANT, NOT PER FILE.
@@ -1997,8 +2036,8 @@ class MlsFileNoController extends Controller
                     'file_number' => $label,
                     'subject_type' => 'mls_file_no',
                     'subject_id' => $first->id ?? null,
-                    // A batch entry has no shared-number confirmation UI.
-                    'phone_confirmed' => false,
+                    // Confirmed by the officer in the batch's shared-number check (2026-12-04).
+                    'phone_confirmed' => in_array((string) $normalised, $confirmedPhones, true),   // keys come back as int
                     // Plural wording, because [FileNo] now carries a range.
                     'plural' => count($files) > 1,
                 ]);
@@ -5421,6 +5460,10 @@ class MlsFileNoController extends Controller
                 // Optional applicant email, batch-wide like phone_no; see the single path.
                 'email' => 'nullable|email|max:150',
                 'phone_confirmed' => 'nullable|boolean',
+                // Batch numbers the officer confirmed as the applicant's in the shared-number
+                // check below (2026-12-04): a JSON list, or an array on the JSON path.
+                'phone_confirmed_numbers' => 'nullable',
+                'phone_confirm_reviewed' => 'nullable|boolean',
                 // Party 2 of each captured OP, by batch sequence. JSON because the batch
                 // payload is sent as flat form fields, not a nested array.
                 'op_batch_allottees' => ['nullable', 'string', 'max:20000'],
@@ -5514,6 +5557,24 @@ class MlsFileNoController extends Controller
                             ? "A phone number is required to commission. Enter the applicant's number and use \"Apply Applicant Details to All\" to give it to every file in the batch."
                             : "A phone number is required to commission. These files in the batch have none: {$listed}. Enter the applicant's number, or use \"Apply Applicant Details to All\".",
                         'entries_without_phone' => $entriesWithoutPhone,
+                    ], 422);
+                }
+            }
+
+            // Auwal (OSS), 2026-12-04: batch applicants were not getting their file numbers.
+            // A number on several files of this batch, or already on many files elsewhere (an
+            // agent's or a clerk's), was texted once for the lot or held back as unconfirmed,
+            // with no way to confirm it as on single commissioning. Asked once, before anything
+            // is written: the officer confirms each such number as the applicant's (its text
+            // goes) or goes back and corrects it. Placeholders are not asked about: never texted.
+            if (empty($validated['phone_confirm_reviewed'])) {
+                $toConfirm = $this->batchPhonesToConfirm($validated);
+                if (!empty($toConfirm)) {
+                    return response()->json([
+                        'success' => false,
+                        'error_type' => 'batch_phone_confirm',
+                        'message' => 'Some phone numbers in this batch are on several files. Confirm each one belongs to the applicant, or go back and correct it.',
+                        'numbers' => $toConfirm,
                     ], 422);
                 }
             }

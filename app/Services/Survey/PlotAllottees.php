@@ -4,6 +4,7 @@ namespace App\Services\Survey;
 
 use App\Models\Survey\SurveyFeatureLayer as Layer;
 use App\Models\Survey\SurveyLayerFeature as Feature;
+use App\Services\Billing\BillPhoneFinder;
 use App\Services\TitleHolderResolver;
 use Illuminate\Support\Facades\Log;
 
@@ -13,11 +14,41 @@ use Illuminate\Support\Facades\Log;
  * title holders (TitleHolderResolver): the Original Allottee is the holder named on the first Ministry title, the
  * Current Allottee the holder after the latest ownership-changing dealing. With no dealing on record both fall back to
  * the file title, as the resolver does.
+ *
+ * Phone No. (Kunle, 2026-12-04: "the attribute table needs to contain phone numbers ... backfill with FileNo if
+ * available"): filled from the plot's file numbers (MLS, KANGIS, New KANGIS) wherever the records hold one
+ * (BillPhoneFinder: File Indexing, earlier bills, the application tables; never a placeholder). Only while blank: a
+ * number typed on the plot is kept.
  */
 class PlotAllottees
 {
+    public const PHONE = 'PhoneNo';
+
     public function __construct(protected TitleHolderResolver $resolver)
     {
+    }
+
+    /** The phone the records hold for the plot's file (MLS, then KANGIS, then New KANGIS file number), or null. */
+    public function phoneFor(array $values): ?string
+    {
+        foreach (['mlsfNo', 'kangisFileNo', 'NewKANGISFileno'] as $k) {
+            $f = trim((string) ($values[$k] ?? ''));
+            if ($f === '') continue;
+            try {
+                $p = app(BillPhoneFinder::class)->find($f)['phone'] ?? null;
+            } catch (\Throwable $e) {
+                Log::warning('Plot phone not read', ['file' => $f, 'error' => $e->getMessage()]);
+                $p = null;
+            }
+            if ($p) return mb_substr((string) $p, 0, 40);
+        }
+
+        return null;
+    }
+
+    private static function hasPhone(Layer $layer): bool
+    {
+        return collect((array) $layer->fields)->contains(fn ($fd) => ($fd['name'] ?? null) === self::PHONE);
     }
 
     /** ['original' => ?string, 'current' => ?string] for a land file number. */
@@ -49,6 +80,7 @@ class PlotAllottees
         $a = $this->forFile(self::fileOf($values));
         $values['OriginalAllottee'] = $a['original'];
         $values['CurrentAllottee'] = $a['current'];
+        if (self::hasPhone($layer) && trim((string) ($values[self::PHONE] ?? '')) === '') $values[self::PHONE] = $this->phoneFor($values);
 
         return $values;
     }
@@ -69,12 +101,15 @@ class PlotAllottees
     {
         $v = (array) $f->attribute_values;
         $file = self::fileOf($v);
-        if (! $file) return null;
-        $a = $this->forFile($file);
-        if (($v['OriginalAllottee'] ?? null) === $a['original'] && ($v['CurrentAllottee'] ?? null) === $a['current']) return null;
+        // A blank Phone No. is filled from any of the plot's file numbers, even without an MLS file.
+        $phone = trim((string) ($v[self::PHONE] ?? '')) === '' ? $this->phoneFor($v) : null;
+        if (! $file && ! $phone) return null;
+        $a = $file ? $this->forFile($file) : ['original' => $v['OriginalAllottee'] ?? null, 'current' => $v['CurrentAllottee'] ?? null];
+        if (! $phone && ($v['OriginalAllottee'] ?? null) === $a['original'] && ($v['CurrentAllottee'] ?? null) === $a['current']) return null;
         $before = ['g' => $f->geometry, 'v' => (array) ($f->attribute_values ?: [])];
         $v['OriginalAllottee'] = $a['original'];
         $v['CurrentAllottee'] = $a['current'];
+        if ($phone) { $v[self::PHONE] = $phone; $a['phone'] = $phone; }
         if ($save) {
             $f->attribute_values = $v;
             $f->saveQuietly();

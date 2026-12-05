@@ -1001,7 +1001,9 @@ class DcivGenerationController extends Controller
             ])->filter()->implode(' '));
 
             $record->created_by_name = $createdByName !== '' ? $createdByName : (string) ($record->created_by ?? 'System');
-            
+            // An INDEXED FILE (Manual) number may be corrected in the Edit form (user, 2026-12-04).
+            $record->number_editable = \App\Services\FileNumber\DcivFileRenumberService::editable($record);
+
             // Fetch related files from dciv_link
             $relatedFiles = DB::connection('sqlsrv')
                 ->table('dciv_link')
@@ -1087,7 +1089,27 @@ class DcivGenerationController extends Controller
             'location' => 'required|string',
             'custom_district' => 'nullable|string|max:255',
             'reason' => 'nullable|string|max:1000',
+            'new_file_number' => 'nullable|string|max:60',
         ]);
+
+        // A corrected file number (INDEXED FILE only) moves the file to it everywhere first; the details below are then
+        // saved under the new number. The renumber runs its own short transaction (its footprint is read before it).
+        $renumbered = null;
+        $wanted = strtoupper(trim((string) ($validated['new_file_number'] ?? '')));
+        if ($wanted !== '') {
+            $current = DcivFileNo::findOrFail($id);
+            if (strcasecmp($wanted, (string) $current->full_file_number) !== 0) {
+                try {
+                    $renumbered = app(\App\Services\FileNumber\DcivFileRenumberService::class)
+                        ->renumber($current, $wanted, Auth::id(), Auth::user()->name ?? Auth::user()->email ?? 'System');
+                } catch (\Illuminate\Validation\ValidationException $e) {
+                    return response()->json(['success' => false, 'message' => collect($e->errors())->flatten()->first()], 422);
+                } catch (\Throwable $e) {
+                    Log::error('DCIV file number correction failed: ' . $e->getMessage());
+                    return response()->json(['success' => false, 'message' => 'The file number was not changed: ' . $e->getMessage()], 500);
+                }
+            }
+        }
 
         DB::connection('sqlsrv')->beginTransaction();
         try {
@@ -1153,11 +1175,14 @@ class DcivGenerationController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => 'Record updated successfully'
+                'message' => $renumbered
+                    ? "File number changed from {$renumbered['old_file_number']} to {$renumbered['new_file_number']} everywhere; tracking ID is now {$renumbered['new_tracking_id']}. Record updated."
+                    : 'Record updated successfully',
+                'renumbered' => $renumbered,
             ]);
         } catch (\Exception $e) {
             DB::connection('sqlsrv')->rollBack();
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+            return response()->json(['success' => false, 'message' => ($renumbered ? "The file number was changed to {$renumbered['new_file_number']}, but the other details were not saved: " : '') . $e->getMessage()], 500);
         }
     }
 

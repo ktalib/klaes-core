@@ -14,7 +14,8 @@
   @endif
   <fieldset class="spc-exbody" id="spc-exBody" @if (! empty($spcExportGate)) disabled @endif>
   <div id="spc-feats" class="spc-note">Shapes drawn with the map tools appear here.</div>
-  <label class="spc-check" for="spc-incplan"><input type="checkbox" id="spc-incplan" checked><span>Include the reference coordinate, other beacons and polygon</span></label>
+  {{-- Unticked until the user ticks it (user, 2026-12-04). --}}
+  <label class="spc-check" for="spc-incplan"><input type="checkbox" id="spc-incplan"><span>Include the reference coordinate, other beacons and polygon</span></label>
   <div class="spc-exports">
     <button type="button" class="spc-btn" data-export="geojson" title="GeoJSON, latitude / longitude (WGS 84)"><i class="fas fa-code"></i> GeoJSON</button>
     <button type="button" class="spc-btn" data-export="kml" title="KML for Google Earth"><i class="fas fa-earth-africa"></i> KML</button>

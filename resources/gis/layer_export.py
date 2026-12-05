@@ -267,8 +267,8 @@ def fabric_relationships(layers, safe):
                          'type': 'simple', 'forward': 'Lines from it', 'backward': 'From point'})
             rels.append({'name': base + '_ToPoint_Lines', 'origin': pts, 'origin_key': 'KLAES_OID', 'destination': lines, 'foreign_key': 'ToPointID',
                          'type': 'simple', 'forward': 'Lines to it', 'backward': 'To point'})
-        if plan and poly:   # e-Charting starts from the Plan (Kunle, 2026-11-29): its plots carry its KLAES id as PlanID
-            rels.append({'name': base + '_Plan_Plots', 'origin': plan, 'origin_key': 'KLAES_OID', 'destination': poly, 'foreign_key': 'PlanID',
+        if plan and poly:   # e-Charting starts from the Plan (Kunle, 2026-11-29); its plots carry its SheetID (they have no PlanID, 2026-12-04)
+            rels.append({'name': base + '_Plan_Plots', 'origin': plan, 'origin_key': 'SheetID', 'destination': poly, 'foreign_key': 'SheetID',
                          'type': 'simple', 'forward': 'Plots', 'backward': 'Plan'})
         if sheets and poly:
             rels.append({'name': base + '_Sheet_Plots', 'origin': sheets, 'origin_key': 'SheetID', 'destination': poly, 'foreign_key': 'SheetID',

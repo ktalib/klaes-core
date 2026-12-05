@@ -1641,6 +1641,8 @@
                                     <p id="term_hint" class="mt-1 text-[11px] text-slate-400"></p>
                                 </div>
                             </div>
+                            {{-- Value and Time for completion side by side, one row (user, 2026-12-04). --}}
+                            <div class="grid grid-cols-2 gap-4">
                             <div>
                                 <label class="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Value for Proposed Dev. (₦):</label>
                                 <input type="number" step="0.01" name="development_value" value="{{ old('development_value', $recommendation->development_value ?? '') }}"
@@ -1672,6 +1674,7 @@
                                     </p>
                                 @endif
                             </div>
+                            </div>
                             <div class="grid grid-cols-2 gap-4">
                                 <div>
                                     <label class="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Ground Rent (₦):</label>
@@ -1693,13 +1696,17 @@
                                         $grUnitIsOther = filled($grUnit)
                                             && !in_array($grUnit, \App\Models\LandRecommendation::GROUND_RENT_UNITS, true);
                                     @endphp
-                                    <div class="flex gap-2">
+                                    {{-- Amount box at a fixed, readable width with the unit beside it (users,
+                                         2026-12-04): squeezed by the unit the figure could not be seen; full width
+                                         it was too long. --}}
+                                    <div class="flex flex-wrap items-center gap-2">
                                         <input type="number" step="0.01" name="ground_rent" value="{{ old('ground_rent', $recommendation->ground_rent ?? '') }}"
-                                            class="flex-1 min-w-0 border border-slate-200 rounded-lg px-4 py-2.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
+                                            placeholder="e.g. 46.41"
+                                            class="w-36 border border-slate-200 rounded-lg px-3 py-2.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
                                         {{-- Charged by: printed straight after the figure on the
                                              Recommendation and the RofO. --}}
-                                        <select name="ground_rent_unit" id="ground_rent_unit"
-                                            class="w-40 shrink-0 border border-slate-200 rounded-lg px-2 py-2.5 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
+                                        <select name="ground_rent_unit" id="ground_rent_unit" aria-label="Ground rent unit"
+                                            class="w-48 border border-slate-200 rounded-lg px-2 py-2.5 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
                                             <option value="">— Unit —</option>
                                             @foreach(\App\Models\LandRecommendation::GROUND_RENT_UNITS as $unitOption)
                                                 <option value="{{ $unitOption }}" @selected($grUnit === $unitOption)>{{ $unitOption }}</option>
@@ -1719,7 +1726,7 @@
                                     <label class="block text-xs font-semibold text-slate-500 uppercase mb-1.5">Plot Size (m²): <span class="text-red-500">*</span></label>
                                     <input type="number" step="0.01" min="0.01" name="area_sqm" id="area_sqm" required
                                         value="{{ old('area_sqm', $recommendation->area_sqm ?? '') }}" placeholder="e.g. 450"
-                                        class="w-full border border-slate-200 rounded-lg px-4 py-2.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
+                                        class="w-36 border border-slate-200 rounded-lg px-3 py-2.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition bg-white shadow-sm">
                                     <p id="area_sqm_source" class="mt-1 text-[11px] text-slate-500 hidden">From file indexing</p>
                                     <p id="ground_rent_amount" class="mt-1 text-xs font-semibold text-blue-700"></p>
                                 </div>

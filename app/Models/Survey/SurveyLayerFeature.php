@@ -23,6 +23,12 @@ class SurveyLayerFeature extends SurveyModel
         // OBJECTID within the layer (2026-11-30, migration 2026_11_30_120000): the next number of its layer.
         static::creating(function (self $f) {
             if (self::oidInstalled() && $f->oid === null && $f->survey_feature_layer_id) $f->oid = self::nextOids((int) $f->survey_feature_layer_id)[0];
+            // SLTR_Geometry's PlotID (2026-12-04): start - 1 + OBJECTID, filled here so every way a plot is saved gets it.
+            if ($f->oid && $f->survey_feature_layer_id && ($pf = \App\Services\Survey\SltrPlotIds::fieldOf((int) $f->survey_feature_layer_id))) {
+                $v = (array) ($f->attribute_values ?: []);
+                $v[$pf] = \App\Services\Survey\SltrPlotIds::forOid((int) $f->oid);
+                $f->attribute_values = $v;
+            }
         });
         static::restoring(function (self $f) {
             if (self::oidInstalled() && $f->oid === null) $f->oid = self::nextOids((int) $f->survey_feature_layer_id)[0];

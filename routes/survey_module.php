@@ -145,6 +145,8 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         });
         // Feature layers on the maps (Create Feature, 2026-11-22): shared layer definitions, shapes and their attributes.
         Route::get('/feature-layers', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'index'])->name('feature-layers.index');
+        // Data Catalog (Super Admin, 2026-12-04): every server layer by geodatabase / dataset, names only, from any map.
+        Route::get('/feature-layers/catalog', [\App\Http\Controllers\Survey\FeatureLayerController::class, 'catalogList'])->name('feature-layers.catalog');
         // Domains (2026-11-23): KLAES lookup lists + domains created / imported on the maps, for feature layer fields.
         Route::get('/feature-domains', [\App\Http\Controllers\Survey\FeatureDomainController::class, 'index'])->name('feature-domains.index');
         Route::get('/feature-domains/values', [\App\Http\Controllers\Survey\FeatureDomainController::class, 'values'])->name('feature-domains.values');
@@ -184,6 +186,9 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::get('/layer-features/{feature}/overlaps', [\App\Http\Controllers\Survey\PlotOverlapController::class, 'show'])->whereNumber('feature')->middleware('throttle:240,1')->name('overlap-reports.check');
         Route::post('/layer-features/{feature}/overlap-report', [\App\Http\Controllers\Survey\PlotOverlapController::class, 'store'])->whereNumber('feature')->middleware('throttle:60,1')->name('overlap-reports.store');
         Route::get('/overlap-reports/{report}', [\App\Http\Controllers\Survey\PlotOverlapController::class, 'sheet'])->whereNumber('report')->name('overlap-reports.sheet');
+        // Recommended Site Plan from the PP / KAMMA map's Layout View (user, 2026-12-04): the sheet, and its file details.
+        Route::post('/site-plan', [\App\Http\Controllers\Gis\RecommendedSitePlanController::class, 'render'])->middleware('throttle:60,1')->name('site-plan');
+        Route::get('/site-plan/file', [\App\Http\Controllers\Gis\RecommendedSitePlanController::class, 'file'])->middleware('throttle:120,1')->name('site-plan.file');
         // Kano GIS layers (F:\GIS Data) for the card's Layers panel, signed-in only (2026-11-15).
         Route::get('/gis-tiles/{layer}.pmtiles', [\App\Http\Controllers\Survey\GisTilesController::class, 'show'])->where('layer', '[a-z-]+')->name('gis-tiles');
         // The georeferenced cadastral sheets as map tiles, signed-in staff only (2026-12-01); one set per sheet (2026-12-02).

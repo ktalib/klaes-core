@@ -90,6 +90,32 @@ class SurveySettingsController extends Controller
         }, 'Saved.', route('configurable-entries.index', ['tab' => 'survey-settings']));
     }
 
+    /**
+     * Configurable Entries > Survey > SLTR_Geometry Plot ID (2026-12-04): the start the PlotIDs count from. Only up:
+     * a start that would give a Plot ID already given is refused, so none repeats.
+     */
+    public function savePlotIdStart(Request $r)
+    {
+        $this->authorizeAdmin();
+        $r->validate(['start' => 'required|integer|min:1|max:999999999']);
+
+        return $this->attempt(function () use ($r) {
+            $start = (int) $r->input('start');
+            foreach (\App\Services\Survey\SltrPlotIds::status() as $st) {
+                $next = \App\Services\Survey\SltrPlotIds::forOid($st['plots'] + 1, $start);
+                if ($st['last'] !== null && $next <= $st['last']) {
+                    throw WorkflowGuardException::because("{$st['layer']} has already given Plot ID {$st['last']}: with a start of {$start} the next plot would get {$next}. Choose a higher start.");
+                }
+            }
+            $before = \App\Services\Survey\SltrPlotIds::start();
+            \App\Services\Survey\SltrPlotIds::saveStart($start, Auth::id());
+            Log::info('SLTR_Geometry Plot ID start set', ['before' => $before, 'after' => $start, 'by' => Auth::id()]);
+            $st = \App\Services\Survey\SltrPlotIds::status()[0] ?? null;
+
+            return 'Saved: Plot IDs start from ' . $start . ($st ? '. Next Plot ID on ' . $st['layer'] . ': ' . $st['next'] . '.' : '.');
+        }, 'Saved.', route('configurable-entries.index', ['tab' => 'survey-settings']));
+    }
+
     /** Configurable Entries > Survey Versions (2026-11-27): who may create survey map versions. */
     public function saveVersionPolicy(Request $r)
     {

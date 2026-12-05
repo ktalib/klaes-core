@@ -4173,7 +4173,10 @@
         if (fileOption) {
             formData.set('file_option', fileOption);
         }
-        if (prefix && (fileOption === 'normal' || fileOption === 'regrant' || fileOption === 'resettlement')) {
+        // Merger / Subdivision / Separation / Reissuance too (2026-12-04): their preview is built from
+        // the prefix (CON-IND-2026-…), but the plain land use was posted, so a merger of Conversion
+        // files was commissioned as IND-2026-274 on the IND counter.
+        if (prefix && ['normal', 'regrant', 'resettlement', 'reissuance', 'subdivision', 'merger', 'separation'].includes(fileOption)) {
             formData.set('land_use', prefix);
         }
 
@@ -5569,8 +5572,12 @@
             // Every file in the batch is dispatched to the same next destination.
             ...(pendingSummaryDestination || {}),
             // Lets the dialog show "X of Y files" while the batch runs.
-            progress_token: batchProgress.token
+            progress_token: batchProgress.token,
+            // The shared-number check (2026-12-04): set by the confirm dialog below, used once.
+            phone_confirm_reviewed: window.batchPhoneConfirm ? 1 : 0,
+            phone_confirmed_numbers: window.batchPhoneConfirm ? window.batchPhoneConfirm.numbers : []
         };
+        window.batchPhoneConfirm = null;
         pendingSummaryDestination = null;
 
         // Send multipart only when a passport is present. This preserves the
@@ -5847,6 +5854,37 @@
                         text: data.message,
                         confirmButtonText: 'Review file title',
                         confirmButtonColor: '#f59e0b'
+                    });
+                } else if (data.error_type === 'batch_phone_confirm') {
+                    // Nothing was committed. A number on several files of the batch (or on many
+                    // files elsewhere) is texted only once the officer confirms it is the
+                    // applicant's; otherwise they go back and correct it (Auwal, OSS, 2026-12-04).
+                    batchProgress.stop();
+                    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+                    const nums = Array.isArray(data.numbers) ? data.numbers : [];
+                    const rows = nums.map((n, i) => {
+                        const why = [n.in_batch > 1 ? `on ${n.in_batch} files in this batch (entries ${n.entries.join(', ')})` : `entry ${n.entries.join(', ')}`,
+                            n.on_file > 0 ? `already on ${n.on_file} other file${n.on_file === 1 ? '' : 's'}` : ''].filter(Boolean).join('; ');
+                        return `<label class="flex items-start gap-2 py-2 border-b border-gray-100 text-left">
+                            <input type="checkbox" class="mt-1 bpc-box" data-i="${i}">
+                            <span><b class="font-mono">${esc(n.phone)}</b><br><span class="text-xs text-gray-600">${esc(why)}</span></span></label>`;
+                    }).join('');
+                    Swal.fire({
+                        icon: 'warning',
+                        title: "Confirm the applicants' phone numbers",
+                        html: `<p class="text-sm text-gray-700 text-left mb-2">These numbers are on several files, so they may be an agent's or an office number. Tick each one that <b>belongs to the applicant</b>: its file number is texted to it. An unticked number is not texted. To use each applicant's own number, go back and correct it.</p>
+                               <div class="max-h-64 overflow-y-auto">${rows}</div>`,
+                        showCancelButton: true,
+                        confirmButtonText: 'Commission',
+                        cancelButtonText: 'Go back and correct',
+                        confirmButtonColor: '#2563eb',
+                        reverseButtons: true,
+                        allowOutsideClick: false,
+                        preConfirm: () => [...document.querySelectorAll('.bpc-box')].filter(b => b.checked).map(b => nums[+b.dataset.i].phone),
+                    }).then(r => {
+                        if (!r.isConfirmed) return;
+                        window.batchPhoneConfirm = { numbers: r.value || [] };
+                        confirmBatchGeneration();
                     });
                 } else if (data.error_type === 'batch_phone_required') {
                     // Something to fill in, not a failure: nothing was committed and the

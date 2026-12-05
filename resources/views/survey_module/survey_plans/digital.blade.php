@@ -13,6 +13,12 @@
       // A charting desk's map tab names its stage (Change Request 02122026 items 6-7).
       $PageTitle = \App\Services\Survey\GisAreas::chartingLabel(\App\Services\Survey\GisAreas::chartingStage(request('url'), request('queue')));
       $PageDescription = 'Chart the plots on the map: draw a plot (or its sides) into the e-Charting layer; its corner points, lines and keys are made for you.';
+      // The Buffer interface (Kunle's layer list, 2026-12-04): Cadastral › GIS › e-Charting › Buffer.
+      if (request('url') === 'cadastral' && request('mode') === 'buffer') {
+          // Kunle, 2026-12-04: the buffer is a fixed layer; the Preliminary e-Charting plots are checked against it.
+          $PageTitle = 'Buffer';
+          $PageDescription = 'Check whether each Preliminary e-Charting plot falls within or outside the fixed buffer (Metropolitan Kano and the Urban Centres).';
+      }
   }
 @endphp
 

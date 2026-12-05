@@ -243,8 +243,21 @@
                 <input type="text" name="company_other" id="brqCompanyOther" maxlength="255" placeholder="Specify company *" aria-label="Specify company" style="display:none;margin-top:6px;" />
             </div>
             <div class="form-group">
+                {{-- Not typed (user, 2026-12-04): a registered company's own prefix, locked; for Other (specify) or a
+                     company with no prefix yet, a drop-down of the unused prefixes (survey_company_beacon_prefixes). --}}
+                @php
+                  $brqFree = app(\App\Services\Survey\SurveyCompanyRegistry::class)->freePrefixes();
+                  $brqFree1 = array_values(array_filter($brqFree, fn ($p) => strlen($p) === 1));
+                  $brqFree2 = array_values(array_filter($brqFree, fn ($p) => strlen($p) > 1));
+                @endphp
                 <label>Letters <span class="required">*</span></label>
-                <input type="text" name="letters" id="brqLetters" maxlength="3" placeholder="e.g. G" style="text-transform:uppercase;width:90px;" />
+                <input type="text" name="letters" id="brqLetters" maxlength="3" readonly tabindex="-1" aria-label="Letters (the company's prefix)" style="text-transform:uppercase;width:90px;background:var(--gray-100);cursor:not-allowed;" />
+                <span id="brqLettersPickWrap" style="display:none;"><select id="brqLettersPick" aria-label="Pick a prefix" style="width:220px;">
+                    <option value="">Select a prefix…</option>
+                    @if ($brqFree1)<optgroup label="Missing single letters">@foreach ($brqFree1 as $l)<option value="{{ $l }}">{{ $l }}</option>@endforeach</optgroup>@endif
+                    @if ($brqFree2)<optgroup label="Two letters">@foreach ($brqFree2 as $l)<option value="{{ $l }}">{{ $l }}</option>@endforeach</optgroup>@endif
+                </select></span>
+                <p class="helper-text" id="brqLettersHint"></p>
                 <p class="helper-text" id="brqNextNote"></p>
             </div>
             <div class="form-group">
@@ -362,11 +375,25 @@
         var s = el('brqCompany'), o = s.options[s.selectedIndex], other = s.value === 'other';
         el('brqCompanyOther').style.display = other ? '' : 'none';
         el('brqCompanyOther').required = other;
-        el('brqLetters').value = o && o.dataset.letters ? o.dataset.letters : '';
+        // A registered company's own prefix, locked; otherwise one picked from the unused prefixes (user, 2026-12-04).
+        var own = o && o.dataset.letters ? o.dataset.letters : '', pick = el('brqLettersPick');
+        var picking = !own && !!s.value;
+        el('brqLetters').style.display = picking ? 'none' : '';
+        el('brqLettersPickWrap').style.display = picking ? '' : 'none';   // the wrapper: a styled drop-down sits beside the select
+        pick.required = picking;
+        if (!picking && pick.value) { pick.value = ''; if (window.jQuery) jQuery(pick).trigger('change.select2'); }
+        el('brqLetters').value = own || (picking ? pick.value : '');
+        el('brqLettersHint').textContent = own ? "The company's prefix." : (picking ? (other ? 'Pick a prefix for this company.' : 'This company has no prefix yet: pick one, or give it one with Assign beacon prefix.') : '');
         next();
     }
     el('brqCompany').addEventListener('change', companyChanged);
-    el('brqLetters').addEventListener('input', function () { this.value = this.value.replace(/[^a-z]/gi, '').toUpperCase(); next(); });
+    var pickChanged = function () { el('brqLetters').value = el('brqLettersPick').value; next(); };
+    el('brqLettersPick').addEventListener('change', pickChanged);
+    // The page's styled drop-downs (select2) send jQuery change events, which a plain listener does not hear.
+    if (window.jQuery) {
+        jQuery(el('brqLettersPick')).on('select2:select select2:clear', pickChanged);
+        jQuery(el('brqCompany')).on('select2:select select2:clear', companyChanged);
+    }
     el('brqStart').addEventListener('input', preview);
 
     document.addEventListener('click', function (e) {

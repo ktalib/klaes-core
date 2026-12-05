@@ -71,6 +71,8 @@ Route::name('desktop.')->group(function () {
         Route::put('map-settings/{key}', [\App\Http\Controllers\Survey\MapLayerSettingsController::class, 'update'])->where('key', '[A-Za-z0-9_.:\-]{1,80}')->middleware('throttle:240,1')->name('map-settings.update');
         Route::get('feature-domains', [\App\Http\Controllers\Survey\FeatureDomainController::class, 'index'])->name('feature-domains.index');
         Route::get('feature-domains/values', [\App\Http\Controllers\Survey\FeatureDomainController::class, 'values'])->middleware('throttle:240,1')->name('feature-domains.values');
+        // The Site Plan (Sketch) form's File No. backfill (web 2026-12-04/05; desktop 2026-12-05), on the JSI PP map.
+        Route::get('site-plan/file', [\App\Http\Controllers\Gis\RecommendedSitePlanController::class, 'file'])->middleware('throttle:120,1')->name('site-plan.file');
         // The Kano GIS reference layers' attribute tables, every row a page at a time (Kunle, 2026-11-23).
         Route::get('gis-tables/{layer}', [\App\Http\Controllers\Survey\GisTablesController::class, 'index'])->where('layer', '[a-z-]+')->middleware('throttle:240,1')->name('gis-tables');
         Route::get('gis-tables/{layer}/preview', [\App\Http\Controllers\Survey\GisTablesController::class, 'preview'])->where('layer', '[a-z-]+')->middleware('throttle:120,1')->name('gis-tables.preview');

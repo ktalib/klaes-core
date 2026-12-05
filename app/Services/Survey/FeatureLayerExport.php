@@ -127,6 +127,11 @@ class FeatureLayerExport
             }
         }
 
+        // KLAES_OID and the keys that name another shape are written as the layer's own OBJECTIDs (1, 2, 3 ...), as the
+        // map shows them since 2026-11-30, not KLAES's row ids (Kunle, 2026-12-04: "thought you fixed this KLAES_OID").
+        // Both sides change together, so the relationship classes still join.
+        if ($oid) $features = self::withLayerOids($features);
+
         return ['fields' => array_values($data['fields']), 'subtypes' => $data['subtypes'], 'features' => $features];
     }
 
@@ -290,5 +295,33 @@ class FeatureLayerExport
         }
 
         return $items ? ['field' => $st['field'], 'default' => (int) ($st['default'] ?? $items[0]['code']), 'items' => $items] : null;
+    }
+
+    /** The fields of a plotting / e-Charting part that hold another shape's KLAES row id. */
+    public const KEY_FIELDS = ['KLAES_OID', 'PlotID', 'FromPointID', 'ToPointID', 'PlanID'];
+
+    /**
+     * Row ids in KLAES_OID / PlotID / FromPointID / ToPointID / PlanID -> the shapes' per-layer OBJECTIDs
+     * (survey_layer_features.oid). A value that is no saved shape (a layer kept on this computer) stays as it is.
+     */
+    public static function withLayerOids(array $features): array
+    {
+        $ids = [];
+        foreach ($features as $f) foreach (self::KEY_FIELDS as $k) {
+            $v = $f['properties'][$k] ?? null;
+            if (is_numeric($v) && (int) $v > 0) $ids[(int) $v] = true;
+        }
+        if (! $ids || ! \App\Models\Survey\SurveyLayerFeature::oidInstalled()) return $features;
+        $map = [];
+        foreach (array_chunk(array_keys($ids), 1000) as $chunk) {
+            foreach (\Illuminate\Support\Facades\DB::connection('sqlsrv')->table(\Illuminate\Support\Facades\DB::raw('survey_layer_features WITH (NOLOCK)'))
+                ->whereIn('id', $chunk)->whereNotNull('oid')->get(['id', 'oid']) as $r) $map[(int) $r->id] = (int) $r->oid;
+        }
+        foreach ($features as $i => $f) foreach (self::KEY_FIELDS as $k) {
+            $v = $f['properties'][$k] ?? null;
+            if (is_numeric($v) && isset($map[(int) $v])) $features[$i]['properties'][$k] = $map[(int) $v];
+        }
+
+        return $features;
     }
 }

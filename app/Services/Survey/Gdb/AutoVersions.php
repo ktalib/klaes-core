@@ -30,7 +30,15 @@ class AutoVersions
         'Cad - GIS',
         'SLTR - GIS',                // SLTR department map
         'ST - GIS',                  // ST department map
+        'KANGIS - GIS',              // KANGIS map (2026-12-04)
+        'GIS Interface',             // GIS › GIS Interface: its own GIS map (module was "GIS - GIS" until 2026-12-04)
     ];
+
+    /** Staff who hold the map roles but get no version: the Commissioner, Permanent Secretary and Director ICT (user, 2026-12-04). */
+    public const EXCLUDED_USERNAMES = ['HC', 'PS', 'DICT'];
+
+    /** The longest name KLAES gives a version or an owner, SG_ not counted (user, 2026-12-04: "it should be 11 characters"). */
+    public const NAME_MAX = 11;
 
     /** False until KLAES_GDB has the versioning tables and the auto_made_at column. */
     public static function ready(): bool
@@ -52,6 +60,9 @@ class AutoVersions
             return $holder->isActive();
         }
         if (! $holder instanceof User || ($holder->is_active !== null && (int) $holder->is_active === 0)) {
+            return false;
+        }
+        if (in_array(mb_strtoupper(trim((string) $holder->username)), self::EXCLUDED_USERNAMES, true)) {
             return false;
         }
         $held = array_map(fn ($r) => mb_strtolower(trim($r)), explode(',', (string) $holder->assign_role));
@@ -129,12 +140,55 @@ class AutoVersions
     /** The version's name: the person's username, as a version name may be written (letters, digits, _). */
     public static function versionName($holder): string
     {
-        $n = preg_replace('/[^A-Za-z0-9_]+/', '_', (string) ($holder->username ?: ('user' . $holder->id)));
-        $n = trim((string) $n, '_') ?: 'user' . $holder->id;
+        $n = self::shortName($holder);
         if (! preg_match('/^[A-Za-z]/', $n)) {
-            $n = 'U' . $n;
+            $n = rtrim(substr('U' . $n, 0, self::NAME_MAX), '_');
         }
 
-        return mb_substr(strtoupper($n), 0, 64);
+        return $n;
+    }
+
+    /**
+     * A username as a short version / owner name: an e-mail keeps only the part before the @ (portal logins are
+     * e-mails), then letters, digits and _ only, upper case, at most NAME_MAX. A longer one keeps its trailing digits
+     * (up to 4) and loses letters from the end of the rest, so DEMO_SURVEY60 / DEMO_SURVEY73 stay apart (user, 2026-12-04).
+     */
+    public static function handle(string $username): string
+    {
+        $n = trim($username);
+        if (str_contains($n, '@')) {
+            $n = strstr($n, '@', true);
+        }
+        $n = strtoupper(trim((string) preg_replace('/[^A-Za-z0-9_]+/', '_', $n), '_'));
+        if (strlen($n) <= self::NAME_MAX) {
+            return $n;
+        }
+        $digits = preg_match('/\d{1,4}$/', $n, $m) ? $m[0] : '';
+        $head = rtrim(substr($n, 0, strlen($n) - strlen($digits)), '_');
+
+        return rtrim(substr($head, 0, self::NAME_MAX - strlen($digits)), '_') . $digits;
+    }
+
+    /**
+     * This person's short name (no SG_): handle(), or, when that is already another person's owner name, cut to make
+     * room for their account id (JOUTINGS14 taken -> JOUTIN10068).
+     */
+    public static function shortName($holder): string
+    {
+        $portal = $holder instanceof SurveyorPortalAccount;
+        $n = self::handle((string) ($holder->username ?? $holder->name ?? '')) ?: 'USER' . $holder->id;
+        if (self::ready()) {
+            $taken = DB::connection('gdb')->table('gdb_versions')->whereNull('deleted_at')->where('owner_name', ($portal ? 'SG_' : '') . $n)
+                ->where(fn ($q) => $portal
+                    ? $q->whereNull('owner_portal_account_id')->orWhere('owner_portal_account_id', '<>', (int) $holder->id)
+                    : $q->whereNotNull('owner_portal_account_id')->orWhereNull('owner_user_id')->orWhere('owner_user_id', '<>', (int) $holder->id))
+                ->exists();
+            if ($taken) {
+                $id = (string) $holder->id;
+                $n = rtrim(substr($n, 0, max(1, self::NAME_MAX - strlen($id))), '_') . $id;
+            }
+        }
+
+        return $n;
     }
 }

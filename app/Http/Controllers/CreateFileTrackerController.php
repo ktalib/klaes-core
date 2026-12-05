@@ -2251,6 +2251,20 @@ HTML;
             return response()->json(['success' => false, 'message' => 'Validation failed', 'errors' => $validator->errors()], 422);
         }
 
+        // A found status on a file reported Not Found (NWK) means it has been found (user, 2026-12-04): close its open
+        // Missing report and its still-open Not Found request first, as logging it on the File Log does. Then the
+        // status below is what Quick Search shows.
+        $foundStatuses = [
+            FileLocationResolver::STATUS_IN_TRANSIT, FileLocationResolver::STATUS_IN_ARCHIVE,
+            FileLocationResolver::STATUS_IN_POOL, FileLocationResolver::STATUS_REFER,
+        ];
+        if (in_array($request->status, $foundStatuses, true)) {
+            $label = [FileLocationResolver::STATUS_IN_TRANSIT => 'In Transit', FileLocationResolver::STATUS_IN_ARCHIVE => 'In Archive',
+                FileLocationResolver::STATUS_IN_POOL => 'In Pool Office', FileLocationResolver::STATUS_REFER => 'Refer to Original Registry'][$request->status];
+            app(\App\Services\FileTracking\MissingFileFoundOnLog::class)
+                ->handle($request->file_number, null, "status updated to {$label} on Quick Search");
+        }
+
         $result   = $resolver->resolveForSearch($request->file_number);
         $indexing = $result['indexing'];
 

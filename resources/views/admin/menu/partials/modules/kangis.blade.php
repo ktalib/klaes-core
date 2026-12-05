@@ -7,13 +7,14 @@
   $hasRole('GIS - e-Registry') ||
   $hasRole('KANGIS - Indexing') || $hasRole('KANGIS - Recertification') ||
   $hasRole('KANGIS - File Digital Library') || $hasRole('KANGIS - Digital Archive') ||
+  $hasRole('KANGIS - GIS') ||
   $hasRole('Supper Admin')
 )
 <div class="py-1 px-3 mb-0.5 border-t border-slate-100">
   <div class="sidebar-module-header flex items-center justify-between py-2 px-3 mb-0.5 cursor-pointer hover:bg-slate-50 rounded-md" data-module="sside">
     <div class="flex items-center gap-2">
       <i data-lucide="map" class="h-5 w-5 text-yellow-600"></i>
-      <span class="text-sm font-bold uppercase tracking-wider">KANGIS LIS</span>
+      <span class="text-sm font-bold uppercase tracking-wider">KANGIS</span>
     </div>
     <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200" data-chevron="sside"></i>
   </div>
@@ -26,6 +27,24 @@
       <span>Dashboard</span>
     </a>
     --}}
+    {{-- KANGIS LIS was renamed KANGIS, with its pages under LIS and the Digital Map under GIS (user's recording,
+         2026-12-04: "rename it to just KANGIS, and then everything under it ... under LIS. Then we'll have GIS"). --}}
+    @php
+      $kgLis = $hasRole('KANGIS') || $hasRole('Kangis-Indexing') || $hasRole('KANGIS - Indexing') || $hasRole('KANGIS - Recertification')
+        || $hasRole('Recertification - Application') || $hasRole('Recertification - Bills & Payments') || $hasRole('Recertification - EDMS')
+        || $hasRole('Recertification - Certification') || $hasRole("Recertification - DG's List") || $hasRole('Recertification - Governors List')
+        || $hasRole('GIS - e-Registry') || $hasRole('KANGIS - File Digital Library') || $hasRole('KANGIS - Digital Archive')
+        || $hasRole('DGIS') || $hasRole('DG') || $hasRole('Supper Admin');
+    @endphp
+    @if($kgLis)
+    <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md" data-section="kangis-lis">
+      <div class="flex items-center gap-2">
+        <i data-lucide="database" class="h-4 w-4 text-yellow-500"></i>
+        <span>LIS</span>
+      </div>
+      <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200" data-chevron="kangis-lis"></i>
+    </div>
+    <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="kangis-lis">
     <!-- a. Indexing (collapsible) -->
     @if($hasRole('KANGIS - Indexing') || $hasRole('KANGIS') || $hasRole('Kangis-Indexing') || $hasRole('Supper Admin'))
     <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md" data-section="kangis-indexing">
@@ -273,6 +292,26 @@
         <i data-lucide="library" class="h-4 w-4 text-yellow-500"></i>
         <span>File Digital Library – Doc-WARE</span>
       </a>
+    @endif
+    </div>
+    @endif
+
+    {{-- GIS: the Digital Map on the KANGIS dataset (GisAreas 'kangis'), where the digitizers work from their references. --}}
+    @if($hasRole('KANGIS - GIS') || $hasRole('Supper Admin'))
+    <div class="sidebar-submodule-header flex items-center justify-between py-1.5 px-3 cursor-pointer rounded-md" data-section="kangis-gis">
+      <div class="flex items-center gap-2">
+        <i data-lucide="map" class="h-4 w-4 text-yellow-500"></i>
+        <span>GIS</span>
+      </div>
+      <i data-lucide="chevron-right" class="h-4 w-4 transition-transform duration-200" data-chevron="kangis-gis"></i>
+    </div>
+    <div class="pl-4 mt-1 mb-1 space-y-0.5 hidden" data-content="kangis-gis">
+      <a href="{{ route('survey-module.tools.digital-map') }}?url=kangis"
+        class="sidebar-item flex items-center gap-2 py-2 px-3 rounded-md transition-all duration-200 {{ request()->routeIs('survey-module.tools.digital-map') && request('url') === 'kangis' ? 'active' : '' }}">
+        <i data-lucide="map" class="h-3.5 w-3.5 text-yellow-400"></i>
+        <span>Digital Map</span>
+      </a>
+    </div>
     @endif
 
 
