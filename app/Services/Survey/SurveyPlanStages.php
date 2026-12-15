@@ -432,6 +432,36 @@ class SurveyPlanStages
         return $row;
     }
 
+    /**
+     * Where a signature goes on the surveyor's plan (user, 2026-12-15): saved by its own signer while its stage is
+     * open, as fractions of the page. KLAES writes it there when the stage finishes.
+     */
+    public function placeSignature(Plan $plan, User $by, string $slot, array $place): Signature
+    {
+        if (! Signature::placeable()) {
+            throw ValidationException::withMessages(['signature' => 'Run the placement migration (2026_12_15_100000) first.']);
+        }
+        $plan->unsetRelation('signatures');
+        $row = isset(Signature::ALL_SLOTS[$slot]) ? $plan->signatureIn($slot) : null;
+        if (! $row) {
+            throw ValidationException::withMessages(['signature' => 'Sign first, then place the signature on the plan.']);
+        }
+        if ((int) $row->user_id !== (int) $by->id && ! $by->isSuperAdmin()) {
+            throw ValidationException::withMessages(['signature' => 'Only ' . $row->signer_name . ' can move this signature.']);
+        }
+        if (! $plan->isStageOpen(Signature::stageOf($slot))) {
+            throw ValidationException::withMessages(['signature' => 'This stage is finished: reset its signatures to sign again.']);
+        }
+        $f = fn ($k, $min, $max) => isset($place[$k]) && is_numeric($place[$k]) ? max($min, min($max, round((float) $place[$k], 5))) : null;
+        $row->forceFill([
+            'place_page' => max(1, min(500, (int) ($place['page'] ?? 1))),
+            'place_x' => $f('x', 0, 0.98), 'place_y' => $f('y', 0, 0.98), 'place_w' => $f('w', 0.02, 0.9),
+            'date_x' => $f('date_x', 0, 0.98), 'date_y' => $f('date_y', 0, 0.98), 'date_w' => $f('date_w', 0.02, 0.9),
+        ])->save();
+
+        return $row;
+    }
+
     /** Take a signature off before its stage is sent on: its signer, or a Super Admin. Kept, set aside. */
     public function unsignSlot(Plan $plan, User $by, string $slot): void
     {
@@ -509,8 +539,25 @@ class SurveyPlanStages
         }
         if ($file) $this->checkFile($file, 'signed_file');
 
-        return $this->write($plan, function () use ($plan, $by, $method, $file, $note) {
+        // Signed electronically with no upload (user, 2026-12-15): KLAES writes the SG's signature, and the day and
+        // month, into the surveyor's plan where the SG placed it. A plan it cannot write into (TIFF) needs the upload.
+        $written = null;
+        if (! $file && $method === Plan::SIGN_DIGITAL) {
+            $base = $plan->signBase();
+            $written = $base ? app(SurveyPlanSignatureWriter::class)->write($plan, $base['path'], $base['name'],
+                [$plan->signatureIn(Signature::SLOT_SG)], $this->dir($plan)) : null;
+            if (! $written) {
+                throw ValidationException::withMessages(['signed_file' => 'KLAES cannot write the signature into this plan'
+                    . ($base ? ' (' . strtoupper(pathinfo($base['name'], PATHINFO_EXTENSION)) . ')' : '') . ': print it, sign it and upload the signed copy.']);
+            }
+        }
+
+        return $this->write($plan, function () use ($plan, $by, $method, $file, $note, $written) {
             if ($file) $this->storeUpload($plan, Plan::STAGE_SIGNED, PlanFile::KIND_SIGNED, $file, trim((string) $note) ?: null, $by, null);
+            if ($written) {
+                $this->record($plan, Plan::STAGE_SIGNED, PlanFile::KIND_SIGNED, $written['path'], $written['name'], $written['mime'], $written['size'],
+                    trim('Signed electronically: KLAES wrote the SG\'s signature into the plan. ' . trim((string) $note)), $by, null);
+            }
             $plan->signing_method = $method;
             if (! $this->redone($plan, Plan::STAGE_SIGNED)) {
                 $plan->stage = Plan::STAGE_SIGNED;

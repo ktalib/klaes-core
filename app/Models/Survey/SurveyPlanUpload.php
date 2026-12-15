@@ -420,6 +420,22 @@ class SurveyPlanUpload extends SurveyModel
         return $this->files->where('kind', SurveyPlanFile::KIND_CORRECTION)->filter(fn ($f) => $f->id > $after)->values();
     }
 
+    /**
+     * The plan the SG signs on (stage 4, user 2026-12-15): the newest copy of the surveyor's plan, i.e. stage 2's
+     * signed copy, the last corrected plan, a legacy final, the digital Application Plan, or else the first upload.
+     * ['path' => disk path, 'name' => file name, 'file' => SurveyPlanFile or null for the first upload], or null.
+     */
+    public function signBase(): ?array
+    {
+        $f = $this->files->whereIn('kind', [SurveyPlanFile::KIND_CHECKED, SurveyPlanFile::KIND_CORRECTED, SurveyPlanFile::KIND_FINAL, SurveyPlanFile::KIND_APPLICATION])
+            ->filter(fn ($x) => $x->file_path && $x->file_path !== SurveyPlanFile::GENERATED_TRAVERSE)->sortByDesc('id')->first();
+        if ($f) {
+            return ['path' => $f->file_path, 'name' => $f->file_name ?: basename($f->file_path), 'file' => $f];
+        }
+
+        return $this->file_path ? ['path' => $this->file_path, 'name' => $this->file_name ?: basename($this->file_path), 'file' => null] : null;
+    }
+
     /** The newest file of a kind (final / signed / correction), or null. */
     public function latestFile(string $kind): ?SurveyPlanFile
     {

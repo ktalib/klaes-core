@@ -231,6 +231,9 @@ Route::middleware(['auth'])->prefix('survey-module')->name('survey-module.')->gr
         Route::post('/{plan}/submit', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'submit'])->whereNumber('plan')->name('submit');
         Route::post('/{plan}/signatures/{slot}/otp', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'signOtp'])->whereNumber('plan')->whereIn('slot', ['checked', 'passed', 'sg'])->middleware('throttle:10,1')->name('signatures.otp');
         Route::post('/{plan}/signatures/{slot}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'signSlot'])->whereNumber('plan')->whereIn('slot', ['checked', 'passed', 'sg'])->middleware('throttle:20,1')->name('signatures.sign');
+        // Stage 4 (2026-12-15): place the signature on the surveyor's plan, and the plan it is written into.
+        Route::post('/{plan}/signatures/{slot}/place', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'placeSlot'])->whereNumber('plan')->whereIn('slot', ['checked', 'passed', 'sg'])->middleware('throttle:60,1')->name('signatures.place');
+        Route::get('/{plan}/sign-base', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'signBase'])->whereNumber('plan')->name('sign-base');
         Route::delete('/{plan}/signatures/{slot}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'unsignSlot'])->whereNumber('plan')->whereIn('slot', ['checked', 'passed', 'sg'])->name('signatures.unsign');
         Route::post('/{plan}/sign', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'sign'])->whereNumber('plan')->name('sign');
         Route::get('/{plan}/files/{file}', [\App\Http\Controllers\Survey\SurveyPlanUploadController::class, 'stageFile'])->whereNumber(['plan', 'file'])->name('stage-file');

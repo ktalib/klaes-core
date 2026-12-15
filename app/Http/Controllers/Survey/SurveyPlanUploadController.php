@@ -402,8 +402,6 @@ class SurveyPlanUploadController extends Controller
 
         return view('survey_module.survey_plans.public_plan', [
             'pp' => \App\Models\Survey\SurveyPublicPlan::entriesFor($plan),
-            // Stage 4's SG signature (2026-12-15), on the SURVEYOR - GENERAL line with the day and month.
-            'sgSignature' => \App\Models\Survey\SurveyPlanSignature::installed() ? $plan->signatureIn(\App\Models\Survey\SurveyPlanSignature::SLOT_SG) : null,
             'beacons' => $plan->referenceBeacons
                 ->map(fn ($b) => ['no' => (string) $b->beacon_no, 'e' => $b->coord_x, 'n' => $b->coord_y])->all(),
             'coordSystem' => $plan->coord_system ?: '26332',
@@ -668,8 +666,33 @@ class SurveyPlanUploadController extends Controller
         $row = $stages->signSlot($plan, Auth::user(), $slot, $d['method'], $d['otp'] ?? null, $d['password'] ?? null);
 
         return response()->json(['ok' => true, 'name' => $row->signer_name, 'rank' => $row->signer_rank, 'image' => $row->image,
-            'at' => $row->signed_at?->format('d M Y H:i'), 'day' => $row->signed_at?->format('jS F'),
+            'at' => $row->signed_at?->format('d M Y H:i'), 'day' => $row->signed_at?->format('jS F'), 'place' => $row->placement(),
             'message' => \App\Models\Survey\SurveyPlanSignature::ALL_SLOTS[$slot] . " signed by {$row->signer_name}."]);
+    }
+
+    /** Stage 4 step 2: where the signature (and the day and month) go on the surveyor's plan. JSON. */
+    public function placeSlot(Request $r, Plan $plan, string $slot, Stages $stages)
+    {
+        $d = $r->validate([
+            'page' => 'nullable|integer|min:1|max:500',
+            'x' => 'required|numeric|between:0,1', 'y' => 'required|numeric|between:0,1', 'w' => 'required|numeric|between:0,1',
+            'date_x' => 'nullable|numeric|between:0,1', 'date_y' => 'nullable|numeric|between:0,1', 'date_w' => 'nullable|numeric|between:0,1',
+        ]);
+        $row = $stages->placeSignature($plan, Auth::user(), $slot, $d);
+
+        return response()->json(['ok' => true, 'place' => $row->placement()]);
+    }
+
+    /** The plan the SG signs on (stage 4): the newest copy of the surveyor's plan. */
+    public function signBase(Plan $plan)
+    {
+        $base = $plan->signBase();
+        abort_unless($base && Storage::disk(Plan::DISK)->exists($base['path']), 404);
+
+        return Storage::disk(Plan::DISK)->response($base['path'], $base['name'], [
+            'Cache-Control' => 'private, max-age=600',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     public function unsignSlot(Plan $plan, string $slot, Stages $stages)

@@ -32,7 +32,9 @@
       $sg = $plan->signatureIn($slot);
       $spSignCfg['urls'][$slot] = route('survey-module.survey-plans.signatures.sign', [$plan, $slot]);
       $spSignCfg['slots'][$slot] = ['signed' => (bool) $sg, 'name' => $sg->signer_name ?? '', 'image' => $sg ? $sg->image : '', 'at' => $sg?->signed_at?->format('d M Y H:i') ?? '', 'day' => $sg?->signed_at?->format('jS F') ?? '',
-          'mine' => $sg && ((int) $sg->user_id === (int) auth()->id() || auth()->user()?->isSuperAdmin()), 'can' => (bool) (($canSlot ?? [])[$slot] ?? false)];
+          'mine' => $sg && ((int) $sg->user_id === (int) auth()->id() || auth()->user()?->isSuperAdmin()), 'can' => (bool) (($canSlot ?? [])[$slot] ?? false),
+          'place' => $sg ? $sg->placement() : \App\Models\Survey\SurveyPlanSignature::DEFAULT_PLACE[$slot] + ['saved' => false]];
+      $spSignCfg['defaults'][$slot] = \App\Models\Survey\SurveyPlanSignature::DEFAULT_PLACE[$slot] + ['saved' => false];
   }
 @endphp
 
@@ -144,10 +146,6 @@
   .sp-flow.back { background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; }
   .sp-flow.on { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
   .sp-round { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; font-size: 11px; font-weight: 700; }
-  .sp-sgprev { border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; padding: 10px; display: grid; justify-items: center; gap: 2px; font: 12px "Times New Roman", serif; color: #111; }
-  .sp-sgprev .line { width: 190px; border-bottom: 1.5px dotted #111; height: 46px; display: flex; align-items: flex-end; justify-content: center; }
-  .sp-sgprev .line img { max-height: 44px; max-width: 180px; object-fit: contain; }
-  .sp-sgprev .date { margin-top: 4px; } .sp-sgprev .date span { display: inline-block; min-width: 120px; border-bottom: 1.5px dotted #111; font-style: italic; }
 </style>
 
 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
@@ -466,12 +464,12 @@
        1 Download and check, 2 Sign (electronically, no printing first: the signature goes on the plan's SURVEYOR - GENERAL
        line with the day and month), 3 Upload / Print. --}}
   @php
-    $s4Plan = $plan->latestFile(PlanFile::KIND_CHECKED) ?? $final;
-    $s4PlanUrl = $s4Plan ? $fileUrl($s4Plan) : $original;
-    $s4Prints = array_filter([
-      'Application Plan' => \App\Models\Survey\SurveyApplicationPlan::installed() ? route('survey-module.survey-plans.application-plan', $plan) : null,
-      'Final Survey Plan' => \App\Models\Survey\SurveyPublicPlan::installed() && $plan->publicPlan()->exists() ? route('survey-module.survey-plans.public-plan', $plan) : null,
-    ]);
+    // The SG signs on the surveyor's own plan (user, 2026-12-15): its newest copy, where KLAES writes the signature.
+    $s4Base = $plan->signBase();
+    $s4PlanUrl = $s4Base ? route('survey-module.survey-plans.sign-base', $plan) : $original;
+    $s4Ext = $s4Base ? strtolower(pathinfo($s4Base['name'], PATHINFO_EXTENSION)) : '';
+    $s4Writable = $s4Base && \App\Services\Survey\SurveyPlanSignatureWriter::canWrite($s4Base['name']);
+    $s4Placeable = $s4Writable && in_array($s4Ext, ['pdf', 'jpg', 'jpeg', 'png'], true) && \App\Models\Survey\SurveyPlanSignature::placeable();
     $s4Sg = $plan->signatureIn(\App\Models\Survey\SurveyPlanSignature::SLOT_SG);
   @endphp
   @if ($plan->isStageOpen(4) && $canSign)
@@ -500,29 +498,28 @@
           </div>
           <div class="sp-box" :class="{ done: slots.sg.signed, off: manual }">
             <div class="h"><span class="n">2</span> Sign <span class="sp-step">Stage 4 · Step 2 of 3</span></div>
-            <p class="sp-stepdesc">Sign electronically with your password or an email OTP: no need to print first. Your signature goes on the plan's SURVEYOR - GENERAL line, with today's day and month before the year.</p>
+            <p class="sp-stepdesc">Sign electronically with your password or an email OTP: no need to print first. Your signature goes onto the surveyor's plan itself, on its <b>SURVEYOR GENERAL</b> line at the top, with today's day and month on the line before the year.</p>
             @include('survey_module.survey_plans._sign_slot', ['slot' => 'sg', 'slotLabel' => 'Surveyor-General', 'slotWho' => 'the SG or DSG'])
-            <div class="sp-sgprev" aria-label="How it prints">
-              <div class="line"><img x-show="slots.sg.signed" :src="slots.sg.image" alt=""></div>
-              <div>SURVEYOR - GENERAL</div>
-              <div class="date"><span x-text="slots.sg.signed ? slots.sg.day + ',' : ''"></span>{{ now()->year }}.</div>
-            </div>
+            @if ($s4Placeable)
+              <p class="sp-stepdesc" x-show="slots.sg.signed" x-cloak style="margin-top:6px;"><i class="fas fa-arrow-down"></i> Check where it sits on the plan below: drag it to move it, pull its corner to resize it.</p>
+            @elseif ($s4Base)
+              <p class="sp-stepdesc" style="margin-top:6px;color:#92400e;">KLAES cannot write into this plan ({{ strtoupper($s4Ext) }}): print it, sign it and upload the signed copy at step 3.</p>
+            @endif
           </div>
           <div class="sp-box tone-green" :class="{ off: ! slots.sg.signed && ! manual }">
             <div class="h"><span class="n">3</span> Upload / Print <span class="sp-step">Stage 4 · Step 3 of 3</span></div>
-            <p x-show="! manual">Print the signed plan, or upload a signed copy (optional), then finish.</p>
+            <p x-show="! manual">@if ($s4Writable)Finish: KLAES writes your signature and the date into the plan, ready to download and print. Upload a signed copy instead only if you have one (optional).@else Print the plan, sign it and upload the signed copy.@endif</p>
             <p x-show="manual" x-cloak>Signed by hand: upload the scanned signed copy.</p>
-            @if ($s4Prints)
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                @foreach ($s4Prints as $pLabel => $pUrl)<a class="btn btn-secondary btn-sm" href="{{ $pUrl }}" target="_blank" rel="noopener"><i class="fas fa-print"></i> Print {{ $pLabel }}</a>@endforeach
-              </div>
-            @endif
-            <input type="file" name="signed_file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff" :required="manual">
+            <input type="file" name="signed_file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff" :required="manual{{ $s4Writable ? '' : ' || true' }}">
             <input type="text" name="note" maxlength="2000" placeholder="Remark (optional)" style="padding:8px;border:1.5px solid #d1d5db;border-radius:6px;">
             <label style="font-size:12.5px;color:#64748b;"><input type="checkbox" x-model="manual"> Signed by hand instead (upload the scan)</label>
             <div><button class="btn btn-success" type="submit" :disabled="! manual && ! slots.sg.signed" :title="manual || slots.sg.signed ? '' : 'Sign first (step 2)'"><i class="fas fa-check-double"></i> Finish: plan signed</button></div>
           </div>
         </div>
+        @if ($s4Placeable)
+          @include('survey_module.survey_plans._sign_on_plan', ['spPlaceSlot' => 'sg', 'spPlaceSrc' => $s4PlanUrl, 'spPlaceExt' => $s4Ext,
+            'spPlaceUrl' => route('survey-module.survey-plans.signatures.place', [$plan, 'sg'])])
+        @endif
       </form>
     </div>
   @elseif ($plan->isStageOpen(4))
@@ -541,8 +538,7 @@
         <p>Signed {{ $plan->signing_method === Plan::SIGN_DIGITAL ? 'digitally' : 'by hand' }} by {{ $signed->by_name }} on {{ $signed->created_at?->format('d M Y H:i') }}.</p>
       @endif
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        @if ($signed)<a class="btn btn-success btn-sm" href="{{ $fileUrl($signed) }}" target="_blank" rel="noopener"><i class="fas fa-download"></i> Download signed copy</a>@endif
-        @foreach ($s4Prints as $pLabel => $pUrl)<a class="btn btn-secondary btn-sm" href="{{ $pUrl }}" target="_blank" rel="noopener"><i class="fas fa-print"></i> Print {{ $pLabel }}</a>@endforeach
+        @if ($signed)<a class="btn btn-success btn-sm" href="{{ $fileUrl($signed) }}" target="_blank" rel="noopener"><i class="fas fa-download"></i> Download / print the signed plan</a>@endif
       </div>
     </div>
   @endif
@@ -586,13 +582,13 @@ window.spSign = window.spStage2 = function (cfg) {
       f.busy = true; f.err = ''; f.msg = '';
       try {
         const j = await this.call(cfg.urls[f.slot], 'POST', { method: f.method, password: f.password, otp: f.otp });
-        this.slots[f.slot] = Object.assign({}, this.slots[f.slot], { signed: true, name: j.name, image: j.image, at: j.at, day: j.day || '', mine: true });
+        this.slots[f.slot] = Object.assign({}, this.slots[f.slot], { signed: true, name: j.name, image: j.image, at: j.at, day: j.day || '', mine: true, place: j.place || cfg.defaults[f.slot] });
         this.form = { slot: null, method: 'password', password: '', otp: '', busy: false, msg: '', err: '' };
       } catch (e) { f.err = e.message; f.busy = false; }
     },
     async unsign(slot) {
       if (!confirm('Take this signature off?')) return;
-      try { await this.call(cfg.urls[slot], 'DELETE'); this.slots[slot] = Object.assign({}, this.slots[slot], { signed: false, name: '', image: '', at: '', mine: false }); }
+      try { await this.call(cfg.urls[slot], 'DELETE'); this.slots[slot] = Object.assign({}, this.slots[slot], { signed: false, name: '', image: '', at: '', mine: false, place: Object.assign({}, cfg.defaults[slot]) }); }
       catch (e) { alert(e.message); }
     },
   };
