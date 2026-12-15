@@ -28,6 +28,12 @@
   .sptrk-box .k, .sptrk-box .t { display: block; }
   .sptrk-box .sptrk-list { margin: 6px 0 0; padding-left: 0; list-style: none; font-size: 12px; color: #4b5563; line-height: 1.6; }
   .sptrk-box .sptrk-n { font-weight: 700; color: var(--sp-c); }
+  .sptrk-box.skipped { opacity: .6; border-style: dashed; }
+  .sptrk-tag { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 999px; background: #f1f5f9; color: #475569; font-size: 10.5px; font-weight: 700; vertical-align: middle; }
+  /* The flow between the stages (user's whiteboard, 2026-12-15). */
+  .sp-flowline { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: #475569; margin-top: -2px; }
+  .sp-flowline span { display: inline-flex; align-items: center; gap: 5px; }
+  .sp-flowline .b { color: #9a3412; } .sp-flowline .g { color: #047857; }
   .sptrk-box .k { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #6b7280; }
   .sptrk-box .t { font-weight: 700; margin-top: 2px; color: #374151; }
   /* Each stage its own colour (user, 2026-11-20): 1 blue, 2 amber, 3 teal, 4 purple. */
@@ -96,18 +102,39 @@
       @csrf
       <input type="hidden" name="stage" value="">
       <input type="hidden" name="reason" value="">
-      @php $spAnyDone = collect([2, 3, 4])->contains(fn ($n) => $plan->isStageDone($n)); @endphp
+      <input type="hidden" name="what" value="stage">
+      @php
+        // Reset signatures (user, 2026-12-15): stage 2's Checked By / Passed By and stage 4's SG, on their own.
+        $spSigNow = [];
+        if (\App\Models\Survey\SurveyPlanSignature::installed()) {
+          foreach ([2, 4] as $n) {
+            $spSigNow[$n] = $plan->signatures->whereIn('slot', \App\Models\Survey\SurveyPlanSignature::slotsOf($n))
+              ->map(fn ($g) => \App\Models\Survey\SurveyPlanSignature::ALL_SLOTS[$g->slot] . ' (' . $g->signer_name . ')')->values()->all();
+          }
+        }
+        $spAnyDone = collect([2, 3, 4])->contains(fn ($n) => $plan->isStageDone($n)) || collect($spSigNow)->flatten()->isNotEmpty();
+      @endphp
       <button type="button" id="spResetBtn" aria-haspopup="true" aria-expanded="false" @disabled(! $spAnyDone)
               title="{{ $spAnyDone ? 'Reset one stage; the others stay as they are' : 'Nothing to reset: only the upload is done.' }}"><i class="fas fa-undo"></i> Reset <i class="fas fa-caret-down"></i></button>
       <div class="sp-reset-menu" id="spResetMenu" hidden>
         @foreach (SpPlan::STAGES as $n => $label)
           @continue($n < 2)
           @php $spCan = $plan->isStageDone($n); @endphp
-          <button type="button" data-stage="{{ $n }}" data-name="{{ $label }}" @disabled(! $spCan)>
+          <button type="button" data-stage="{{ $n }}" data-name="{{ $label }}" data-what="stage" @disabled(! $spCan)>
             Reset stage {{ $n }} · {{ $label }}
-            <small>{{ in_array($n, $spReopened, true) ? 'Already reset, waiting to be redone' : (! $spCan ? 'Not done yet' : ($n < $spDone ? 'This stage only; the later stages stay done' : 'This stage only')) }}</small>
+            <small>{{ in_array($n, $spReopened, true) ? 'Already reset, waiting to be redone' : (! $spCan ? ($n === 3 && $plan->passedCheck() ? 'Skipped: no corrections' : 'Not done yet') : ($n < $spDone ? 'This stage only; the later stages stay done' : 'This stage only')) }}</small>
           </button>
         @endforeach
+        @if (\App\Models\Survey\SurveyPlanSignature::installed())
+          <div style="border-top:1px solid #f1f5f9;margin:4px 0;"></div>
+          @foreach ([2 => 'Checked By, Passed By', 4 => 'Surveyor-General'] as $n => $who)
+            @php $spHas = ! empty($spSigNow[$n]); @endphp
+            <button type="button" data-stage="{{ $n }}" data-name="{{ $who }}" data-what="signatures" data-done="{{ $plan->isStageDone($n) ? 1 : 0 }}" data-signed="{{ implode(', ', $spSigNow[$n] ?? []) }}" @disabled(! $spHas)>
+              <i class="fas fa-signature" style="width:14px;"></i> Reset signatures · stage {{ $n }}
+              <small>{{ $spHas ? implode(', ', $spSigNow[$n]) . ($plan->isStageDone($n) ? '; stage ' . $n . ' opens again' : '') : 'Not signed: ' . $who }}</small>
+            </button>
+          @endforeach
+        @endif
       </div>
       {{-- The reason, on a card in the page rather than the browser's own box (user, 2026-11-22). --}}
       <div class="sp-reset-card" id="spResetCard" hidden role="dialog" aria-modal="true" aria-labelledby="spResetTitle">
@@ -136,11 +163,18 @@
       menu.querySelectorAll('button[data-stage]').forEach(function (b) {
         b.addEventListener('click', function () {
           show(false);
-          var n = +b.dataset.stage;
+          var n = +b.dataset.stage, sig = b.dataset.what === 'signatures';
           f.querySelector('[name=stage]').value = n;
-          document.getElementById('spResetTitle').textContent = 'Reset stage ' + n + ' · ' + b.dataset.name;
-          document.getElementById('spResetText').textContent = 'Stage ' + n + ' of {{ $plan->upload_ref }} opens again to be redone. '
-            + (n < {{ $spDone }} ? 'The later stages stay done. ' : '') + 'Its files are kept but set aside.';
+          f.querySelector('[name=what]').value = sig ? 'signatures' : 'stage';
+          if (sig) {
+            document.getElementById('spResetTitle').textContent = 'Reset signatures · stage ' + n;
+            document.getElementById('spResetText').textContent = 'Takes off ' + b.dataset.signed + ' on {{ $plan->upload_ref }} so they can sign again. '
+              + (b.dataset.done === '1' ? 'Stage ' + n + ' is done, so it opens again too. ' : '') + 'The signatures are kept but set aside.';
+          } else {
+            document.getElementById('spResetTitle').textContent = 'Reset stage ' + n + ' · ' + b.dataset.name;
+            document.getElementById('spResetText').textContent = 'Stage ' + n + ' of {{ $plan->upload_ref }} opens again to be redone. '
+              + (n < {{ $spDone }} ? 'The later stages stay done. ' : '') + 'Its files and signatures are kept but set aside.';
+          }
           why.value = ''; err.hidden = true; card.hidden = false; why.focus();
         });
       });
@@ -157,21 +191,33 @@
   @endif
   <div class="sp-track" aria-label="Stages">
     @foreach (SpPlan::STAGES as $n => $label)
-      @php $spIsDone = $plan->isStageDone($n); $spIsNow = ! $spIsDone && $plan->isStageOpen($n); $spWasReset = in_array($n, $spReopened, true); @endphp
-      <div class="sptrk-box sptrk-box-{{ $n }} {{ $spIsDone ? 'done' : ($spIsNow ? 'now' : '') }}" @if ($spIsNow) aria-current="step" @endif>
+      @php
+        $spIsDone = $plan->isStageDone($n); $spIsNow = ! $spIsDone && $plan->isStageOpen($n); $spWasReset = in_array($n, $spReopened, true);
+        // Stage 3 (Correction) only runs when stage 2 finds corrections (user's whiteboard, 2026-12-15).
+        $spSkipped = $n === 3 && ! $spIsNow && $plan->correctionSkipped();
+        $spRounds = $n === 3 ? $plan->correctionRounds() : 0;
+      @endphp
+      <div class="sptrk-box sptrk-box-{{ $n }} {{ $spIsDone ? 'done' : ($spIsNow ? 'now' : '') }} {{ $spSkipped ? 'skipped' : '' }}" @if ($spIsNow) aria-current="step" @endif>
         <div class="k">Stage {{ $n }} · {{ SpPlan::STAGE_OWNERS[$n] }}</div>
-        <div class="t">@if ($spIsDone)<i class="fas fa-check"></i> @endif{{ $label }}@if ($spWasReset) <span style="font-size:11px;font-weight:700;color:#b91c1c;">· reset, to redo</span>@endif</div>
-        {{-- The plan's own steps: stage 1 by method (manual 1 step, digital 4), stage 2 Download → Check → Upload / Sign → Upload (Kunle, 2026-12-02). --}}
+        <div class="t">@if ($spIsDone)<i class="fas fa-check"></i> @endif{{ $label }}@if ($spWasReset) <span style="font-size:11px;font-weight:700;color:#b91c1c;">· reset, to redo</span>@endif
+          @if ($spSkipped)<span class="sptrk-tag">skipped · no corrections</span>@elseif ($spRounds)<span class="sptrk-tag">{{ $spRounds }} round{{ $spRounds > 1 ? 's' : '' }}</span>@endif
+          @if ($n === 3 && ! $spSkipped && ! $spIsDone && ! $spIsNow && ! $spRounds)<span class="sptrk-tag">only if corrections</span>@endif</div>
+        {{-- The plan's own steps (user's whiteboard, 2026-12-15): stage 1 by method (manual Upload; digital Plot, Upload);
+             stage 2 has two step 3s, one for each answer to "Any corrections?". --}}
         @if (! empty($plan->stageSteps($n)))
           <ol class="sptrk-list">
             {{-- "Step 1", "Step 2" … rather than bare numbers (user, 2026-11-20). --}}
-            @foreach ($plan->stageSteps($n) as $spStep)<li><span class="sptrk-n">Step {{ $loop->iteration }}:</span> {{ $spStep }}
+            @foreach ($plan->stageSteps($n) as [$spStepNo, $spStep])<li><span class="sptrk-n">Step {{ $spStepNo }}:</span> {{ $spStep }}
               {{-- The marked plan sits under Stage 3, Step 1 (Correct), not on Stage 1 (user, 2026-11-21). --}}
               @if ($n === 3 && $loop->first && $spMarked->isNotEmpty())<br><button type="button" class="sptrk-mark" style="margin-top:4px" data-mi-open="marked" data-mi-src="{{ $fileUrl($spMarked->first()) }}"><i class="fas fa-image"></i> View marked plan ({{ $spMarked->count() }})</button>@endif</li>@endforeach
           </ol>
         @endif
       </div>
     @endforeach
+  </div>
+  <div class="sp-flowline" aria-label="How a plan moves">
+    <span class="b"><i class="fas fa-arrow-rotate-left"></i> Stage 2 corrections → Stage 3 Correction → back to Stage 2</span>
+    <span class="g"><i class="fas fa-arrow-right"></i> Stage 2 no corrections → Stage 4 SG Signature</span>
   </div>
   <div style="font-size:13px;color:#374151;"><strong>Now:</strong> {{ $plan->stage_status }}@if ($plan->signing_method) · signed {{ $plan->signing_method === SpPlan::SIGN_DIGITAL ? 'digitally' : 'by hand' }}@endif</div>
   @php $spLastReset = \Illuminate\Support\Facades\Schema::connection('sqlsrv')->hasTable('survey_plan_stage_resets') ? $plan->stageResets()->first() : null; @endphp

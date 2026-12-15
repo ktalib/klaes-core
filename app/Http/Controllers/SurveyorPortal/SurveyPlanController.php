@@ -43,7 +43,8 @@ class SurveyPlanController extends Controller
         $stageView = in_array((int) $r->query('stage'), [2, 3], true) ? (int) $r->query('stage') : null;
         $rows = $mine()->when($stageView === null, fn ($q) => $q->ofMethod($method))
             ->when($stageView === 2, fn ($q) => $q->where('stage', '>=', Plan::STAGE_CORRECTION))
-            ->when($stageView === 3, fn ($q) => $q->where('stage', Plan::STAGE_CORRECTION));
+            // Stage 3 = Correction (2026-12-15): checked plans with corrections, waiting for this surveyor.
+            ->when($stageView === 3, fn ($q) => $q->where('stage', Plan::STAGE_CORRECTION)->where(fn ($w) => $w->whereNull('check_result')->orWhere('check_result', '<>', 'none')));
 
         return view('surveyor_portal.survey_plans.index', [
             'rows' => $rows->orderByDesc('id')->paginate(20)->withQueryString(),
@@ -160,7 +161,7 @@ class SurveyPlanController extends Controller
     public function applicationPlanForm(int $plan)
     {
         $p = $this->ownForApplicationPlan($plan);
-        if ($p->isStageDone(Plan::STAGE_CORRECTION)) {
+        if ($p->generatesFinal()) {
             return redirect()->route('surveyor-portal.survey-plans.show', $p->id)->withErrors(['plan' => "{$p->upload_ref} is past the check: the Application Plan can no longer be changed."]);
         }
         $ap = AP::entriesFor($p);
@@ -177,7 +178,7 @@ class SurveyPlanController extends Controller
     public function saveApplicationPlan(Request $r, int $plan)
     {
         $p = $this->ownForApplicationPlan($plan);
-        if ($p->isStageDone(Plan::STAGE_CORRECTION)) {
+        if ($p->generatesFinal()) {
             throw \Illuminate\Validation\ValidationException::withMessages(['plan' => "{$p->upload_ref} is past the check: the Application Plan can no longer be changed."]);
         }
         $mine = array_values(array_diff(array_keys(AP::FIELDS), self::AP_OFFICE));
@@ -338,17 +339,17 @@ class SurveyPlanController extends Controller
         return view('surveyor_portal.survey_plans.show', ['plan' => $p]);
     }
 
-    /** Stage 3: the final survey plan (corrected, when there were corrections), to the SG/DSG. */
+    /** Stage 3 (Correction, 2026-12-15): the corrected plan, uploaded back to stage 2 for checking again. */
     public function final(Request $r, int $plan, \App\Services\Survey\SurveyPlanStages $stages)
     {
         $p = Plan::where('surveyor_portal_account_id', $this->me()->id)->findOrFail($plan);
         $r->validate(['final_file' => 'required|file|max:25600', 'produced' => 'nullable|in:manual,digital', 'note' => 'nullable|string|max:2000'],
-            ['final_file.required' => 'Choose the final survey plan.']);
-        $how = ['manual' => 'Produced manually (other software)', 'digital' => 'Produced by digital plotting'][$r->input('produced')] ?? null;
+            ['final_file.required' => 'Choose the corrected plan.']);
+        $how = ['manual' => 'Corrected manually (other software)', 'digital' => 'Corrected by digital plotting'][$r->input('produced')] ?? null;
         $note = collect([$how, trim((string) $r->input('note')) ?: null])->filter()->implode('. ');
         $stages->uploadFinal($p, $r->file('final_file'), null, $this->me(), $note ?: null);
 
-        return redirect()->route('surveyor-portal.survey-plans.show', $p->id)->with('status', "Final survey plan {$p->upload_ref} sent to the SG/DSG for signing.");
+        return redirect()->route('surveyor-portal.survey-plans.show', $p->id)->with('status', "Corrected plan {$p->upload_ref} sent back to {$p->unit} for checking.");
     }
 
     /** A stage file of the surveyor's own plan. */

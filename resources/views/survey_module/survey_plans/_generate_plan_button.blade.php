@@ -3,7 +3,8 @@
      Composite ("Once it gets to stage three ... application plan will no longer be available"). data-plan-phase tells
      spOpenPlan which. $gpClass: the button's classes; $gpLabel / $gpIcon: its face; $gpClick: Alpine click prefix. --}}
 @php
-  $gpPhase = $gpPlan->isStageDone(\App\Models\Survey\SurveyPlanUpload::STAGE_CORRECTION) ? 'final' : 'application';
+  // While the plan is being corrected (stage 3, 2026-12-15) the corrections go on the Application Plan.
+  $gpPhase = $gpPlan->generatesFinal() ? 'final' : 'application';
   $gpAp = \App\Models\Survey\SurveyApplicationPlan::installed();
   $gpPp = \App\Models\Survey\SurveyPublicPlan::installed();
 @endphp

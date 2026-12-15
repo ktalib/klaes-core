@@ -5,8 +5,9 @@ namespace App\Models\Survey;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * A stage 2 signature on a survey plan (Kunle, 2026-12-02): "Checked By" or "Passed By", signed digitally after the
- * signer's Digital Signature Control check. Set aside (reset_at) when stage 2 is reset.
+ * A signature on a survey plan, signed digitally after the signer's Digital Signature Control check:
+ * stage 2's "Checked By" and "Passed By" (Kunle, 2026-12-02), and stage 4's Surveyor-General (user, 2026-12-15).
+ * Set aside (reset_at) when its stage, or its signatures, are reset.
  */
 class SurveyPlanSignature extends Model
 {
@@ -21,7 +22,25 @@ class SurveyPlanSignature extends Model
     public const SLOT_CHECKED = 'checked';
     public const SLOT_PASSED = 'passed';
 
+    /** Stage 4 (SG Signature): the SG or DSG, on the plan's SURVEYOR - GENERAL line with the day and month. */
+    public const SLOT_SG = 'sg';
+
+    /** Stage 2's two slots (Checking and Passing). */
     public const SLOTS = [self::SLOT_CHECKED => 'Checked By', self::SLOT_PASSED => 'Passed By'];
+
+    /** Every slot, with the stage it is signed at. */
+    public const ALL_SLOTS = [self::SLOT_CHECKED => 'Checked By', self::SLOT_PASSED => 'Passed By', self::SLOT_SG => 'Surveyor-General'];
+
+    public static function stageOf(string $slot): int
+    {
+        return $slot === self::SLOT_SG ? 4 : 2;
+    }
+
+    /** The slots signed at a stage. */
+    public static function slotsOf(int $stage): array
+    {
+        return array_keys(array_filter(self::ALL_SLOTS, fn ($l, $k) => self::stageOf($k) === $stage, ARRAY_FILTER_USE_BOTH));
+    }
 
     public static function installed(): bool
     {

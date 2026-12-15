@@ -259,10 +259,16 @@
 
   @if ($layout)
     {{-- BIGGIE 1, right column: Surveyor-General, the plots, the grant box and the key diagram. --}}
+    {{-- SG Signature (stage 4, 2026-12-15): the SG's signature on the line, and the day and month on the date line
+         before the year (user: "2020 is already there, so it's the date and month that will add"). --}}
+    @php $sgSig = $sgSignature ?? null; $sgImg = $sgSig?->image; @endphp
     <div class="abs small" style="left:140mm; top:80mm; width:40mm; text-align:center;">
-      <div><span class="dots" style="width:36mm"></span></div>
+      <div style="position:relative;">
+        @if ($sgImg)<img src="{{ $sgImg }}" alt="Surveyor-General's signature" style="position:absolute; left:50%; bottom:.6mm; transform:translateX(-50%); height:11mm; max-width:36mm; object-fit:contain;">@endif
+        <span class="dots" style="width:36mm"></span>
+      </div>
       <div>SURVEYOR - GENERAL</div>
-      <div style="margin-top:2mm;"><span class="dots" style="width:26mm"></span>{{ now()->year }}.</div>
+      <div style="margin-top:2mm;">@if ($sgSig && $sgSig->signed_at)<span style="display:inline-block; min-width:26mm; border-bottom:1px dotted #000; font-style:italic;">{{ $sgSig->signed_at->format('jS F') }},</span>{{ $sgSig->signed_at->year }}.@else<span class="dots" style="width:26mm"></span>{{ now()->year }}.@endif</div>
     </div>
     <div class="abs small u" style="left:144mm; top:104mm; width:52mm; text-align:center;">TOTAL NO.OF PLOTS = {!! $v('total_plots') !== '' ? e($v('total_plots')) : '<span class="dots" style="min-width:10mm"></span>' !!}</div>
     <div class="abs small" style="left:144mm; top:114mm; width:54mm; line-height:1.9; font-size:9pt; white-space:nowrap;">
