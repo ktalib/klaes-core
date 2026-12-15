@@ -163,7 +163,7 @@
             @php
                 $spPlans = \App\Models\Survey\SurveyPlanUpload::where('surveyor_portal_account_id', $me->id);
                 $spChecked = (clone $spPlans)->where('stage', '>=', \App\Models\Survey\SurveyPlanUpload::STAGE_CORRECTION)->count();
-                $spAwaitingFinal = (clone $spPlans)->where('stage', \App\Models\Survey\SurveyPlanUpload::STAGE_CORRECTION)->where(fn ($w) => $w->whereNull('check_result')->orWhere('check_result', '<>', 'none'))->count();
+                $spAwaitingFinal = (clone $spPlans)->where('stage', \App\Models\Survey\SurveyPlanUpload::STAGE_CORRECTION)->count();
                 $spSigned = (clone $spPlans)->where('stage', \App\Models\Survey\SurveyPlanUpload::STAGE_SIGNED)->count();
                 $spOnPlans = request()->routeIs('surveyor-portal.survey-plans.*');
                 $spStage = request()->routeIs('surveyor-portal.survey-plans.signed') ? 4
@@ -171,7 +171,7 @@
                 $spItems = [
                     [1, 'Upload Survey Plan', 'file-up', route('surveyor-portal.survey-plans.index'), true, null],
                     [2, 'Checking and Passing', 'search-check', route('surveyor-portal.survey-plans.index', ['stage' => 2]), $spChecked > 0, $spChecked],
-                    [3, 'Correction', 'pen-line', route('surveyor-portal.survey-plans.index', ['stage' => 3]), true, $spAwaitingFinal],
+                    [3, 'Final Survey Plan', 'file-signature', route('surveyor-portal.survey-plans.index', ['stage' => 3]), true, $spAwaitingFinal],
                     [4, 'Sign and Upload', 'file-check-2', route('surveyor-portal.survey-plans.signed'), $spSigned > 0, $spSigned],
                 ];
             @endphp

@@ -17,15 +17,13 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 /**
- * The four stages of a survey plan, for KLAES and the MLPP-SG portal alike (Kunle, 2026-11-18; reworked by the
- * user's whiteboard, 2026-12-15):
+ * The four stages of a survey plan (Kunle, 2026-11-18), for KLAES and the MLPP-SG portal alike.
  *
- *   1 Submission/Upload    the surveyor uploads (manual) or plots and uploads (digital) the plan;
- *   2 Checking and Passing the checking unit (GKN or Examination/Verification) downloads and checks it, then
- *                          - corrections:    marks them and sends them back to the surveyor -> stage 3;
- *                          - no corrections: Checked By and Passed By sign, and it goes for final signing -> stage 4;
- *   3 Correction           the surveyor downloads, effects the corrections and uploads back to stage 2 (checked again);
- *   4 SG Signature         the SG/DSG downloads and checks, signs electronically, and uploads / prints.
+ *   1      the surveyor uploads (or plots) the plan;
+ *   1 -> 2 the checking unit (GKN or Examination/Verification) checks it: falls on location or not, corrections
+ *          (marked on screen and/or a file, with a note) or none, and sends it back to the surveyor. Never to the SG;
+ *   2 -> 3 the surveyor corrects (if any), produces the final survey plan and uploads it, to the SG/DSG;
+ *   3 -> 4 the SG/DSG checks/downloads, prints, signs and uploads the signed copy.
  *
  * The uploader acts on stages 1 and 3 only: they cannot check or sign their own plan.
  * Every step is told: the staff bell (which the KLAES app mirrors as a push) or the portal's own notices.
@@ -80,20 +78,16 @@ class SurveyPlanStages
     }
 
     /**
-     * The Sign steps. Stage 2 (Kunle, 2026-12-02): "Checked By" is signed by a checker of the plan's unit, "Passed By" by
-     * the unit's head (or a Super Admin); one person holding both may sign both. Stage 4 (2026-12-15): the SG or DSG
-     * signs the Surveyor-General line. Never the plan's own uploader, except a Super Admin. Only while that stage is open.
+     * Stage 2's Sign step (Kunle, 2026-12-02): "Checked By" is signed by a checker of the plan's unit, "Passed By" by
+     * the unit's head (or a Super Admin); one person holding both may sign both. Never the plan's own uploader, except a
+     * Super Admin. Only while stage 2 is open.
      */
     public static function canSignSlot(?User $u, Plan $plan, string $slot): bool
     {
-        if (! $u || ! isset(Signature::ALL_SLOTS[$slot]) || ! $plan->isStageOpen(Signature::stageOf($slot))) return false;
+        if (! $u || ! $plan->isStageOpen(Plan::STAGE_CORRECTION) || ! isset(Signature::SLOTS[$slot])) return false;
         if (self::isOwnPlan($u, $plan) && ! $u->isSuperAdmin()) return false;
 
-        return match ($slot) {
-            Signature::SLOT_CHECKED => self::isChecker($u, $plan),
-            Signature::SLOT_PASSED => Plan::isUnitHead($u, (string) $plan->unit),
-            Signature::SLOT_SG => self::isSigner($u, $plan),
-        };
+        return $slot === Signature::SLOT_CHECKED ? self::isChecker($u, $plan) : Plan::isUnitHead($u, (string) $plan->unit);
     }
 
     /**
@@ -129,7 +123,7 @@ class SurveyPlanStages
     }
 
     /**
-     * Set one done stage back (2 Checking and Passing, 3 Correction or 4 SG Signature), on its own (user, 2026-11-22): the later stages
+     * Set one done stage back (2 Check, 3 Final Survey Plan or 4 Sign), on its own (user, 2026-11-22): the later stages
      * stay done. The furthest stage reached moves the plan back a stage; one below it is reopened (reopened_stages)
      * and is redone in place. Stage 1 is the upload itself and is not reset. Nothing is deleted: that stage's files
      * are kept with reset_at, and the reset is recorded with the reason and the plan's values before.
@@ -155,9 +149,9 @@ class SurveyPlanStages
             // That stage's own files only (a check's marked pages, the final plan, the signed copy).
             $aside = PlanFile::where('survey_plan_upload_id', $plan->id)->whereNull('reset_at')->where('stage', $stage)->update(['reset_at' => now()]);
 
-            // That stage's signatures go with it (kept, set aside): Checked By / Passed By at 2, the SG's at 4.
-            $this->setSignaturesAside($plan, $stage);
             if ($stage === Plan::STAGE_CORRECTION) {
+                // The Checked By / Passed By signatures go with the check (kept, set aside).
+                if (Signature::installed()) Signature::where('survey_plan_upload_id', $plan->id)->whereNull('reset_at')->update(['reset_at' => now()]);
                 $plan->check_result = null;
                 $plan->check_location = null;
                 $plan->check_note = null;
@@ -172,8 +166,6 @@ class SurveyPlanStages
             if ($stage === $from) {
                 // The furthest stage: the plan steps back; a reopened stage just below it becomes the furthest open one.
                 $top = $stage - 1;
-                // A plan that passed its first check never went through stage 3 (Correction): step back past it.
-                if ($top === Plan::STAGE_FINAL && $plan->correctionSkipped()) $top = Plan::STAGE_CORRECTION;
                 while ($top > 1 && in_array($top, $re, true)) $top--;
                 $plan->stage = $top;
                 $re = array_values(array_filter($re, fn ($n) => $n < $top));
@@ -184,7 +176,6 @@ class SurveyPlanStages
             $plan->reopened_stages = $re ? implode(',', array_unique($re)) : null;
             $plan->status = $this->statusFor($plan);
             $plan->saveQuietly();
-            $before['signatures_set_aside'] = $this->lastSetAside;
 
             \App\Models\Survey\SurveyPlanStageReset::create([
                 'survey_plan_upload_id' => $plan->id, 'reset_stage' => $stage, 'from_stage' => $from,
@@ -199,66 +190,13 @@ class SurveyPlanStages
         });
     }
 
-    /**
-     * Reset signatures (user, 2026-12-15: "add signature to the reset"): take a stage's signatures off on their own,
-     * with a reason, so they can be signed again. Stage 2: Checked By and Passed By; stage 4: the SG's. While the stage
-     * is still open only the signatures come off; once it is done its signatures are part of it, so the stage is reset
-     * too (see reset()). Kept, set aside (reset_at), and recorded like a stage reset.
-     */
-    public function resetSignatures(Plan $plan, User $by, int $stage, string $reason): Plan
-    {
-        $reason = trim(preg_replace('/\s+/u', ' ', $reason));
-        if ($reason === '') {
-            throw ValidationException::withMessages(['reason' => 'Say why the signatures are being reset.']);
-        }
-        if (! in_array($stage, [Plan::STAGE_CORRECTION, Plan::STAGE_SIGNED], true)) {
-            throw ValidationException::withMessages(['stage' => 'Only stage 2 and stage 4 have signatures.']);
-        }
-        if (! Signature::installed() || ! Signature::where('survey_plan_upload_id', $plan->id)->whereNull('reset_at')->whereIn('slot', Signature::slotsOf($stage))->exists()) {
-            throw ValidationException::withMessages(['stage' => "Stage {$stage} of {$plan->upload_ref} has no signature to reset."]);
-        }
-        if ($plan->isStageDone($stage)) {
-            return $this->reset($plan, $by, $stage, 'Signatures reset: ' . $reason);
-        }
-
-        return $this->write($plan, function () use ($plan, $by, $stage, $reason) {
-            $this->setSignaturesAside($plan, $stage);
-            \App\Models\Survey\SurveyPlanStageReset::create([
-                'survey_plan_upload_id' => $plan->id, 'reset_stage' => $stage, 'from_stage' => $plan->stage_no,
-                'reason' => mb_substr('Signatures reset: ' . $reason, 0, 1000),
-                'before' => ['signatures_only' => true, 'signatures_set_aside' => $this->lastSetAside], 'files_set_aside' => 0,
-                'reset_by' => $by->id, 'reset_by_name' => mb_substr((string) $by->name, 0, 255),
-            ]);
-            $names = implode(', ', array_column($this->lastSetAside, 'slot'));
-            $body = "{$by->name} took the stage {$stage} signatures off {$plan->upload_ref} ({$names}): {$reason}. They can be signed again.";
-            $this->tellUnit($plan, "{$plan->upload_ref}: signatures reset", $body);
-            if ($stage === Plan::STAGE_SIGNED) $this->tellSigners($plan, "{$plan->upload_ref}: signature reset", $body);
-        });
-    }
-
-    /** What the last setSignaturesAside() took off: [['slot' => 'Checked By', 'signer' => name], ...]. */
-    private array $lastSetAside = [];
-
-    /** A stage's current signatures, set aside (never deleted). */
-    private function setSignaturesAside(Plan $plan, int $stage): void
-    {
-        $this->lastSetAside = [];
-        if (! Signature::installed() || ! ($slots = Signature::slotsOf($stage))) return;
-        $rows = Signature::where('survey_plan_upload_id', $plan->id)->whereNull('reset_at')->whereIn('slot', $slots)->get();
-        foreach ($rows as $row) {
-            $this->lastSetAside[] = ['slot' => Signature::ALL_SLOTS[$row->slot] ?? $row->slot, 'signer' => $row->signer_name];
-        }
-        if ($rows->isNotEmpty()) Signature::whereIn('id', $rows->pluck('id'))->update(['reset_at' => now()]);
-        $plan->unsetRelation('signatures');
-    }
-
     /** The status column after a reset: a reopened stage first, otherwise the furthest stage done. */
     private function statusFor(Plan $plan): string
     {
         $re = $plan->reopenedStages();
         if ($re) return mb_substr('Stage ' . $re[0] . ' Reset', 0, 30);
         if ($plan->stage_no === Plan::STAGE_CORRECTION) {
-            return $plan->check_result === 'corrections' ? 'Corrections Sent' : 'Awaiting Signature';
+            return $plan->check_result === 'corrections' ? 'Corrections Sent' : 'Checked - No Corrections';
         }
 
         return Plan::STAGE_CODES[$plan->stage_no];
@@ -279,13 +217,8 @@ class SurveyPlanStages
 
     /**
      * Stage 2, Check: whether the plan falls on location ($location: falls | not_falls) and whether there are corrections
-     * ($result: corrections | none). User's whiteboard, 2026-12-15:
-     *   corrections:    step 3 Mark for corrections, step 4 Upload corrections: back to the surveyor for stage 3
-     *                   (Correction). A note is needed; $markups (pages marked on screen, as image data URLs) and $file
-     *                   (a marked copy) are optional.
-     *   no corrections: step 3 Sign (Checked By and Passed By), step 4 Upload for final signing: straight to the SG/DSG
-     *                   for stage 4 (SG Signature); stage 3 is skipped. $file is an optional signed copy: KLAES prints the
-     *                   two signatures on the Application Plan itself.
+     * ($result: corrections | none). Either way it goes back to the surveyor who drew it for stage 3, never to the SG.
+     * Corrections need a note; $markups (pages marked on screen, as image data URLs) and $file (a marked copy) are optional.
      */
     public function check(Plan $plan, User $by, string $result, string $location, ?string $note, array $markups = [], ?UploadedFile $file = null): Plan
     {
@@ -303,8 +236,8 @@ class SurveyPlanStages
         }
         $pngs = $corrections ? array_values(array_filter($markups, fn ($d) => is_string($d)
             && (str_starts_with($d, 'data:image/png;base64,') || str_starts_with($d, 'data:image/jpeg;base64,')))) : [];
-        // No corrections: step 3 Sign (Checked By and Passed By, digitally) first. $file is then an optional signed copy;
-        // with corrections it is the marked copy.
+        // No corrections (Kunle, 2026-12-02): step 3 Sign (Checked By and Passed By, digitally) and step 4 Upload of the
+        // signed Application Plan. $file is that signed copy here; with corrections it is the marked copy.
         $signedCopy = null;
         if (! $corrections && Signature::installed()) {
             $plan->unsetRelation('signatures');
@@ -313,8 +246,9 @@ class SurveyPlanStages
                     throw ValidationException::withMessages(['signatures' => "Sign {$label} first (Stage 2, step 3)."]);
                 }
             }
-        }
-        if (! $corrections && $file) {
+            if (! $file) {
+                throw ValidationException::withMessages(['signed_file' => 'Upload the signed Application Plan (Stage 2, step 4).']);
+            }
             $this->checkFile($file, 'signed_file');
             $signedCopy = $file;
         }
@@ -342,9 +276,8 @@ class SurveyPlanStages
             }
             $plan->check_result = $result;
             if (! $this->redone($plan, Plan::STAGE_CORRECTION)) {
-                // Stage 2 done. Corrections open stage 3 (Correction); none open stage 4 (SG Signature) at once.
                 $plan->stage = Plan::STAGE_CORRECTION;
-                $plan->status = $corrections ? 'Corrections Sent' : 'Awaiting Signature';
+                $plan->status = $corrections ? 'Corrections Sent' : 'Checked - No Corrections';
             }
             $plan->check_location = $location;
             $plan->check_note = $note !== '' ? mb_substr($note, 0, 2000) : null;
@@ -354,15 +287,9 @@ class SurveyPlanStages
             $plan->saveQuietly();
 
             $where = Plan::CHECK_LOCATIONS[$location];
-            if ($corrections) {
-                $this->tellUploader($plan, "Corrections on {$plan->upload_ref}",
-                    "{$plan->unit} checked {$plan->upload_ref}: {$where}; corrections: {$note}. Download it, effect the corrections and upload it back for checking (stage 3).");
-            } else {
-                $this->tellUploader($plan, "Passed: {$plan->upload_ref}",
-                    "{$plan->unit} checked and passed {$plan->upload_ref}: {$where}; no corrections" . ($note !== '' ? " ({$note})" : '') . '. It went to the SG/DSG for signing (stage 4).');
-                $this->tellSigners($plan, "{$plan->upload_ref} for SG signature",
-                    "{$plan->unit} checked and passed {$plan->upload_ref} ({$plan->plan_type}). Download and check it, sign it, then upload or print it.");
-            }
+            $this->tellUploader($plan, ($corrections ? 'Corrections on ' : 'Checked: ') . $plan->upload_ref,
+                "{$plan->unit} checked {$plan->upload_ref}: {$where}; " . ($corrections ? "corrections: {$note}" : 'no corrections' . ($note !== '' ? " ({$note})" : ''))
+                . '. ' . ($corrections ? 'Correct it, produce' : 'Produce') . ' the final survey plan and upload it for the SG/DSG.');
         });
     }
 
@@ -392,22 +319,21 @@ class SurveyPlanStages
     }
 
     /**
-     * Stage 2 step 3 (Kunle, 2026-12-02) and stage 4 step 2 (2026-12-15): sign "Checked By", "Passed By" or the
-     * Surveyor-General line digitally, after the signer's own password or
+     * Stage 2 step 3 (Kunle, 2026-12-02): sign "Checked By" or "Passed By" digitally, after the signer's own password or
      * email OTP (Land 12's Digital Signature Control check). The signature image is the signer's, from Digital Signature
      * Control (or the user's own signature); without one nothing is signed.
      */
     public function signSlot(Plan $plan, User $by, string $slot, string $method, ?string $otp, ?string $password): Signature
     {
         if (! self::canSignSlot($by, $plan, $slot)) {
-            throw ValidationException::withMessages(['signature' => 'You cannot sign ' . (Signature::ALL_SLOTS[$slot] ?? 'this') . ' on this plan.']);
+            throw ValidationException::withMessages(['signature' => 'You cannot sign ' . (Signature::SLOTS[$slot] ?? 'this') . ' on this plan.']);
         }
         if (! in_array($method, ['password', 'email'], true)) {
             throw ValidationException::withMessages(['signature' => 'Confirm with your password or an email OTP.']);
         }
         $plan->unsetRelation('signatures');
         if ($had = $plan->signatureIn($slot)) {
-            throw ValidationException::withMessages(['signature' => Signature::ALL_SLOTS[$slot] . " is already signed by {$had->signer_name}."]);
+            throw ValidationException::withMessages(['signature' => Signature::SLOTS[$slot] . " is already signed by {$had->signer_name}."]);
         }
         $signer = self::signerOf($by);
         if (! $signer['path']) {
@@ -432,42 +358,12 @@ class SurveyPlanStages
         return $row;
     }
 
-    /**
-     * Where a signature goes on the surveyor's plan (user, 2026-12-15): saved by its own signer while its stage is
-     * open, as fractions of the page. KLAES writes it there when the stage finishes.
-     */
-    public function placeSignature(Plan $plan, User $by, string $slot, array $place): Signature
-    {
-        if (! Signature::placeable()) {
-            throw ValidationException::withMessages(['signature' => 'Run the placement migration (2026_12_15_100000) first.']);
-        }
-        $plan->unsetRelation('signatures');
-        $row = isset(Signature::ALL_SLOTS[$slot]) ? $plan->signatureIn($slot) : null;
-        if (! $row) {
-            throw ValidationException::withMessages(['signature' => 'Sign first, then place the signature on the plan.']);
-        }
-        if ((int) $row->user_id !== (int) $by->id && ! $by->isSuperAdmin()) {
-            throw ValidationException::withMessages(['signature' => 'Only ' . $row->signer_name . ' can move this signature.']);
-        }
-        if (! $plan->isStageOpen(Signature::stageOf($slot))) {
-            throw ValidationException::withMessages(['signature' => 'This stage is finished: reset its signatures to sign again.']);
-        }
-        $f = fn ($k, $min, $max) => isset($place[$k]) && is_numeric($place[$k]) ? max($min, min($max, round((float) $place[$k], 5))) : null;
-        $row->forceFill([
-            'place_page' => max(1, min(500, (int) ($place['page'] ?? 1))),
-            'place_x' => $f('x', 0, 0.98), 'place_y' => $f('y', 0, 0.98), 'place_w' => $f('w', 0.02, 0.9),
-            'date_x' => $f('date_x', 0, 0.98), 'date_y' => $f('date_y', 0, 0.98), 'date_w' => $f('date_w', 0.02, 0.9),
-        ])->save();
-
-        return $row;
-    }
-
-    /** Take a signature off before its stage is sent on: its signer, or a Super Admin. Kept, set aside. */
+    /** Take a signature off before the check is sent: its signer, or a Super Admin. Kept, set aside. */
     public function unsignSlot(Plan $plan, User $by, string $slot): void
     {
         $plan->unsetRelation('signatures');
-        $row = isset(Signature::ALL_SLOTS[$slot]) ? $plan->signatureIn($slot) : null;
-        if (! $row || ! $plan->isStageOpen(Signature::stageOf($slot))) {
+        $row = $plan->signatureIn($slot);
+        if (! $row || ! $plan->isStageOpen(Plan::STAGE_CORRECTION)) {
             throw ValidationException::withMessages(['signature' => 'There is no signature to take off.']);
         }
         if ((int) $row->user_id !== (int) $by->id && ! $by->isSuperAdmin()) {
@@ -490,74 +386,38 @@ class SurveyPlanStages
         return app(\App\Services\LandOfficerSignatureService::class)->sendOtp($signer['officer'], 'email');
     }
 
-    /**
-     * Stage 3 (Correction), step 3 (user's whiteboard, 2026-12-15): the surveyor uploads the corrected plan back to
-     * stage 2, and the checking unit checks it again (as many rounds as it takes). Stage 2's earlier answer is kept on
-     * the plan until the new check replaces it. Named uploadFinal for the portal, which calls it too.
-     */
+    /** Stage 3: the surveyor's final survey plan (corrected, when there were corrections), to the SG/DSG. */
     public function uploadFinal(Plan $plan, UploadedFile $file, ?User $staff, ?SurveyorPortalAccount $account, ?string $note): Plan
     {
         $this->expectOpen($plan, Plan::STAGE_FINAL);
         $this->checkFile($file, 'final_file');
 
         return $this->write($plan, function () use ($plan, $file, $staff, $account, $note) {
-            $this->storeUpload($plan, Plan::STAGE_FINAL, PlanFile::KIND_CORRECTED, $file, trim((string) $note) ?: null, $staff, $account);
-            if (in_array(Plan::STAGE_FINAL, $plan->reopenedStages(), true)) {
-                $this->redone($plan, Plan::STAGE_FINAL);
-            } else {
-                // Back to stage 2: waiting for the check again.
-                $plan->stage = Plan::STAGE_UPLOADED;
-                $plan->status = 'Corrected - Awaiting Check';
+            $this->storeUpload($plan, Plan::STAGE_FINAL, PlanFile::KIND_FINAL, $file, trim((string) $note) ?: null, $staff, $account);
+            if (! $this->redone($plan, Plan::STAGE_FINAL)) {
+                $plan->stage = Plan::STAGE_FINAL;
+                $plan->status = Plan::STAGE_CODES[Plan::STAGE_FINAL];
             }
             $plan->saveQuietly();
 
-            $who = $account ? $account->name : ($staff?->name ?? 'The surveyor');
-            $this->tellUnit($plan, "{$plan->upload_ref} corrected: check it again",
-                "{$who} effected the corrections on {$plan->upload_ref} and uploaded it back for checking (stage 2).");
+            $this->tellSigners($plan, "Final survey plan {$plan->upload_ref} for signing",
+                ($account ? $account->name : ($staff?->name ?? 'The surveyor')) . " uploaded the final survey plan {$plan->upload_ref}. Check, print, sign and upload the signed copy.");
+            $this->tellUnit($plan, "Final survey plan {$plan->upload_ref} uploaded",
+                "The final survey plan {$plan->upload_ref} went to the SG/DSG for signing.");
         });
     }
 
-    /**
-     * Stage 4 (SG Signature), step 3 Upload / Print (user's whiteboard, 2026-12-15). Digital: the SG signed electronically
-     * at step 2 (slot sg); a scanned or exported signed copy is optional, since KLAES prints the signature on the plan.
-     * Manual (kept for a plan signed by hand): the signed copy is required.
-     */
-    public function sign(Plan $plan, User $by, string $method, ?UploadedFile $file, ?string $note): Plan
+    /** Stage 3 -> 4: the signed copy, digital or manual. */
+    public function sign(Plan $plan, User $by, string $method, UploadedFile $file, ?string $note): Plan
     {
         $this->expectOpen($plan, Plan::STAGE_SIGNED);
         if (! in_array($method, [Plan::SIGN_DIGITAL, Plan::SIGN_MANUAL], true)) {
             throw ValidationException::withMessages(['signing_method' => 'Choose Digital or Manual signing.']);
         }
-        if ($method === Plan::SIGN_DIGITAL && Signature::installed()) {
-            $plan->unsetRelation('signatures');
-            if (! $plan->signatureIn(Signature::SLOT_SG)) {
-                throw ValidationException::withMessages(['signatures' => 'Sign the plan first (Stage 4, step 2).']);
-            }
-        }
-        if (! $file && ($method === Plan::SIGN_MANUAL || ! Signature::installed())) {
-            throw ValidationException::withMessages(['signed_file' => 'Upload the signed copy.']);
-        }
-        if ($file) $this->checkFile($file, 'signed_file');
+        $this->checkFile($file, 'signed_file');
 
-        // Signed electronically with no upload (user, 2026-12-15): KLAES writes the SG's signature, and the day and
-        // month, into the surveyor's plan where the SG placed it. A plan it cannot write into (TIFF) needs the upload.
-        $written = null;
-        if (! $file && $method === Plan::SIGN_DIGITAL) {
-            $base = $plan->signBase();
-            $written = $base ? app(SurveyPlanSignatureWriter::class)->write($plan, $base['path'], $base['name'],
-                [$plan->signatureIn(Signature::SLOT_SG)], $this->dir($plan)) : null;
-            if (! $written) {
-                throw ValidationException::withMessages(['signed_file' => 'KLAES cannot write the signature into this plan'
-                    . ($base ? ' (' . strtoupper(pathinfo($base['name'], PATHINFO_EXTENSION)) . ')' : '') . ': print it, sign it and upload the signed copy.']);
-            }
-        }
-
-        return $this->write($plan, function () use ($plan, $by, $method, $file, $note, $written) {
-            if ($file) $this->storeUpload($plan, Plan::STAGE_SIGNED, PlanFile::KIND_SIGNED, $file, trim((string) $note) ?: null, $by, null);
-            if ($written) {
-                $this->record($plan, Plan::STAGE_SIGNED, PlanFile::KIND_SIGNED, $written['path'], $written['name'], $written['mime'], $written['size'],
-                    trim('Signed electronically: KLAES wrote the SG\'s signature into the plan. ' . trim((string) $note)), $by, null);
-            }
+        return $this->write($plan, function () use ($plan, $by, $method, $file, $note) {
+            $this->storeUpload($plan, Plan::STAGE_SIGNED, PlanFile::KIND_SIGNED, $file, trim((string) $note) ?: null, $by, null);
             $plan->signing_method = $method;
             if (! $this->redone($plan, Plan::STAGE_SIGNED)) {
                 $plan->stage = Plan::STAGE_SIGNED;

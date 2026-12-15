@@ -176,7 +176,7 @@ class SurveyPlanUploadController extends Controller
         ]);
     }
 
-    /** A unit's list, the SG/DSG signing list (passed the check, or signed) or the portal's uploads. */
+    /** A unit's list, the SG/DSG signing list (stage 3 and 4) or the portal's uploads. */
     private function scoped($q, ?string $unit, ?string $scope)
     {
         // A KLAES digital plan still with its surveyor (Stage 1 steps 2-4, 2026-12-02) is not on the unit's lists yet.
@@ -184,9 +184,7 @@ class SurveyPlanUploadController extends Controller
             fn ($w) => $w->whereNotNull('submitted_at'));
 
         return $q->when($unit, fn ($w) => $w->where('unit', $unit))
-            // SG Signature (2026-12-15): a plan reaches the SG once stage 2 passes it with no corrections.
-            ->when($scope === 'signing', fn ($w) => $w->where(fn ($s) => $s->where('stage', '>=', Plan::STAGE_FINAL)
-                ->orWhere(fn ($p) => $p->where('stage', Plan::STAGE_CORRECTION)->where('check_result', 'none'))))
+            ->when($scope === 'signing', fn ($w) => $w->where('stage', '>=', Plan::STAGE_FINAL))
             ->when($scope === 'portal', fn ($w) => $w->where('source', 'portal'));
     }
 
@@ -417,8 +415,8 @@ class SurveyPlanUploadController extends Controller
     {
         $PP = \App\Models\Survey\SurveyPublicPlan::class;
         $AP = \App\Models\Survey\SurveyApplicationPlan::class;
-        // The Final Survey Plan comes once the plan has passed its check (Kunle, 2026-12-02; Correction stage 2026-12-15).
-        if (! $plan->generatesFinal()) {
+        // The Final Survey Plan comes at stage 3, after the check (Kunle, 2026-12-02).
+        if (! $plan->isStageDone(Plan::STAGE_CORRECTION)) {
             throw \Illuminate\Validation\ValidationException::withMessages(['plan' => "{$plan->upload_ref} has not been checked yet: generate the Application Plan."]);
         }
         abort_unless($PP::installed(), 404);
@@ -518,9 +516,8 @@ class SurveyPlanUploadController extends Controller
     {
         $AP = \App\Models\Survey\SurveyApplicationPlan::class;
         abort_unless($AP::installed(), 404);
-        // Application Plan before the check passes it, and while it is being corrected (stage 3); after that only the
-        // Final Survey Plan (Kunle, 2026-12-02; Correction stage 2026-12-15).
-        if ($plan->generatesFinal()) {
+        // Application Plan only before the check is done; from stage 3 only the Final Survey Plan (Kunle, 2026-12-02).
+        if ($plan->isStageDone(Plan::STAGE_CORRECTION)) {
             throw \Illuminate\Validation\ValidationException::withMessages(['plan' => "{$plan->upload_ref} is past the check: generate the Final Survey Plan instead."]);
         }
         $rules = [];
@@ -615,14 +612,14 @@ class SurveyPlanUploadController extends Controller
             'canSign'  => Stages::isSigner($u, $plan),
             'canFinal' => Stages::isStaffUploader($u, $plan),
             'canReset' => Stages::canReset($u, $plan),
-            // Stage 2 and stage 4 Sign: which slots this user may sign, and their own signature image.
-            'canSlot'  => collect(\App\Models\Survey\SurveyPlanSignature::ALL_SLOTS)->mapWithKeys(fn ($l, $k) => [$k => Stages::canSignSlot($u, $plan, $k)])->all(),
+            // Stage 2 Sign (2026-12-02): which slots this user may sign, and their own signature image.
+            'canSlot'  => collect(\App\Models\Survey\SurveyPlanSignature::SLOTS)->mapWithKeys(fn ($l, $k) => [$k => Stages::canSignSlot($u, $plan, $k)])->all(),
             'mySigner' => $u ? Stages::signerOf($u) : null,
             'traverse' => app(\App\Services\Survey\PlanTraverseSheet::class)->lines($plan),
         ]);
     }
 
-    /** Stage 2, Check: falls on location or not; corrections back to the surveyor (stage 3), none to the SG (stage 4). */
+    /** Stage 2, Check (Kunle, 2026-11-18): falls on location or not, corrections or none; back to the surveyor. */
     public function corrections(Request $r, Plan $plan, Stages $stages)
     {
         abort_unless(Stages::isChecker(Auth::user(), $plan), 403, 'Only the checking unit can check a plan, and never its own uploader.');
@@ -643,9 +640,7 @@ class SurveyPlanUploadController extends Controller
         $stages->check($plan, Auth::user(), (string) $r->input('check_result'), (string) $r->input('check_location'), $r->input('note'),
             (array) $r->input('markups', []), $r->file($none ? 'signed_file' : 'correction_file'));
 
-        return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', $none
-            ? "{$plan->upload_ref} passed and sent to the SG/DSG for signing (stage 4)."
-            : "{$plan->upload_ref} sent back to {$plan->uploaded_by_name} for correction (stage 3).");
+        return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', "{$plan->upload_ref} checked and sent back to {$plan->uploaded_by_name} for the final survey plan.");
     }
 
     /** Stage 1 step 4 of a KLAES digital plan (2026-12-02): upload the Application Plan; it goes to the unit. */
@@ -659,40 +654,14 @@ class SurveyPlanUploadController extends Controller
         return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', "{$plan->upload_ref} sent to {$plan->unit} for checking.");
     }
 
-    /** Stage 2 step 3 / stage 4 step 2: sign Checked By, Passed By or the SG line after a password or email OTP. JSON. */
+    /** Stage 2 step 3 (2026-12-02): sign Checked By / Passed By after the signer's password or email OTP. JSON. */
     public function signSlot(Request $r, Plan $plan, string $slot, Stages $stages)
     {
         $d = $r->validate(['method' => 'required|in:password,email', 'password' => 'nullable|string|max:200', 'otp' => 'nullable|string|max:10']);
         $row = $stages->signSlot($plan, Auth::user(), $slot, $d['method'], $d['otp'] ?? null, $d['password'] ?? null);
 
         return response()->json(['ok' => true, 'name' => $row->signer_name, 'rank' => $row->signer_rank, 'image' => $row->image,
-            'at' => $row->signed_at?->format('d M Y H:i'), 'day' => $row->signed_at?->format('jS F'), 'place' => $row->placement(),
-            'message' => \App\Models\Survey\SurveyPlanSignature::ALL_SLOTS[$slot] . " signed by {$row->signer_name}."]);
-    }
-
-    /** Stage 4 step 2: where the signature (and the day and month) go on the surveyor's plan. JSON. */
-    public function placeSlot(Request $r, Plan $plan, string $slot, Stages $stages)
-    {
-        $d = $r->validate([
-            'page' => 'nullable|integer|min:1|max:500',
-            'x' => 'required|numeric|between:0,1', 'y' => 'required|numeric|between:0,1', 'w' => 'required|numeric|between:0,1',
-            'date_x' => 'nullable|numeric|between:0,1', 'date_y' => 'nullable|numeric|between:0,1', 'date_w' => 'nullable|numeric|between:0,1',
-        ]);
-        $row = $stages->placeSignature($plan, Auth::user(), $slot, $d);
-
-        return response()->json(['ok' => true, 'place' => $row->placement()]);
-    }
-
-    /** The plan the SG signs on (stage 4): the newest copy of the surveyor's plan. */
-    public function signBase(Plan $plan)
-    {
-        $base = $plan->signBase();
-        abort_unless($base && Storage::disk(Plan::DISK)->exists($base['path']), 404);
-
-        return Storage::disk(Plan::DISK)->response($base['path'], $base['name'], [
-            'Cache-Control' => 'private, max-age=600',
-            'X-Content-Type-Options' => 'nosniff',
-        ]);
+            'at' => $row->signed_at?->format('d M Y H:i'), 'message' => \App\Models\Survey\SurveyPlanSignature::SLOTS[$slot] . " signed by {$row->signer_name}."]);
     }
 
     public function unsignSlot(Plan $plan, string $slot, Stages $stages)
@@ -713,21 +682,12 @@ class SurveyPlanUploadController extends Controller
     public function resetStage(Request $r, Plan $plan, Stages $stages)
     {
         abort_unless(Stages::canReset(Auth::user(), $plan), 403, 'Only the SG/DSG, the head of the unit or a Super Admin can reset a stage.');
-        $data = $r->validate(['stage' => 'required|integer|between:2,4', 'reason' => 'required|string|max:1000', 'what' => 'nullable|in:stage,signatures'],
+        $data = $r->validate(['stage' => 'required|integer|between:2,4', 'reason' => 'required|string|max:1000'],
             ['reason.required' => 'Say why the stage is being reset.']);
-        $n = (int) $data['stage'];
-        // Reset signatures (2026-12-15): a stage's signatures on their own (the stage too, once it is done).
-        if (($data['what'] ?? 'stage') === 'signatures') {
-            $wasDone = $plan->isStageDone($n);
-            $stages->resetSignatures($plan, Auth::user(), $n, $data['reason']);
-
-            return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))
-                ->with('success', "The stage {$n} signatures of {$plan->upload_ref} were taken off" . ($wasDone ? " and stage {$n} (" . Plan::STAGES[$n] . ') opened again.' : '; they can be signed again.'));
-        }
-        $stages->reset($plan, Auth::user(), $n, $data['reason']);
+        $stages->reset($plan, Auth::user(), (int) $data['stage'], $data['reason']);
 
         return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))
-            ->with('success', "{$plan->upload_ref} is back at stage {$n} (" . Plan::STAGES[$n] . ').');
+            ->with('success', "{$plan->upload_ref} is back at stage {$data['stage']} (" . Plan::STAGES[(int) $data['stage']] . ').');
     }
 
     /** The old "No corrections" button: now the same check, without corrections. */
@@ -738,25 +698,23 @@ class SurveyPlanUploadController extends Controller
         return $this->corrections($r, $plan, $stages);
     }
 
-    /** Stage 3 (Correction), step 3: the corrected plan, uploaded back to stage 2 for checking again. */
     public function final(Request $r, Plan $plan, Stages $stages)
     {
-        abort_unless(Stages::isStaffUploader(Auth::user(), $plan), 403, 'Only the surveyor who uploaded the plan can send the corrected plan.');
+        abort_unless(Stages::isStaffUploader(Auth::user(), $plan), 403, 'Only the surveyor who uploaded the plan can send the final survey plan.');
         $r->validate(['final_file' => 'required|file|max:25600', 'produced' => 'nullable|in:manual,digital', 'note' => 'nullable|string|max:2000'],
-            ['final_file.required' => 'Choose the corrected plan.']);
-        $how = ['manual' => 'Corrected manually (other software)', 'digital' => 'Corrected by digital plotting'][$r->input('produced')] ?? null;
+            ['final_file.required' => 'Choose the final survey plan.']);
+        $how = ['manual' => 'Produced manually (other software)', 'digital' => 'Produced by digital plotting'][$r->input('produced')] ?? null;
         $note = collect([$how, trim((string) $r->input('note')) ?: null])->filter()->implode('. ');
         $stages->uploadFinal($plan, $r->file('final_file'), Auth::user(), null, $note ?: null);
 
-        return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', "Corrected plan {$plan->upload_ref} sent back to {$plan->unit} for checking (stage 2).");
+        return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', "Final survey plan {$plan->upload_ref} sent to the SG/DSG.");
     }
 
     public function sign(Request $r, Plan $plan, Stages $stages)
     {
         abort_unless(Stages::isSigner(Auth::user(), $plan), 403, 'Only the SG or DSG can sign, and never their own upload.');
-        // Signed electronically at step 2, the upload is optional (2026-12-15); the service still asks for it when signed by hand.
-        $r->validate(['signing_method' => 'required|in:digital,manual', 'signed_file' => 'nullable|file|max:25600', 'note' => 'nullable|string|max:2000'],
-            ['signing_method.required' => 'Choose Digital or Manual.']);
+        $r->validate(['signing_method' => 'required|in:digital,manual', 'signed_file' => 'required|file|max:25600', 'note' => 'nullable|string|max:2000'],
+            ['signed_file.required' => 'Upload the signed copy.', 'signing_method.required' => 'Choose Digital or Manual.']);
         $stages->sign($plan, Auth::user(), (string) $r->input('signing_method'), $r->file('signed_file'), $r->input('note'));
 
         return redirect()->route('survey-module.survey-plans.show', $this->showParams($plan))->with('success', "{$plan->upload_ref} is signed.");
